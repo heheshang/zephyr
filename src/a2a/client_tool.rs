@@ -33,7 +33,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::{
-    a2a::{client::A2AClient, types::TaskState},
+    a2a::{client::A2AClient, task_store::artifacts_to_text, types::TaskState},
     agent::context::ExecutionContext,
     tool::Tool,
 };
@@ -145,20 +145,8 @@ impl Tool for A2ATool {
 
         match task.state() {
             TaskState::Completed => {
-                // 把所有产物拼成最终答案交给协调员。
-                let text = task
-                    .artifacts
-                    .iter()
-                    .map(|artifact| {
-                        artifact
-                            .parts
-                            .iter()
-                            .map(|part| part.collect_text())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                // 产物拼接规则与服务端一致，复用 `artifacts_to_text`。
+                let text = artifacts_to_text(&task.artifacts);
 
                 if text.trim().is_empty() {
                     // 没有产物时退回最后一条消息。

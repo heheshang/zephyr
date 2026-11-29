@@ -298,13 +298,9 @@ mod tests {
         );
 
         let math = Arc::new(
-            Agent::new(
-                "test-model".to_owned(),
-                vec![],
-                Arc::new(ToolBox::new()),
-            )
-            .with_name("math".to_owned())
-            .with_description("Does math precisely".to_owned()),
+            Agent::new("test-model".to_owned(), vec![], Arc::new(ToolBox::new()))
+                .with_name("math".to_owned())
+                .with_description("Does math precisely".to_owned()),
         );
 
         root.set_sub_agents(vec![math]).unwrap();
@@ -365,7 +361,9 @@ mod tests {
         // 兜底只取首行；提示词其余部分不应泄露到卡片里。
         assert_eq!(card.skills[0].description, "第一行摘要。");
         assert!(
-            !card.skills[0].description.contains("SECRET INTERNAL PROMPT"),
+            !card.skills[0]
+                .description
+                .contains("SECRET INTERNAL PROMPT"),
             "unexpected description: {}",
             card.skills[0].description
         );

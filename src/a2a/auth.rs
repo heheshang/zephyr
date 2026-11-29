@@ -2,7 +2,7 @@
 //!
 //! # 规范依据
 //!
-//! 规范 4.4.7 节定义 Agent Card 的 `securitySchemes`（可用��鉴权方案）
+//! 规范 4.4.7 节定义 Agent Card 的 `securitySchemes`（可用的鉴权方案）
 //! 与 `security`（本次交互要求哪些方案）；规范 5.4 节给出错误映射。
 //!
 //! # 本模块的范围
@@ -233,6 +233,9 @@ mod tests {
     #[test]
     fn empty_token_is_malformed() {
         let auth = auth("s3cret");
-        assert_eq!(auth.authenticate(Some("Bearer ")), Err(AuthError::Malformed));
+        assert_eq!(
+            auth.authenticate(Some("Bearer ")),
+            Err(AuthError::Malformed)
+        );
     }
 }

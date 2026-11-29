@@ -32,9 +32,7 @@ use crate::{
         types::{Artifact, Message, Task, TaskStatus},
     },
     agent::{
-        context::ExecutionContext,
-        event::ContentItem,
-        model::{AgentStatus},
+        context::ExecutionContext, event::ContentItem, model::AgentStatus,
         runtime::push_user_message,
     },
 };

@@ -184,4 +184,13 @@ mod tests {
         let error = ensure_cancelable(&task).unwrap_err();
         assert_eq!(error.code(), -32002);
     }
+
+    #[test]
+    fn artifacts_are_flattened_to_text() {
+        let artifacts = vec![
+            Artifact::new_text("a", "first"),
+            Artifact::new_text("b", "second"),
+        ];
+        assert_eq!(artifacts_to_text(&artifacts), "first\nsecond");
+    }
 }

@@ -28,6 +28,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::a2a::{error::A2AError, types::A2A_PROTOCOL_VERSION};
+
 /// JSON-RPC 协议版本号。
 pub const JSONRPC_VERSION: &str = "2.0";
 
@@ -80,11 +82,11 @@ impl JsonRpcRequest {
     /// 校验协议版本。
     ///
     /// 规范 9.3 节要求 JSON-RPC 版本必须是 `"2.0"`。
-    pub fn validate_version(&self) -> Result<(), crate::a2a::error::A2AError> {
+    pub fn validate_version(&self) -> Result<(), A2AError> {
         if self.jsonrpc == JSONRPC_VERSION {
             Ok(())
         } else {
-            Err(crate::a2a::error::A2AError::InvalidRequest(format!(
+            Err(A2AError::InvalidRequest(format!(
                 "unsupported jsonrpc version: {}",
                 self.jsonrpc
             )))
@@ -97,7 +99,7 @@ impl JsonRpcRequest {
 pub struct JsonRpcSuccess {
     /// 协议版本。
     pub jsonrpc: String,
-    /// 与请求一致���标识。
+    /// 与请求一致的标识。
     pub id: Option<Value>,
     /// 结果。
     pub result: Value,
@@ -127,7 +129,7 @@ pub struct JsonRpcFailure {
 
 impl JsonRpcFailure {
     /// 构造一个错误响应。
-    pub fn new(id: Option<Value>, error: crate::a2a::error::A2AError) -> Self {
+    pub fn new(id: Option<Value>, error: A2AError) -> Self {
         Self {
             jsonrpc: JSONRPC_VERSION.to_owned(),
             id,
@@ -153,7 +155,7 @@ impl JsonRpcResponse {
     }
 
     /// 从错误构造失败响应。
-    pub fn failure(id: Option<Value>, error: crate::a2a::error::A2AError) -> Self {
+    pub fn failure(id: Option<Value>, error: A2AError) -> Self {
         JsonRpcResponse::Failure(JsonRpcFailure::new(id, error))
     }
 }
@@ -197,6 +199,51 @@ pub struct ServiceParams {
     pub version: Option<String>,
     /// 客户端启用的扩展 URI 列表。
     pub extensions: Vec<String>,
+}
+
+impl ServiceParams {
+    /// 校验客户端声明的协议版本是否兼容。
+    ///
+    /// 规范 3.6 节要求服务端在收到不兼容版本时明确报错。这里按**主版本**
+    /// 比较：`1.0`、`1.1` 都能接受，`0.x` / `2.x` 会被拒绝。
+    /// 不能用 `starts_with`，否则 `1.1` 会被误判为不兼容。
+    pub fn validate(&self) -> Result<(), A2AError> {
+        let Some(version) = &self.version else {
+            return Ok(());
+        };
+
+        let requested_major = major(version);
+        let supported_major = major(A2A_PROTOCOL_VERSION);
+
+        if requested_major == supported_major {
+            Ok(())
+        } else {
+            Err(A2AError::VersionNotSupported(version.clone()))
+        }
+    }
+}
+
+/// 取版本号的主版本部分。
+///
+/// `"1.0"` / `"1.1"` → `"1"`；`""` → `""`（会被判为不兼容）。
+fn major(version: &str) -> &str {
+    version.split('.').next().unwrap_or(version)
+}
+
+/// 校验一次调用的完整前置条件。
+///
+/// 包含两层：
+///
+/// 1. JSON-RPC 信封的 `jsonrpc` 字段必须是 `"2.0"`（规范 9.3 节）；
+/// 2. HTTP 头里的 `A2A-Version` 必须与实现的协议版本兼容（规范 3.6 节）。
+///
+/// 阻塞与流式路径都调用这里，避免流式请求绕过版本协商。
+pub fn validate_request(
+    request: &JsonRpcRequest,
+    service_params: &ServiceParams,
+) -> Result<(), A2AError> {
+    request.validate_version()?;
+    service_params.validate()
 }
 
 #[cfg(test)]
@@ -266,5 +313,53 @@ mod tests {
         assert_eq!(params.version.as_deref(), Some("0.3"));
         assert_eq!(params.extensions.len(), 2);
         assert_eq!(params.extensions[0], "https://e.test/a/v1");
+    }
+
+    #[test]
+    fn service_params_accept_same_major_version() {
+        let params = ServiceParams {
+            version: Some("1.1".to_owned()),
+            extensions: Vec::new(),
+        };
+        assert!(params.validate().is_ok());
+
+        let absent = ServiceParams::default();
+        assert!(absent.validate().is_ok());
+    }
+
+    #[test]
+    fn service_params_reject_incompatible_version() {
+        let params = ServiceParams {
+            version: Some("0.9".to_owned()),
+            extensions: Vec::new(),
+        };
+        let error = params.validate().unwrap_err();
+        assert_eq!(error.code(), -32009);
+    }
+
+    #[test]
+    fn validate_request_checks_both_layers() {
+        let request = JsonRpcRequest::new("r1", method::GET_TASK, json!({}));
+        assert!(validate_request(&request, &ServiceParams::default()).is_ok());
+
+        let bad_envelope = JsonRpcRequest {
+            jsonrpc: "1.0".to_owned(),
+            ..request.clone()
+        };
+        assert_eq!(
+            validate_request(&bad_envelope, &ServiceParams::default())
+                .unwrap_err()
+                .code(),
+            -32600
+        );
+
+        let bad_version = ServiceParams {
+            version: Some("9.0".to_owned()),
+            extensions: Vec::new(),
+        };
+        assert_eq!(
+            validate_request(&request, &bad_version).unwrap_err().code(),
+            -32009
+        );
     }
 }

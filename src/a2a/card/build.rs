@@ -3,10 +3,7 @@
 //! 规则详见 [`crate::a2a::card::AgentCard::from_agent`] 的文档。
 //! 这里只放实现，方便 `card.rs` 保持"数据结构 + 构造器"的纯粹。
 
-use crate::{
-    a2a::card::skill::AgentSkill,
-    agent::model::Agent,
-};
+use crate::{a2a::card::skill::AgentSkill, agent::model::Agent};
 
 /// 由 agent 构造 skill 列表。
 ///

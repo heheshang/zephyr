@@ -16,10 +16,7 @@
 
 use futures::StreamExt;
 
-use crate::a2a::{
-    jsonrpc::JsonRpcResponse,
-    types::StreamResponse,
-};
+use crate::a2a::{jsonrpc::JsonRpcResponse, types::StreamResponse};
 
 /// 把 SSE 响应流解析成一串 [`StreamResponse`]。
 pub fn parse_sse_stream(

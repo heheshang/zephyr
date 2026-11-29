@@ -9,10 +9,12 @@
 //! # 模块结构
 //!
 //! ```text
-//!   server.rs     ── A2AServer / A2AServerState，路由装配
-//!   dispatch.rs   ── 方法分派 + 各方法的业务逻辑
-//!   executor.rs   ── 在 A2A 任务上运行 agent（协议 ↔ runtime 的桥）
-//!   streaming.rs  ── SSE 响应
+//!   server/mod.rs       ── A2AServer / A2AServerState，路由装配与启动
+//!   server/handlers.rs  ── HTTP 端点：Agent Card 与 POST /rpc
+//!   server/dispatch.rs  ── 方法分派 + 各方法的业务逻辑
+//!   server/task.rs      ── 消息校验 + 任务准备（阻塞/流式两条路径共用）
+//!   server/executor.rs  ── 在 A2A 任务上运行 agent（协议 ↔ runtime 的桥）
+//!   server/streaming.rs ── SSE 响应
 //! ```
 //!
 //! # 请求流程
@@ -24,46 +26,44 @@
 //!
 //!   POST /rpc   Content-Type: application/json
 //!         │
+//!         ├──► 鉴权（仅 /rpc；Agent Card 保持公开）
 //!         ├──► 解析 JSON-RPC 请求
-//!         ├──► 校验 jsonrpc 版本
+//!         ├──► 校验 jsonrpc 版本 + A2A-Version 头
 //!         ├──► 按 method 分派
 //!         │      ├── SendMessage            ──► 阻塞执行 agent
 //!         │      ├── SendStreamingMessage   ──► SSE 推送事件
 //!         │      ├── GetTask                ──► 查任务状态
 //!         │      ├── ListTasks              ──► 列任务
 //!         │      ├── CancelTask             ──► 取消任务
-//!         │      ├── SubscribeToTask        ──► SSE 订阅
-//!         │      └── GetExtendedAgentCard  ──► 扩展卡片
+//!         │      ├── SubscribeToTask        ──► 返回 UnsupportedOperation（暂未实现）
+//!         │      └── GetExtendedAgentCard   ──► 扩展卡片
 //!         │
 //!         └──► 返回 JSON-RPC 响应（成功 result / 失败 error）
 //! ```
 //!
 //! # 任务与 agent 的关系
 //!
-//! 服务端把一次 `SendMessage` 转成一次 [`crate::agent::model::Agent::run_in_context`]：
+//! 服务端把一次 `SendMessage` 转成一次
+//! [`Agent::run_in_context`](crate::agent::model::Agent::run_in_context)：
 //!
 //! - A2A 的 `contextId` 复用 agent 的 `session_id`，因此多轮对话天然共享上下文；
 //! - agent 的最终输出转成 `Artifact`；
 //! - agent 需要用户补充信息时（`AgentStatus::PendingConfirmation`），
 //!   任务进入 `TASK_STATE_INPUT_REQUIRED`。
+//!
+//! 阻塞与流式两条路径共享 [`task::prepare_task`] 的"定位/合并/进入工作状态"
+//! 逻辑，避免两边对 `taskId` / `contextId` 的选择规则各写一套。
 
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    Router,
     routing::{get, post},
 };
 
 use crate::{
     a2a::{
-        auth::{Authenticator, authorization_header},
-        card::AgentCard,
-        error::A2AError,
-        jsonrpc::{JsonRpcRequest, JsonRpcResponse, parse_service_params},
-        task_store::TaskStore,
+        auth::Authenticator, card::AgentCard, task_store::TaskStore,
         types::WELL_KNOWN_AGENT_CARD_PATH,
     },
     agent::model::Agent,
@@ -72,7 +72,9 @@ use crate::{
 
 pub mod dispatch;
 pub mod executor;
+pub mod handlers;
 pub mod streaming;
+pub mod task;
 
 /// 服务端共享状态。
 pub struct A2AServerState {
@@ -170,9 +172,12 @@ impl A2AServer {
     pub fn router(&self) -> Router {
         let state = self.state.clone();
         Router::new()
-            .route(WELL_KNOWN_AGENT_CARD_PATH, get(agent_card_handler))
-            .route("/rpc", post(rpc_handler))
-            .route("/a2a/rpc", post(rpc_handler))
+            .route(
+                WELL_KNOWN_AGENT_CARD_PATH,
+                get(handlers::agent_card_handler),
+            )
+            .route("/rpc", post(handlers::rpc_handler))
+            .route("/a2a/rpc", post(handlers::rpc_handler))
             .with_state(state)
     }
 
@@ -180,119 +185,26 @@ impl A2AServer {
     pub async fn serve(self, addr: SocketAddr) -> anyhow::Result<()> {
         let router = self.router();
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        tracing::info!(
-            "A2A server listening on http://{addr}{WELL_KNOWN_AGENT_CARD_PATH}"
-        );
+        tracing::info!("A2A server listening on http://{addr}{WELL_KNOWN_AGENT_CARD_PATH}");
         axum::serve(listener, router).await?;
         Ok(())
     }
-}
-
-/// `GET /.well-known/agent-card.json` 的处理器。
-async fn agent_card_handler(State(state): State<Arc<A2AServerState>>) -> impl IntoResponse {
-    // Agent Card 是公开信息，规范 8.6 节建议用 ETag / Cache-Control 控制缓存。
-    let etag = format!("W/\"{}\"", crate::a2a::types::A2A_PROTOCOL_VERSION);
-
-    (
-        StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=300")],
-        Json(state.card.clone()),
-    )
-        .into_response()
-        .with_etag(etag)
-}
-
-/// 便捷方法：给响应加 ETag。
-trait WithEtag {
-    fn with_etag(self, etag: String) -> Response;
-}
-
-impl WithEtag for Response {
-    fn with_etag(self, etag: String) -> Response {
-        let mut response = self;
-        if let Ok(value) = etag.parse() {
-            response
-                .headers_mut()
-                .insert(axum::http::header::ETAG, value);
-        }
-        response
-    }
-}
-
-/// `POST /rpc` 的处理器。
-///
-/// 先按方法分流：流式方法返回 SSE，其余返回普通 JSON。
-async fn rpc_handler(
-    State(state): State<Arc<A2AServerState>>,
-    headers: HeaderMap,
-    Query(_query): Query<std::collections::HashMap<String, String>>,
-    body: String,
-) -> Response {
-    // 鉴权：先于任何业务处理。
-    //
-    // 失败时返回 HTTP 401 + JSON-RPC 错误——客户端既能看出是鉴权问题
-    // （状态码），也能按 JSON-RPC 惯例解析错误体。
-    if let Some(authenticator) = &state.authenticator
-        && let Err(error) = authenticator.authenticate(authorization_header(&headers))
-    {
-        let failure = JsonRpcResponse::failure(
-            None,
-            A2AError::AuthenticationFailed(error.message()),
-        );
-        return dispatch::json_response(failure, StatusCode::UNAUTHORIZED);
-    }
-
-    let request: JsonRpcRequest = match serde_json::from_str(&body) {
-        Ok(request) => request,
-        Err(error) => {
-            let failure = JsonRpcResponse::failure(
-                None,
-                A2AError::InvalidRequest(format!("malformed JSON: {error}")),
-            );
-            return dispatch::json_response(failure, StatusCode::BAD_REQUEST);
-        }
-    };
-
-    // 服务参数：客户端通过 HTTP 头传递 A2A-Version / A2A-Extensions。
-    let header_map: std::collections::HashMap<String, String> = headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|value| (name.as_str().to_owned(), value.to_owned()))
-        })
-        .collect();
-    let service_params = parse_service_params(&header_map);
-
-    // 流式方法走 SSE。
-    if streaming::is_streaming_method(&request.method) {
-        return streaming::streaming_response(state, request, service_params);
-    }
-
-    let response = dispatch::dispatch(&state, request, service_params).await;
-
-    let status = match &response {
-        JsonRpcResponse::Success(_) => StatusCode::OK,
-        JsonRpcResponse::Failure(error) => {
-            if error.error.code == -32601 || error.error.code == -32600 {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::OK
-            }
-        }
-    };
-
-    dispatch::json_response(response, status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        a2a::task_store::InMemoryTaskStore, agent::model::Agent,
-        session::session_manager::InMemorySessionManager, tool::ToolBox,
+        a2a::{
+            card::AgentCard,
+            jsonrpc::{JsonRpcRequest, JsonRpcResponse, ServiceParams, method},
+            task_store::InMemoryTaskStore,
+        },
+        agent::model::Agent,
+        session::session_manager::InMemorySessionManager,
+        tool::ToolBox,
     };
+    use axum::http::StatusCode;
 
     fn server() -> (A2AServer, Arc<A2AServerState>) {
         let agent = Arc::new(
@@ -331,12 +243,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscribe_to_task_is_reported_as_unsupported() {
+        let (_server, state) = server();
+        let request = JsonRpcRequest::new(
+            "r1",
+            method::SUBSCRIBE_TO_TASK,
+            serde_json::json!({"id": "t1"}),
+        );
+        let response = dispatch::dispatch(&state, request, Default::default()).await;
+
+        match response {
+            JsonRpcResponse::Failure(failure) => assert_eq!(failure.error.code, -32004),
+            JsonRpcResponse::Success(_) => panic!("expected a failure"),
+        }
+    }
+
+    #[test]
+    fn only_send_streaming_message_is_streaming() {
+        assert!(streaming::is_streaming_method(
+            method::SEND_STREAMING_MESSAGE
+        ));
+        // SubscribeToTask 走普通 JSON-RPC 错误，而不是 SSE。
+        assert!(!streaming::is_streaming_method(method::SUBSCRIBE_TO_TASK));
+    }
+
+    #[tokio::test]
+    async fn streaming_request_checks_the_version_header() {
+        let (_server, state) = server();
+        let request = JsonRpcRequest::new(
+            "r1",
+            method::SEND_STREAMING_MESSAGE,
+            serde_json::json!({"message": {"role": "ROLE_USER", "parts": [{"text": "hi"}]}}),
+        );
+        let params = ServiceParams {
+            version: Some("0.9".to_owned()),
+            extensions: Vec::new(),
+        };
+
+        let response = streaming::streaming_response(state, request, params);
+
+        // 版本不兼容时直接返回 JSON 错误，不进入 SSE。
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json")
+        );
+
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let failure: JsonRpcResponse = serde_json::from_slice(&body).unwrap();
+        match failure {
+            JsonRpcResponse::Failure(failure) => assert_eq!(failure.error.code, -32009),
+            JsonRpcResponse::Success(_) => panic!("expected a failure"),
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_jsonrpc_version_is_rejected() {
         let (_server, state) = server();
         let request = JsonRpcRequest {
             jsonrpc: "1.0".to_owned(),
             id: Some(serde_json::json!("r1")),
-            method: crate::a2a::jsonrpc::method::GET_TASK.to_owned(),
+            method: method::GET_TASK.to_owned(),
             params: None,
         };
         let response = dispatch::dispatch(&state, request, Default::default()).await;
@@ -350,11 +322,8 @@ mod tests {
     #[tokio::test]
     async fn get_task_for_unknown_id_returns_task_not_found() {
         let (_server, state) = server();
-        let request = JsonRpcRequest::new(
-            "r1",
-            crate::a2a::jsonrpc::method::GET_TASK,
-            serde_json::json!({"id": "nope"}),
-        );
+        let request =
+            JsonRpcRequest::new("r1", method::GET_TASK, serde_json::json!({"id": "nope"}));
         let response = dispatch::dispatch(&state, request, Default::default()).await;
 
         match response {
@@ -366,12 +335,8 @@ mod tests {
     #[tokio::test]
     async fn unsupported_version_header_is_rejected() {
         let (_server, state) = server();
-        let request = JsonRpcRequest::new(
-            "r1",
-            crate::a2a::jsonrpc::method::GET_TASK,
-            serde_json::json!({}),
-        );
-        let params = crate::a2a::jsonrpc::ServiceParams {
+        let request = JsonRpcRequest::new("r1", method::GET_TASK, serde_json::json!({}));
+        let params = ServiceParams {
             version: Some("0.1".to_owned()),
             extensions: Vec::new(),
         };
@@ -386,11 +351,8 @@ mod tests {
     #[tokio::test]
     async fn extended_agent_card_returns_the_card() {
         let (_server, state) = server();
-        let request = JsonRpcRequest::new(
-            "r1",
-            crate::a2a::jsonrpc::method::GET_EXTENDED_AGENT_CARD,
-            serde_json::json!({}),
-        );
+        let request =
+            JsonRpcRequest::new("r1", method::GET_EXTENDED_AGENT_CARD, serde_json::json!({}));
         let response = dispatch::dispatch(&state, request, Default::default()).await;
 
         match response {

@@ -5,20 +5,20 @@
 //! ```text
 //!   JSON-RPC 请求
 //!     │
-//!     ├──▶ 校验 jsonrpc 版本（规范 9.3）
-//!     ├──▶ 校验 A2A-Version 头（规范 3.6）
+//!     ├──▶ 校验 jsonrpc 版本 + A2A-Version 头（规范 9.3 / 3.6）
 //!     │
 //!     └──▶ 按 method 匹配
 //!            ├── SendMessage           ──▶ handle_send_message
 //!            ├── GetTask               ──▶ handle_get_task
 //!            ├── ListTasks             ──▶ handle_list_tasks
 //!            ├── CancelTask            ──▶ handle_cancel_task
+//!            ├── SubscribeToTask       ──▶ UnsupportedOperation（暂未实现）
 //!            ├── GetExtendedAgentCard  ──▶ 直接回卡片
 //!            └── 其他                  ──▶ MethodNotFound（-32601）
 //! ```
 //!
-//! 业务逻辑按方法拆成独立函数，公共部分（把任务存回 store、拼装响应）
-//! 收敛在少数几个 helper 里。
+//! 业务逻辑按方法拆成独立函数。任务定位/合并/校验由 [`task`]
+//! 统一提供，阻塞与流式两条路径共用同一套规则。
 
 use std::sync::Arc;
 
@@ -29,16 +29,12 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{
-    a2a::{
-        error::A2AError,
-        jsonrpc::{JsonRpcRequest, JsonRpcResponse, method, ServiceParams},
-        server::A2AServerState,
-        task_store::{
-            TaskLifecycle, merge_or_create_task, truncate_history,
-        },
-        types::{SendMessageRequest, SendMessageResponse, TaskState},
-    },
+use crate::a2a::{
+    error::A2AError,
+    jsonrpc::{JsonRpcRequest, JsonRpcResponse, ServiceParams, method, validate_request},
+    server::{A2AServerState, task},
+    task_store::{TaskLifecycle, ensure_cancelable, truncate_history},
+    types::{SendMessageRequest, SendMessageResponse, TaskState},
 };
 
 /// 把 JSON-RPC 响应包成 HTTP 响应。
@@ -54,16 +50,10 @@ pub async fn dispatch(
 ) -> JsonRpcResponse {
     let id = request.id.clone();
 
-    if let Err(error) = request.validate_version() {
+    if let Err(error) = validate_request(&request, &service_params) {
         return JsonRpcResponse::failure(id, error);
     }
 
-    // 版本协商：规范 3.6 节要求服务端在收到不兼容版本时明确报错。
-    if let Some(version) = &service_params.version
-        && !version.starts_with(crate::a2a::types::A2A_PROTOCOL_VERSION)
-    {
-        return JsonRpcResponse::failure(id, A2AError::VersionNotSupported(version.clone()));
-    }
     let params = request.params.clone().unwrap_or(serde_json::Value::Null);
 
     match request.method.as_str() {
@@ -71,6 +61,10 @@ pub async fn dispatch(
         method::GET_TASK => handle_get_task(state, id, params).await,
         method::LIST_TASKS => handle_list_tasks(state, id, params).await,
         method::CANCEL_TASK => handle_cancel_task(state, id, params).await,
+        method::SUBSCRIBE_TO_TASK => JsonRpcResponse::failure(
+            id,
+            A2AError::UnsupportedOperation("SubscribeToTask".to_owned()),
+        ),
         method::GET_EXTENDED_AGENT_CARD => {
             JsonRpcResponse::success(id, serde_json::to_value(&state.card).unwrap_or_default())
         }
@@ -94,39 +88,11 @@ pub async fn handle_send_message(
         }
     };
 
-    // 消息内容校验：规范 4.1.2 节要求消息至少包含一个 part，
-    // 否则 agent 无从知道要处理什么。
-    if request.message.parts.is_empty() {
-        return JsonRpcResponse::failure(
-            id,
-            A2AError::InvalidParams("message must contain at least one part".to_owned()),
-        );
-    }
-
     let message = request.message;
-    let context_id = message.context_id.clone();
-
-    // 查找同一上下文下的已有任务。
-    //
-    // 规范 3.4.2 节：同一 `contextId` 下的多轮消息构成一段连续对话，
-    // 后续消息应当**延续**之前的任务（继承其历史），而不是另起一段。
-    //
-    // 因此这里取该 context 下**最新的**任务（不论是否终态）：
-    // 若只找非终态任务，已完成的任务会被丢弃，历史随之丢失。
-    let existing = match &context_id {
-        Some(context) => state
-            .task_store
-            .list_by_context(context)
-            .await
-            .into_iter()
-            .max_by_key(|task| task.history.len()),
-        None => None,
+    let mut task = match task::prepare_task(state, message.clone()).await {
+        Ok(task) => task,
+        Err(error) => return JsonRpcResponse::failure(id, error),
     };
-
-    let mut task = merge_or_create_task(existing, message.clone(), context_id.clone());
-    crate::a2a::server::executor::ensure_context_id(&mut task);
-
-    task.status = TaskLifecycle::working();
 
     let return_immediately = request
         .configuration
@@ -258,7 +224,7 @@ pub async fn handle_cancel_task(
         None => return JsonRpcResponse::failure(id, A2AError::TaskNotFound(params.id)),
     };
 
-    if let Err(error) = crate::a2a::task_store::ensure_cancelable(&task) {
+    if let Err(error) = ensure_cancelable(&task) {
         return JsonRpcResponse::failure(id, error);
     }
 

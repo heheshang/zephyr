@@ -165,10 +165,7 @@ mod tests {
 
     #[test]
     fn role_serializes_in_screaming_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&Role::User).unwrap(),
-            "\"ROLE_USER\""
-        );
+        assert_eq!(serde_json::to_string(&Role::User).unwrap(), "\"ROLE_USER\"");
         assert_eq!(
             serde_json::to_string(&Role::Agent).unwrap(),
             "\"ROLE_AGENT\""

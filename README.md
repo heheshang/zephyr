@@ -1638,8 +1638,8 @@ flowchart TB
         ATYPES["types/<br/>Task / Message / Part"]
         ACARD["card/<br/>Agent Card / Skill"]
         ARPC["jsonrpc.rs + error.rs"]
-        ASRV["server/<br/>dispatch / executor / streaming"]
-        ACLI["client.rs + client_tool.rs"]
+        ASRV["server/<br/>handlers / dispatch / task<br/>executor / streaming"]
+        ACLI["client/<br/>discovery / messaging / tasks"]
         ASTORE["task_store/<br/>存储 + 状态机"]
         AAUTH["auth.rs<br/>Bearer Token"]
     end
@@ -2787,12 +2787,12 @@ To use a skill:
 | ----------------------- | ----------------------------------------------------------------------------------------- |
 | `types.rs` + `types/`   | `Task` / `TaskStatus` / `TaskState` / `Message` / `Part` / `Role` / `Artifact` / 流式事件 |
 | `error.rs`              | `A2AError`（13 个变体）↔ JSON-RPC 错误码双向映射、`from_rpc` 还原语义                     |
-| `jsonrpc.rs`            | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、HTTP 头服务参数解析                     |
+| `jsonrpc.rs`            | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、服务参数解析与请求校验                  |
 | `card.rs` + `card/`     | `AgentCard`、从 `Agent` 自动生成、`securitySchemes` 声明                                  |
 | `auth.rs`               | `Authenticator` trait、`BearerTokenAuthenticator`（常量时间比较）                         |
-| `task_store.rs` + `/`   | `TaskStore` trait、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle`               |
-| `server.rs` + `server/` | `A2AServer` / `A2AServerState` 路由装配、方法分派、协议↔runtime 桥、SSE                   |
-| `client.rs`             | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`     |
+| `task_store/`           | `TaskStore` trait、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle`               |
+| `server/`               | `A2AServer` / `A2AServerState` 路由装配、HTTP 端点、任务准备、方法分派、协议↔runtime 桥、SSE |
+| `client/`               | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`     |
 | `client_tool.rs`        | `A2ATool`：把远端 agent 包装成本地 `Tool`（schema 来自对方 Agent Card）                   |
 | `sse.rs`                | SSE 帧解析，服务端与客户端共用同一套规则                                                  |
 
@@ -3201,22 +3201,30 @@ src/a2a/
 │   ├── task.rs                  # Task / TaskStatus / TaskState
 │   └── stream.rs                # 流式事件类型
 ├── error.rs                     # A2A 错误 → JSON-RPC 错误码映射
-├── jsonrpc.rs                   # JSON-RPC 2.0 信封 + 方法名常量
+├── jsonrpc.rs                   # JSON-RPC 2.0 信封 + 方法名常量 + 请求校验
 ├── card.rs                      # Agent Card（自描述清单）
 ├── card/
 │   ├── interface.rs             # AgentInterface / Capabilities / Provider
 │   ├── skill.rs                 # AgentSkill + 鉴权方案声明
 │   └── build.rs                 # 从项目 Agent 生成 skill 的映射
 ├── auth.rs                      # HTTP Bearer Token 鉴权
-├── task_store.rs                # 任务存储（内存 + Session 桥接）
-├── task_store/
-│   └── lifecycle.rs             # 状态机 + 历史裁剪（纯函数）
-├── server.rs                    # 服务端：Agent Card + POST /rpc
-├── server/
+├── task_store/                  # 任务存储与状态机
+│   ├── mod.rs                   # TaskStore trait + 公开导出
+│   ├── memory.rs                # InMemoryTaskStore
+│   ├── session.rs               # SessionTaskStore（SQLite 持久化）
+│   └── lifecycle.rs             # 状态机 + 历史裁剪 + 产物拼接（纯函数）
+├── server/                      # 服务端
+│   ├── mod.rs                   # A2AServer / A2AServerState + 路由装配
+│   ├── handlers.rs              # HTTP 端点与鉴权
+│   ├── task.rs                  # 任务校验 / 定位 / 合并（阻塞与流式共用）
 │   ├── dispatch.rs              # 方法分派
 │   ├── executor.rs              # 协议 ↔ runtime 桥
 │   └── streaming.rs             # SSE 响应
-├── client.rs                    # 客户端：发现 / 发消息 / 查任务
+├── client/                      # 客户端
+│   ├── mod.rs                   # A2AClient + 调用原语
+│   ├── discovery.rs             # Agent Card 发现
+│   ├── messaging.rs             # 发消息（阻塞 / 流式）
+│   └── tasks.rs                 # 查询 / 列表 / 取消 / 扩展卡片
 ├── client_tool.rs               # 把远端 A2A agent 包装成本地 Tool
 └── sse.rs                       # SSE 解析（服务端/客户端共用）
 ```
@@ -3230,7 +3238,7 @@ src/a2a/
 | `GetTask`              | 按任务 id 查询状态与产物              | 否   |
 | `ListTasks`            | 按 `contextId` / 状态列出任务         | 否   |
 | `CancelTask`           | 取消尚未进入终态的任务                | 否   |
-| `SubscribeToTask`      | 订阅已有任务的流式更新                | 是   |
+| `SubscribeToTask`      | 订阅已有任务的流式更新（暂未实现，返回 `-32004`） | 否   |
 | `GetExtendedAgentCard` | 返回扩展版 Agent Card                 | 否   |
 
 方法名用 **PascalCase**（JSON-RPC 绑定规范的要求），不是 REST 风格的 `send-message`。
@@ -4889,7 +4897,6 @@ Zephyr/
 │   │   ├── model.rs                     # Document / Chunk / SearchHit
 │   │   └── embedder.rs                  # Embedder trait + 假实现
 │   │
-│   ├── a2a.rs
 │   ├── a2a/                             # ── A2A 协议 ──
 │   │   ├── types.rs                     # Task / Message / Part / Artifact
 │   │   ├── types/                       # 数据模型按概念拆分
@@ -4897,21 +4904,29 @@ Zephyr/
 │   │   │   ├── task.rs                  # Task / TaskStatus / TaskState
 │   │   │   └── stream.rs                # 流式事件类型
 │   │   ├── error.rs                     # A2A 错误 → JSON-RPC 错误码映射
-│   │   ├── jsonrpc.rs                   # JSON-RPC 2.0 信封 + 方法名常量
+│   │   ├── jsonrpc.rs                   # JSON-RPC 2.0 信封 + 方法名常量 + 请求校验 + 请求校验
 │   │   ├── card.rs                      # Agent Card（自描述清单）
 │   │   ├── card/                        # 卡片周边类型
 │   │   │   ├── interface.rs             # AgentInterface / Capabilities / Provider
 │   │   │   ├── skill.rs                 # AgentSkill + 鉴权方案声明
 │   │   │   └── build.rs                 # 从项目 Agent 生成 skill 的映射
-│   │   ├── task_store.rs                # 任务存储（内存 + Session 桥接）
-│   │   ├── task_store/                  # 任务生命周期
-│   │   │   └── lifecycle.rs             # 状态机 + 历史裁剪（纯函数）
-│   │   ├── server.rs                    # 服务端：Agent Card + /rpc
-│   │   ├── server/                      # 服务端内部
+│   │   ├── task_store/                  # 任务存储与状态机
+│   │   │   ├── mod.rs                   # TaskStore trait + 公开导出
+│   │   │   ├── memory.rs                # InMemoryTaskStore
+│   │   │   ├── session.rs               # SessionTaskStore（SQLite 持久化）
+│   │   │   └── lifecycle.rs             # 状态机 + 历史裁剪 + 产物拼接（纯函数）
+│   │   ├── server/                      # 服务端
+│   │   │   ├── mod.rs                   # A2AServer / A2AServerState + 路由
+│   │   │   ├── handlers.rs              # HTTP 端点与鉴权
+│   │   │   ├── task.rs                  # 任务校验 / 定位 / 合并
 │   │   │   ├── dispatch.rs              # 方法分派
 │   │   │   ├── executor.rs              # 协议 ↔ runtime 桥
 │   │   │   └── streaming.rs             # SSE 响应
-│   │   ├── client.rs                    # 客户端：发现 / 发消息 / 查任务
+│   │   ├── client/                      # 客户端
+│   │   │   ├── mod.rs                   # A2AClient + 调用原语
+│   │   │   ├── discovery.rs             # Agent Card 发现
+│   │   │   ├── messaging.rs             # 发消息（阻塞 / 流式）
+│   │   │   └── tasks.rs                 # 查询 / 列表 / 取消 / 扩展卡片
 │   │   ├── client_tool.rs               # 远端 A2A agent → 本地 Tool
 │   │   ├── auth.rs                      # HTTP Bearer Token 鉴权
 │   │   └── sse.rs                       # SSE 解析（服务端/客户端共用）

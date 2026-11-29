@@ -23,12 +23,12 @@
 //! ```text
 //!   types.rs       ── 数据模型（Task / Message / Part / Artifact …）
 //!   error.rs       ── A2A 错误类型 → JSON-RPC 错误码映射
-//!   jsonrpc.rs     ── JSON-RPC 2.0 信封与方法名常量
+//!   jsonrpc.rs     ── JSON-RPC 2.0 信封、方法名常量、请求校验
 //!   card.rs        ── Agent Card（自描述清单）
 //!   auth.rs        ── 鉴权（HTTP Bearer Token）
-//!   task_store.rs  ── 任务存储（内存实现 + Session 桥接实现）
-//!   server.rs      ── 服务端：/.well-known/agent-card.json + POST /rpc
-//!   client.rs      ── 客户端：发现 + 发消息 + 查任务
+//!   task_store/    ── 任务存储与状态机
+//!   server/        ── 服务端：/.well-known/agent-card.json + POST /rpc
+//!   client/        ── 客户端：发现 + 发消息 + 查任务
 //!   client_tool.rs ── 把远端 A2A agent 包装成本地 Tool
 //!   sse.rs         ── SSE 流解析（服务端与客户端共用同一套规则）
 //! ```
@@ -36,10 +36,13 @@
 //! 其中几个目录再往下分：
 //!
 //! ```text
-//!   types/{message,task,stream}.rs ── 数据模型按概念分文件
-//!   card/{skill,build}.rs          ── skill 声明 + 从 Agent 生成 skill 的映射
-//!   server/{dispatch,executor,streaming}.rs ── 分派 / 协议桥 / SSE
-//!   task_store/lifecycle.rs         ── 任务状态机（纯函数）
+//!   types/{message,task,stream}.rs        ── 数据模型按概念分文件
+//!   card/{skill,build}.rs                 ── skill 声明 + 从 Agent 生成 skill
+//!   client/{discovery,messaging,tasks}.rs ── 发现 / 发消息 / 查询与取消
+//!   server/{handlers,dispatch,task,executor,streaming}.rs
+//!                                         ── HTTP 端点 / 方法分派 / 任务准备 / 协议桥 / SSE
+//!   task_store/{memory,session,lifecycle}.rs
+//!                                         ── 内存存储 / Session 桥接 / 状态机（纯函数）
 //! ```
 //!
 //! ## 端到端流程

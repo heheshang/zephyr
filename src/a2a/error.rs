@@ -78,9 +78,7 @@ impl A2AError {
             A2AError::MethodNotFound(_) => -32601,
             A2AError::InvalidParams(_) => -32602,
             A2AError::Internal(_) => -32603,
-            A2AError::AuthenticationFailed(_) => {
-                crate::a2a::auth::AUTHENTICATION_FAILED_CODE
-            }
+            A2AError::AuthenticationFailed(_) => crate::a2a::auth::AUTHENTICATION_FAILED_CODE,
         }
     }
 
@@ -90,7 +88,8 @@ impl A2AError {
             A2AError::TaskNotFound(id) => format!("Task not found: {id}"),
             A2AError::TaskNotCancelable(id) => {
                 format!("Task is not in a cancelable state: {id}")
-            }            A2AError::PushNotificationNotSupported => {
+            }
+            A2AError::PushNotificationNotSupported => {
                 "Push notifications are not supported by this agent".to_owned()
             }
             A2AError::UnsupportedOperation(detail) => format!("Unsupported operation: {detail}"),
@@ -115,14 +114,6 @@ impl A2AError {
             A2AError::Internal(detail) => format!("Internal error: {detail}"),
             A2AError::AuthenticationFailed(detail) => format!("Authentication failed: {detail}"),
         }
-    }
-
-    /// 是否属于"能力未开启"这类**可预期**的错误。
-    ///
-    /// 服务端据此决定：能力相关的错误应该返回 4xx（客户端请求有问题），
-    /// 而不是 5xx（服务端崩了）。
-    pub fn is_client_fault(&self) -> bool {
-        !matches!(self, A2AError::Internal(_) | A2AError::InvalidAgentResponse(_))
     }
 
     /// 由 JSON-RPC 错误码还原成 A2A 错误。
@@ -233,7 +224,10 @@ mod tests {
         assert_eq!(A2AError::ContentTypeNotSupported("x".into()).code(), -32005);
         assert_eq!(A2AError::InvalidAgentResponse("x".into()).code(), -32006);
         assert_eq!(A2AError::ExtendedAgentCardNotConfigured.code(), -32007);
-        assert_eq!(A2AError::ExtensionSupportRequired("x".into()).code(), -32008);
+        assert_eq!(
+            A2AError::ExtensionSupportRequired("x".into()).code(),
+            -32008
+        );
         assert_eq!(A2AError::VersionNotSupported("x".into()).code(), -32009);
     }
 
@@ -252,14 +246,6 @@ mod tests {
         assert!(json.contains("\"code\":-32001"), "{json}");
         assert!(json.contains("\"message\""), "{json}");
         assert!(json.contains("task-1"), "{json}");
-    }
-
-    #[test]
-    fn client_fault_classification() {
-        assert!(A2AError::TaskNotFound("t".into()).is_client_fault());
-        assert!(A2AError::UnsupportedOperation("x".into()).is_client_fault());
-        assert!(!A2AError::Internal("x".into()).is_client_fault());
-        assert!(!A2AError::InvalidAgentResponse("x".into()).is_client_fault());
     }
 
     #[test]

@@ -227,6 +227,9 @@ mod tests {
         let json = serde_json::to_string(&task).unwrap();
         assert!(json.contains("\"contextId\""), "{json}");
         assert!(json.contains("\"TASK_STATE_COMPLETED\""), "{json}");
-        assert!(!json.contains("\"history\""), "empty history should be omitted: {json}");
+        assert!(
+            !json.contains("\"history\""),
+            "empty history should be omitted: {json}"
+        );
     }
 }
