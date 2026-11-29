@@ -46,12 +46,6 @@ impl AgentSkill {
             output_modes: None,
         }
     }
-
-    /// 补充示例提示词。
-    pub fn with_examples(mut self, examples: Vec<String>) -> Self {
-        self.examples = examples;
-        self
-    }
 }
 
 /// 鉴权方案声明。规范 4.4.7 节。

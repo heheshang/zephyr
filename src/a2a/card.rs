@@ -129,12 +129,6 @@ impl AgentCard {
         self
     }
 
-    /// 设置提供方信息。
-    pub fn with_provider(mut self, provider: AgentProvider) -> Self {
-        self.provider = Some(provider);
-        self
-    }
-
     /// 声明一种鉴权方案。
     pub fn with_security_scheme(mut self, scheme: SecurityScheme) -> Self {
         self.security_schemes.push(scheme);

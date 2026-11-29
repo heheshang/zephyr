@@ -7,8 +7,9 @@
 //!   2. 可选能力       ── 记忆库 / 知识库（失败只 warning）
 //   3. 工具再分配     ── calculator → math，web_search → researcher
 //!   4. A2A peer 发现  ── 必须早于 agent 构造（工具箱建好就固定了）
-//!   5. agent 树       ── researcher / math / coder → assistant
-//!   6. A2A 服务端     ── 一次性模式跳过
+//!   5. 采集层         ── 必须早于 agent 构造（观测器建好就固定了）
+//!   6. agent 树       ── researcher / math / coder → assistant
+//!   7. A2A 服务端     ── 一次性模式跳过
 //! ```
 //!
 //! # 失败策略
@@ -143,6 +144,31 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     let peers = discover_peers(&a2a_config.peers, &a2a_config.token).await;
     let a2a_peer_names = attach_peers(&mut available_tools, peers);
 
+    // ---- 采集层 ----
+    //
+    // 可选能力：初始化失败只 warning，不影响对话。
+    // 采集层只负责产出 Transcript / Outcome，不做任何打分。
+    //
+    // **必须在 agent 树构造之前**：观测器是 agent 的一个字段，
+    // agent 一旦建好就固定了。晚一步注入，agent 会带上默认的
+    // `NullObserver`，span 会全部消失。
+    let evaluator = match crate::app::evaluation::Evaluator::init(
+        memory.as_ref().map(|_| MEMORY_DB),
+        knowledge.as_ref().map(|_| KNOWLEDGE_DB),
+    ) {
+        Ok(evaluator) => std::sync::Arc::new(evaluator),
+        Err(error) => {
+            eprintln!(
+                "{} 采集层未启用: {error:#}",
+                crate::app::render::styled("!", "1;33")
+            );
+            std::sync::Arc::new(
+                crate::app::evaluation::Evaluator::init(None, None).expect("evaluator fallback"),
+            )
+        }
+    };
+    let observer = evaluator.observer();
+
     let callbacks = Callbacks::new(memory.clone());
 
     let researcher = Arc::new(callbacks.decorate(make_agent(
@@ -151,6 +177,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         RESEARCHER_INSTRUCTIONS.to_owned(),
         researcher_tools,
         12,
+        observer.clone(),
     )));
     let math = Arc::new(callbacks.decorate(make_agent(
         "math",
@@ -158,6 +185,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         MATH_INSTRUCTIONS.to_owned(),
         math_tools,
         6,
+        observer.clone(),
     )));
 
     let mut coder_instructions = CODER_INSTRUCTIONS.to_owned();
@@ -171,6 +199,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         coder_instructions,
         coder_tools,
         12,
+        observer.clone(),
     )));
 
     let root = Arc::new(callbacks.decorate(make_agent(
@@ -179,6 +208,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         ROOT_INSTRUCTIONS.to_owned(),
         available_tools,
         24,
+        observer.clone(),
     )));
     root.set_sub_agents(vec![researcher.clone(), math.clone(), coder.clone()])?;
 
@@ -225,26 +255,6 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     let a2a_auth_enabled = a2a_server_enabled && a2a_config.auth_enabled();
 
     let a2a_peer_count = a2a_peer_names.len();
-
-    // ---- 采集层 ----
-    //
-    // 可选能力：初始化失败只 warning，不影响对话。
-    // 采集层只负责产出 Transcript / Outcome，不做任何打分。
-    let evaluator = match crate::app::evaluation::Evaluator::init(
-        memory.as_ref().map(|_| MEMORY_DB),
-        knowledge.as_ref().map(|_| KNOWLEDGE_DB),
-    ) {
-        Ok(evaluator) => std::sync::Arc::new(evaluator),
-        Err(error) => {
-            eprintln!(
-                "{} 采集层未启用: {error:#}",
-                crate::app::render::styled("!", "1;33")
-            );
-            std::sync::Arc::new(
-                crate::app::evaluation::Evaluator::init(None, None).expect("evaluator fallback"),
-            )
-        }
-    };
 
     Ok(App {
         model,
@@ -338,12 +348,16 @@ fn add_knowledge_tools(toolbox: &mut ToolBox, knowledge: &Option<Arc<KnowledgeBa
 }
 
 /// 构造一个 agent。
+///
+/// `observer` 决定这次运行怎么被记录（默认是 `NullObserver`，什么都不记）。
+/// 同一个观测器实例共享给整棵 agent 树，所有 span 才落在同一棵树上。
 fn make_agent(
     name: &str,
     description: &str,
     instructions: String,
     toolbox: ToolBox,
     max_steps: usize,
+    observer: crate::agent::observer::SharedObserver,
 ) -> Agent {
     Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),
@@ -353,4 +367,5 @@ fn make_agent(
     .with_name(name.to_owned())
     .with_description(description.to_owned())
     .with_max_steps(max_steps)
+    .with_observer(observer)
 }

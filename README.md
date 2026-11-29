@@ -732,7 +732,6 @@ src/agent/callback/
 │   ├── memory_injection.rs         记忆注入
 │   └── context_optimizer.rs        上下文优化
 │       ├── compaction.rs
-│       ├── sliding_window.rs
 │       └── summarization.rs
 ├── before_tool_callback.rs
 ├── before_tool_callback/approval_callback.rs
@@ -1303,27 +1302,24 @@ flowchart LR
 > 读完这 4 个文件，就应该能画出"一次运行如何变成 span 树与 JSONL 行"的流程图，
 > 并说清楚为什么内容回填发生在回合结束之后。
 
-### 容易踩坑的四个点
+### 容易踩坑的三个点
 
 ```mermaid
 flowchart TD
     P1["① Agent.model 字段<br/>实际未被 think&#40;&#41; 使用<br/>模型常量是硬编码的"]
     P2["② 审批结果跨调用传递<br/>run&#40;&#41; 需显式传 confirmations<br/>或直接写 session.state"]
-    P3["③ ContextOptimizer 的<br/>sliding_window 已实现<br/>但未挂到 before_llm_call"]
-    P4["④ transfer 走动态工具<br/>think&#40;&#41; 必须用 request.tools<br/>不能重新取 tool_definitions"]
+    P3["③ transfer 走动态工具<br/>think&#40;&#41; 必须用 request.tools<br/>不能重新取 tool_definitions"]
 
     style P1 fill:#fff4e6
     style P2 fill:#fff4e6
     style P3 fill:#fff4e6
-    style P4 fill:#fff4e6
 ```
 
 补充说明：
 
 - **①** `src/agent/runtime/think.rs` 里 `.model(GPT_6_LUNA_PRO_MODEL)` 是写死的，`Agent.model` 字段目前只作记录用。
 - **②** `prepare_llm_request` 检测的是 `session.pending_tool_calls` + `session.state["tool_confirmations"]` 的组合。通过 `Agent::run(prompt, id, Some(confirmations))` 走标准入口，或像 `src/main.rs` 那样直接写 `state` 再调 `run_in_context` 都可以。
-- **③** `sliding_window::slide_window()` 已实现但没有挂进 `before_llm_call` 的自动流程，需要手动调用。
-- **④** `think()` 必须用 `llm_request.tools` 而不是 `self.tool_definitions()`，否则动态生成的 `transfer_to_agent` 会被丢掉。
+- **③** `think()` 必须用 `llm_request.tools` 而不是 `self.tool_definitions()`，否则动态生成的 `transfer_to_agent` 会被丢掉。
 
 ---
 
@@ -1453,7 +1449,6 @@ mindmap
         ContextOptimizer
           token 计数
           compaction 压缩
-          sliding_window 滑窗
           summarization 摘要
       before_tool
         ApprovalCallback
@@ -2170,17 +2165,18 @@ flowchart LR
 
 ### `src/agent/` — Agent 编排
 
-| 文件                   | 职责                                                                                                                                                                   |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model.rs`             | `Agent` 结构体、回调注册 builder（`with_max_steps` / `with_before_llm_callbacks` 等）、`prepare_llm_request`、`process_confirmations`、`AgentResult<T>`、`AgentStatus` |
-| `tree.rs`              | Agent 树：`set_sub_agents` 组树校验（重名 / 双父 / 环形）、`transfer_targets`（子 + 父 + 兄弟）、`find_transfer_target`                                                |
-| `runtime.rs`           | 主循环、步数上限保护、转移交接、最终结果反序列化                                                                                                                       |
-| `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                    |
-| `runtime/think.rs`     | 组装 `CreateChatCompletionRequestArgs`（model / max_tokens=2048 / tools / tool_choice）并发起调用                                                                      |
-| `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、事件写入                                                                                                         |
-| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `final_result` / `session` / `transfer_to` / `transfer_count` / `transfer_history`                               |
-| `event.rs`             | `AgentEvent`（事件信封）与 `ContentItem`（`Message` / `ToolCall` / `ToolResult`）、`ToolResultStatus`                                                                  |
-| `tool_confirmation.rs` | `PendingToolCall`（挂起项）、`ToolConfirmation`（审批结果）                                                                                                            |
+| 文件                   | 职责                                                                                                                                                                                     |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model.rs`             | `Agent` 结构体、回调注册 builder（`with_max_steps` / `with_before_llm_callbacks` / `with_observer` 等）、`prepare_llm_request`、`process_confirmations`、`AgentResult<T>`、`AgentStatus` |
+| `tree.rs`              | Agent 树：`set_sub_agents` 组树校验（重名 / 双父 / 环形）、`transfer_targets`（子 + 父 + 兄弟）、`find_transfer_target`                                                                  |
+| `runtime.rs`           | 主循环、步数上限保护、转移交接、最终结果反序列化                                                                                                                                         |
+| `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                                      |
+| `runtime/think.rs`     | 组装 `CreateChatCompletionRequestArgs`（model / max_tokens=2048 / tools / tool_choice）并发起调用                                                                                        |
+| `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、事件写入                                                                                                                           |
+| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `final_result` / `session` / `transfer_to` / `transfer_count` / `transfer_history` / `observer` / `trace_id`                       |
+| `event.rs`             | `AgentEvent`（事件信封）与 `ContentItem`（`Message` / `ToolCall` / `ToolResult`）、`ToolResultStatus`                                                                                    |
+| `tool_confirmation.rs` | `PendingToolCall`（挂起项）、`ToolConfirmation`（审批结果）                                                                                                                              |
+| `observer.rs`          | **观测器契约**：`AgentObserver` trait、`ObserverContext`（父子上下文载体）、`AgentScope` / `ChatScope` / `ToolScope`（RAII 作用域）、`NullObserver`                                      |
 
 `Agent` 的 builder 风格让装配非常直观：
 
@@ -2194,10 +2190,39 @@ let agent = Agent::new(
 .with_before_llm_callbacks(Arc::new(MemoryInjectionCallback::new(memory_manager.clone())))
 .with_before_llm_callbacks(Arc::new(
     ContextOptimizer::new(GPT_6_LUNA_PRO_MODEL).with_token_threshold(1000),
-));
+))
+// 观测器：决定这次运行怎么被记录。默认是 NullObserver（什么都不记）。
+.with_observer(observer);
 ```
 
 > 注意 `think()` 内部硬编码使用 `GPT_6_LUNA_PRO_MODEL` 作为请求模型，而 `Agent.model` 字段目前仅用于记录；这是当前实现的已知不一致点。
+
+#### 观测器契约（`observer.rs`）
+
+运行时**只说"发生了什么"**，不决定"怎么记录"。记录策略全部由实现 `AgentObserver` 的后端负责：
+
+```rust
+pub trait AgentObserver: Send + Sync {
+    fn start_agent(&self, ctx: &mut ObserverContext, session_id: &str, agent_name: &str) -> AgentScope;
+    fn start_chat(&self, ctx: &ObserverContext, model: &str, input: &str) -> ChatScope;
+    fn start_tool(&self, ctx: &ObserverContext, call_id: &str, name: &str, arguments: &Value) -> ToolScope;
+}
+```
+
+三个要点：
+
+1. **作用域而非回调**。span 需要"开始"与"结束"两个时刻配对，而 callback 是"事件发生后的一个点"——承载不了。三个 scope 类型都是 RAII：`Drop` 时自动结束 span，早退路径（`?` 提前返回、before-callback 短路）**不会漏掉 `end()`**。
+2. **显式传递父子关系**。OTel 的父子关系默认走线程局部的"当前 span"，而 agent 循环是 `async` 的——线程在 await 点被调度走后，"当前 span"就不再可靠（症状是 trace 树碎成平铺的一堆 span，且**没有任何报错**）。所以 `ExecutionContext` 显式携带 `ObserverContext`，每次建 span 时从它取父上下文。
+3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`——`src/agent/` 只认识 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
+
+依赖方向是「后端 → agent」：
+
+```text
+  src/agent/observer.rs        ← 契约（trait + scope + ObserverContext + NullObserver）
+         ▲
+         │ 实现
+  src/eval/observer/otel.rs    ← 后端（唯一知道 opentelemetry 的地方）
+```
 
 ### `src/multi_agent/` — 多智能体
 
@@ -3747,10 +3772,7 @@ flowchart TD
 | ---------- | ---------------------- | ------------------------------- | -------------------------------------------------------------------------------------- |
 | token 计数 | `context_optimizer.rs` | 每次请求                        | `tiktoken-rs` 的 `o200k_base` 编码，指令按 `4 + tokens` 累加，消息按 `4 + tokens` 累加 |
 | 压缩       | `compaction.rs`        | `enable_compaction` 且超阈值    | 按工具名规则把大内容替换为占位文本                                                     |
-| 滑动窗口   | `sliding_window.rs`    | 手动调用 `slide_window()`       | 保留首条 user 消息 + 最近 N 条，其余裁掉并补齐孤儿 ToolCall                            |
 | 摘要       | `summarization.rs`     | `enbale_summarization` 且超阈值 | LLM 摘要中段历史，作为 instruction 追加                                                |
-
-> `sliding_window` 已实现但**未挂到 `before_llm_call`** 上，需要手动调用。
 
 ### 压缩规则表
 
@@ -3854,7 +3876,6 @@ ContextOptimizer::new(model)
 ```rust
 ContextOptimizer::new(GPT_6_LUNA_PRO_MODEL)
     .with_token_threshold(1000)                 // 调低阈值便于演示
-    .with_summarization_keep_recent(8)           // 保留更多原文
 ```
 
 > `enable_compaction` 当前没有公开 builder，只能直接改字段（`pub`），默认关闭。
@@ -3983,7 +4004,6 @@ classDiagram
         +Option~Vec~Box~Tool~~ tools
         +ToolChoice tool_choice
         +append_instruction&#40;String&#41;
-        +append_content&#40;ContentItem&#41;
         +build_message&#40;&#41; Vec~ChatCompletionRequestMessage~
     }
 
@@ -4706,10 +4726,6 @@ docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
 | 常量                              | 当前值              | 说明                                          |
 | --------------------------------- | ------------------- | --------------------------------------------- |
 | `GPT_6_LUNA_PRO_MODEL`            | `qwen-plus`         | 主对话模型                                    |
-| `NEMOTRON_3_ULTRA_MODEL`          | `qwen-max`          | 更强推理模型                                  |
-| `DEEPSEEK_V41_FLASH_MODEL`        | `qwen-turbo`        | 快速模型                                      |
-| `SPACE_BUNNY_ALPHA_MODEL`         | `qwen-vl-max`       | 视觉模型                                      |
-| `MUSE_SPARK_13_CONTRIBUTOR_MODEL` | `qwen-plus-latest`  | 最新版                                        |
 | `TEXT_EMBEDDING_3_SMALL_MODEL`    | `text-embedding-v3` | embedding 模型                                |
 | `AGENT_NAME`                      | `zephyr`            | Agent 名称                                    |
 | `FINAL_ANSWER_TOOL_NAME`          | `final_answer`      | 终局工具名                                    |
@@ -4812,7 +4828,6 @@ Zephyr/
 │   │       │   └── context_optimizer.rs       # 上下文优化器
 │   │       │       └── context_optimizer/
 │   │       │           ├── compaction.rs       # 结果压缩
-│   │       │           ├── sliding_window.rs  # 滑动窗口
 │   │       │           └── summarization.rs    # 增量摘要
 │   │       ├── before_tool_callback.rs
 │   │       ├── before_tool_callback/
@@ -5009,7 +5024,6 @@ cargo run --bin gaia               # GAIA 评测
 | 知识库检索只有向量召回，没有 BM25 关键词召回                  | 引入 FTS5 做混合检索后融合排序          |
 | 知识库同 id 重复入库会覆盖文档元信息，但旧切片残留            | 入库前按 `document_id` 清旧切片         |
 | `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭 | 按场景开启                              |
-| `sliding_window` 已实现但未接入 `before_llm_call` 自动流程    | 作为兜底手段接入超阈值分支              |
 | 危险工具确认是阻塞式终端 `stdin` 读取                         | 抽象为异步确认接口，适配 GUI / Web      |
 | `AgentEvent` 无持久化，`InMemorySessionManager` 进程重启即丢  | 增加 SQLite / Redis SessionManager      |
 | 沙箱仅支持 Podman，Docker 需去掉 Podman 专属 flag             | 抽象容器运行时接口                      |

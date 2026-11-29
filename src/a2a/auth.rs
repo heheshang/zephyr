@@ -72,9 +72,6 @@ pub trait Authenticator: Send + Sync {
     /// `authorization` 是 HTTP `Authorization` 头的原始值（可能缺失）。
     /// 返回 `Ok(())` 表示通过，`Err` 表示拒绝。
     fn authenticate(&self, authorization: Option<&str>) -> Result<(), AuthError>;
-
-    /// 该鉴权器对应的方案名，用于写进 Agent Card 的 `securitySchemes`。
-    fn scheme_name(&self) -> &str;
 }
 
 /// 鉴权失败。
@@ -161,10 +158,6 @@ impl Authenticator for BearerTokenAuthenticator {
         } else {
             Err(AuthError::Invalid)
         }
-    }
-
-    fn scheme_name(&self) -> &str {
-        "bearerAuth"
     }
 }
 

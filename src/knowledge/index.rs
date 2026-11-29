@@ -2,7 +2,7 @@ use std::sync::Once;
 
 use rusqlite::{Connection, params};
 
-use crate::knowledge::{store::f32_to_bytes, tokenizer::tokenize};
+use crate::knowledge::tokenizer::tokenize;
 
 /// 常用 embedding 模型的向量维度（`text-embedding-v3`）。
 pub const DEFAULT_EMBEDDING_DIM: usize = 1024;
@@ -251,14 +251,10 @@ pub fn tokenize_or(query: &str) -> String {
         .join(" OR ")
 }
 
-/// 用查询向量与库里向量算余弦相似度需要的字节表示。
-pub fn embedding_bytes(embedding: &[f32]) -> Vec<u8> {
-    f32_to_bytes(embedding)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knowledge::store::f32_to_bytes;
 
     fn test_conn(dim: usize) -> anyhow::Result<Connection> {
         register_extension();

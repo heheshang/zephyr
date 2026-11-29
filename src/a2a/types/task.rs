@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::message::{Message, Role};
+use super::message::Message;
 
 /// 任务的生命周期状态。
 ///
@@ -107,11 +107,6 @@ impl TaskStatus {
             message: Some(message),
             timestamp: Some(super::now_iso8601()),
         }
-    }
-
-    /// 构造一个带 agent 消息的状态快照。
-    pub fn with_agent_note(state: TaskState, text: impl Into<String>) -> Self {
-        Self::with_message(state, Message::new_text(Role::Agent, text, None, None))
     }
 }
 

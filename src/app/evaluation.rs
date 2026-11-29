@@ -26,12 +26,11 @@
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    constant::{
-        EVAL_TRACE_DIR, ZEPHYR_EVAL_TRACE_ENABLED_ENV, ZEPHYR_OTEL_ENABLED_ENV,
-        ZEPHYR_OTEL_RECORD_CONTENT_ENV,
-    },
+    agent::observer::SharedObserver,
+    constant::{EVAL_TRACE_DIR, ZEPHYR_EVAL_TRACE_ENABLED_ENV},
     eval::{
         jsonl::{JsonlTraceWriter, TraceRecord},
+        observer::OtelObserver,
         outcome::{OutcomeSnapshot, OutcomeSource},
         telemetry::{Telemetry, TelemetryConfig},
         transcript::TranscriptBuilder,
@@ -56,10 +55,16 @@ use crate::{
 ///   Evaluator::finish_turn()      ── 每个回合写一行 JSONL
 ///   Evaluator::shutdown()        ── 进程退出前 flush
 /// ```
+///
+/// # 观测器
+///
+/// 采集层持有 [`SharedObserver`]——它是**唯一知道 OTel 细节的地方**。
+/// agent 树拿到的是同一个共享实例，因此所有 agent 的 span 都落在同一棵树上。
 pub struct Evaluator {
     telemetry: Telemetry,
     writer: Mutex<Option<JsonlTraceWriter>>,
     outcome_source: Option<OutcomeSource>,
+    observer: SharedObserver,
 }
 
 impl Evaluator {
@@ -72,11 +77,10 @@ impl Evaluator {
     ///
     /// 两者都是**可选能力**：没开就什么都不做，不影响正常对话。
     pub fn init(memory_db: Option<&str>, knowledge_db: Option<&str>) -> anyhow::Result<Self> {
-        let telemetry_config = TelemetryConfig {
-            enabled: env_flag(ZEPHYR_OTEL_ENABLED_ENV, false),
-            record_content: env_flag(ZEPHYR_OTEL_RECORD_CONTENT_ENV, true),
-            trace_id: None,
-        };
+        // 配置来源统一在 `TelemetryConfig::from_env()`：三个开关
+        // （导出开关 / 内容录制 / 指定 trace id）都在那里读，
+        // 避免同一个环境变量在两处各读一遍、各自解析一遍。
+        let telemetry_config = TelemetryConfig::from_env();
 
         let telemetry = match Telemetry::init(telemetry_config) {
             Ok(telemetry) => telemetry,
@@ -92,6 +96,10 @@ impl Evaluator {
                 })?
             }
         };
+
+        // 观测器必须在 `Telemetry::init()` **之后**构造：
+        // 它捕获的是全局 tracer 的快照，顺序反了会拿到 no-op tracer。
+        let observer: SharedObserver = Arc::new(OtelObserver::from_telemetry(&telemetry));
 
         let writer = if env_flag(ZEPHYR_EVAL_TRACE_ENABLED_ENV, false) {
             match JsonlTraceWriter::new(EVAL_TRACE_DIR) {
@@ -120,7 +128,18 @@ impl Evaluator {
             telemetry,
             writer: Mutex::new(writer),
             outcome_source,
+            observer,
         })
+    }
+
+    /// 供 agent 树使用的观测器。
+    ///
+    /// # 注入时机
+    ///
+    /// 必须在**构造 agent 树之前**拿到——agent 一旦建好，观测器字段就固定了。
+    /// 晚一步注入，agent 会带上默认的 `NullObserver`，span 全部消失。
+    pub fn observer(&self) -> SharedObserver {
+        self.observer.clone()
     }
 
     /// 遥测是否真的在导出。

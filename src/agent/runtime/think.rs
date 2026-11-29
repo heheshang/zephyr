@@ -16,11 +16,11 @@
 //! ```text
 //!   think()
 //!     │
-//!     ├─▶ 建 span（chat）
+//!     ├─▶ 建作用域（chat）
 //!     │    ├─ input.messages  = 请求消息（JSON）
 //!     │    └─ request.model   = qwen-plus
 //!     │
-//!     ├─▶ 发请求 ──── 失败 ──▶ status=ERROR + error.type，span 结束
+//!     ├─▶ 发请求 ──── 失败 ──▶ status=ERROR + error.type，作用域结束
 //!     │
 //!     └─▶ 成功 ──▶ output.messages = 响应（JSON）
 //!                  usage.*         = token 数
@@ -33,13 +33,10 @@ use async_openai::{
         CreateChatCompletionResponse, ToolChoiceOptions,
     },
 };
-use opentelemetry::trace::{Span, Tracer};
 
 use crate::{
-    agent::context::ExecutionContext,
-    agent::model::Agent,
+    agent::{context::ExecutionContext, model::Agent},
     constant::GPT_6_LUNA_PRO_MODEL,
-    eval::genai,
     llm::llm_request::{LlmRequest, ToolChoice},
 };
 
@@ -49,7 +46,7 @@ impl Agent {
     /// # 参数
     ///
     /// - `context`：执行上下文。**推理 span 的父节点从
-    ///   `context.otel_context` 取**——不用线程局部的"当前 span"，
+    ///   `context.observer` 取**——不用线程局部的"当前 span"，
     ///   因为这里是 async 上下文，线程可能在 await 点被调度走。
     pub async fn think(
         &self,
@@ -76,57 +73,37 @@ impl Agent {
             .messages(messages)
             .build()?;
 
-        // 没有配置遥测时，global tracer 是 no-op，开销可以忽略。
-        //
-        // 用 `start_with_context` 显式指定父节点：`start` 依赖线程局部的
-        // "当前 span"，在本项目的 async 循环里不可靠。
-        let tracer = opentelemetry::global::tracer(crate::constant::ZEPHYR_TRACER_NAME);
-        let parent = context.otel_context.clone();
-        let mut span = tracer.start_with_context(
-            genai::operation_span_name(genai::GenAiOperation::Chat),
-            &parent,
-        );
-
         // 输入内容：发给模型的完整上下文。
         // 序列化成规范要求的 JSON 数组字符串。
         let input_json =
             serde_json::to_string(&request.messages).unwrap_or_else(|_| "[]".to_owned());
 
-        span.set_attributes(genai::build_inference_span(
-            GPT_6_LUNA_PRO_MODEL,
-            Some(&input_json),
-            None,
-            None,
-        ));
+        // 没有配置遥测时，global tracer 是 no-op，开销可以忽略。
+        //
+        // 作用域对象在 Drop 时自动结束 span——失败路径不需要显式收尾。
+        let mut scope = self
+            .observer
+            .start_chat(&context.observer, GPT_6_LUNA_PRO_MODEL, &input_json);
 
         let response = match client.chat().create(request).await {
             Ok(response) => response,
             Err(error) => {
                 // 失败 span：status = ERROR + error.type。
                 let error: anyhow::Error = error.into();
-                span.set_status(opentelemetry::trace::Status::Error {
-                    description: format!("{error:#}").into(),
-                });
-                span.set_attributes(genai::build_error_span_attributes(&error));
-                span.end();
+                scope.finish(None, None, Some(&error));
                 return Err(error);
             }
         };
 
         // 输出内容：模型的完整响应。
-        if let Ok(output_json) = serde_json::to_string(&response.choices) {
-            span.set_attributes(genai::build_inference_span(
-                GPT_6_LUNA_PRO_MODEL,
-                None,
-                Some(&output_json),
-                response
-                    .usage
-                    .as_ref()
-                    .map(|usage| (usage.prompt_tokens, usage.completion_tokens)),
-            ));
-        }
+        let output_json = serde_json::to_string(&response.choices).ok();
+        let usage = response
+            .usage
+            .as_ref()
+            .map(|usage| (usage.prompt_tokens, usage.completion_tokens));
 
-        span.end();
+        scope.finish(output_json.as_deref(), usage, None);
+
         Ok(response)
     }
 }

@@ -301,50 +301,6 @@ impl A2AClient {
         }
     }
 
-    /// 订阅一个任务的流式更新（SSE）。
-    ///
-    /// 规范 9.4.6 节：订阅的是"非终态任务"的更新流；任务已进入终态时
-    /// 服务端应返回 `UnsupportedOperationError`。
-    ///
-    /// 这里返回一个 [`futures::stream::BoxStream`]，每个元素是一个
-    /// [`StreamResponse`]（状态更新 / 产物更新 / 任务快照）。
-    pub fn subscribe_task(
-        &self,
-        task_id: &str,
-    ) -> anyhow::Result<futures::stream::BoxStream<'static, anyhow::Result<StreamResponse>>> {
-        let request = JsonRpcRequest::new(
-            self.next_request_id(),
-            method::SUBSCRIBE_TO_TASK,
-            serde_json::json!({ "id": task_id }),
-        );
-
-        let builder = self.post_builder();
-
-        Ok(Box::pin(async_stream::stream! {
-            let response = match builder.json(&request).send().await {
-                Ok(response) => response,
-                Err(error) => {
-                    yield Err(anyhow::anyhow!("A2A subscribe failed: {error}"));
-                    return;
-                }
-            };
-
-            if !response.status().is_success() {
-                yield Err(anyhow::anyhow!(
-                    "A2A subscribe returned HTTP {}",
-                    response.status()
-                ));
-                return;
-            }
-
-            let mut stream = Box::pin(parse_sse_stream(response));
-
-            while let Some(item) = stream.next().await {
-                yield item;
-            }
-        }))
-    }
-
     /// 以流式方式发送消息，边收边处理。
     ///
     /// 规范 9.4.2 节的 `SendStreamingMessage`。

@@ -14,6 +14,7 @@ use crate::{
         },
         context::ExecutionContext,
         event::{AgentEvent, ContentItem, ToolResult, ToolResultStatus},
+        observer::{NullObserver, SharedObserver},
         tool_confirmation::ToolConfirmation,
     },
     constant::{AGENT_NAME, FINAL_ANSWER_TOOL_NAME},
@@ -37,6 +38,18 @@ pub struct Agent {
     pub after_tool_callbacks: Vec<Arc<dyn AfterToolCallback>>,
     pub before_llm_callbacks: Vec<Arc<dyn BeforeLlmCallback>>,
     pub session_manager: Arc<dyn SessionManager>,
+
+    /// 观测器：决定"这次运行怎么被记录"。
+    ///
+    /// # 默认值
+    ///
+    /// [`NullObserver`]——什么都不记。默认值由 agent 层自己提供（而不是引用
+    /// `src/eval/`），否则 `agent` → `eval` → `agent` 会形成依赖环。
+    ///
+    /// # 注入时机
+    ///
+    /// 必须在**构造 agent 树之前**就绪：agent 一旦建好，字段就固定了。
+    pub observer: SharedObserver,
 
     /// 禁止转移到兄弟节点。父节点和子节点不受影响。
     pub disallow_transfer_to_peers: bool,
@@ -65,6 +78,7 @@ impl Agent {
             after_tool_callbacks: Vec::new(),
             before_llm_callbacks: Vec::new(),
             session_manager: Arc::new(InMemorySessionManager::new()),
+            observer: Arc::new(NullObserver::new()),
             disallow_transfer_to_peers: false,
             sub_agents: OnceLock::new(),
             parent: OnceLock::new(),
@@ -93,11 +107,6 @@ impl Agent {
         self
     }
 
-    pub fn with_before_tool_callbacks(mut self, callback: Arc<dyn BeforeToolCallback>) -> Self {
-        self.before_tool_callbacks.push(callback);
-        self
-    }
-
     pub fn with_after_tool_callbacks(mut self, callback: Arc<dyn AfterToolCallback>) -> Self {
         self.after_tool_callbacks.push(callback);
         self
@@ -108,8 +117,18 @@ impl Agent {
         self
     }
 
-    pub fn with_session_manager(mut self, session_manager: impl SessionManager + 'static) -> Self {
-        self.session_manager = Arc::new(session_manager);
+    /// 注入观测器：决定这次运行怎么被记录。
+    ///
+    /// # 为什么需要它
+    ///
+    /// 默认的 [`NullObserver`] 什么都不记。要把 span 送到 Langfuse，
+    /// 就得换成真正的 OTel 实现（`crate::eval::observer::OtelObserver`）。
+    ///
+    /// # 注意注入时机
+    ///
+    /// agent 建好之后字段就固定了，所以要在**构造 agent 树之前**调用。
+    pub fn with_observer(mut self, observer: SharedObserver) -> Self {
+        self.observer = observer;
         self
     }
 

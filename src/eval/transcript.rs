@@ -123,11 +123,6 @@ impl Transcript {
         serde_json::to_string(&self.messages).unwrap_or_else(|_| "[]".to_owned())
     }
 
-    /// 序列化成带缩进的 JSON（用于人读的场景，如 Badcase 导出）。
-    pub fn to_pretty_json(&self) -> String {
-        serde_json::to_string_pretty(&self.messages).unwrap_or_else(|_| "[]".to_owned())
-    }
-
     /// 用户输入（第一条 user 消息的内容）。
     pub fn first_user_input(&self) -> Option<String> {
         self.messages

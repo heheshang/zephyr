@@ -44,8 +44,6 @@ pub struct A2ATool {
     name: String,
     description: String,
     parameters: Value,
-    /// 透传的租户标识（规范 3.2.1 节）。
-    tenant: Option<String>,
 }
 
 impl A2ATool {
@@ -85,7 +83,6 @@ impl A2ATool {
                 },
                 "required": ["request"]
             }),
-            tenant: None,
         }
     }
 
@@ -98,14 +95,6 @@ impl A2ATool {
     /// 覆盖工具描述。
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
-        self
-    }
-
-    /// 设置租户标识。
-    ///
-    /// 规范 4.4.6 节：多个 agent 共用一个 A2A 端点时，用 `tenant` 区分路由。
-    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
-        self.tenant = Some(tenant.into());
         self
     }
 

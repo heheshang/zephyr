@@ -47,9 +47,6 @@ pub struct CalculatorArgs {
     pub second_number: f64,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq)]
-pub enum CalcError {}
-
 pub fn calculator(
     operator: &str,
     first_number: f64,

@@ -1,7 +1,25 @@
-use opentelemetry::Context as OtelContext;
+//! 执行上下文：一次 agent 运行的全部状态。
+//!
+//! # 职责
+//!
+//! 承载"这次运行发生了什么"：会话与事件、步数、转移路径、待审批工具调用。
+//!
+//! # 与观测的关系
+//!
+//! 本模块**不认识**任何具体遥测后端。原来这里直接持有
+//! `opentelemetry::Context`（`otel_context` 字段），导致 `agent` 模块对
+//! OTel 有编译期依赖。现在换成 [`ObserverContext`]——agent 层的中立载体，
+//! 由后端自己 downcast 出自己的父子上下文。
+//!
+//! `trace_id` 仍然留在本模块：它是**纯字符串**，且 JSONL 轨迹格式与后端无关，
+//! 采集层直接读它，那条路径零改动。
+
 use uuid::Uuid;
 
-use crate::session::model::Session;
+use crate::{
+    agent::observer::ObserverContext,
+    session::model::Session,
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct ExecutionContext {
@@ -22,7 +40,7 @@ pub struct ExecutionContext {
     /// 转移路径，仅用于日志和调试，例如 `router -> math`。
     pub transfer_history: Vec<String>,
 
-    /// OpenTelemetry 上下文。
+    /// 观测上下文（agent 层中立载体，承载父子 span 关系）。
     ///
     /// # 为什么需要显式携带
     ///
@@ -38,7 +56,7 @@ pub struct ExecutionContext {
     ///     ├── execute_tool（工具 span）
     ///     └── invoke_agent（转移给子 agent 时，仍是子节点）
     /// ```
-    pub otel_context: OtelContext,
+    pub observer: ObserverContext,
 
     /// 本次运行的 trace id（十六进制字符串）。
     ///
@@ -57,7 +75,7 @@ impl ExecutionContext {
             transfer_to: None,
             transfer_count: 0,
             transfer_history: Vec::new(),
-            otel_context: OtelContext::new(),
+            observer: ObserverContext::default(),
             trace_id: String::new(),
         }
     }

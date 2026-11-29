@@ -26,11 +26,6 @@ use crate::a2a::{
 pub struct TaskLifecycle;
 
 impl TaskLifecycle {
-    /// 任务创建时的初始状态。
-    pub fn initial() -> TaskStatus {
-        TaskStatus::new(TaskState::Submitted)
-    }
-
     /// 进入工作状态。
     pub fn working() -> TaskStatus {
         TaskStatus::new(TaskState::Working)

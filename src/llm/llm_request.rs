@@ -42,10 +42,6 @@ impl LlmRequest {
         self.instructions.push(instruction);
     }
 
-    pub fn append_content(&mut self, content_item: ContentItem) {
-        self.contents.push(content_item);
-    }
-
     pub fn build_message(&self) -> anyhow::Result<Vec<ChatCompletionRequestMessage>> {
         let mut messages: Vec<ChatCompletionRequestMessage> = Vec::new();
 

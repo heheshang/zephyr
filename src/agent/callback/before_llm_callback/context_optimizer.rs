@@ -8,7 +8,6 @@ use crate::{
 };
 
 pub mod compaction;
-pub mod sliding_window;
 pub mod summarization;
 
 pub struct ContextOptimizer {
@@ -32,11 +31,6 @@ impl ContextOptimizer {
 
     pub fn with_token_threshold(mut self, token_threshold: usize) -> Self {
         self.token_threshold = token_threshold;
-        self
-    }
-
-    pub fn with_summarization_keep_recent(mut self, summarization_keep_recent: usize) -> Self {
-        self.summarization_keep_recent = summarization_keep_recent;
         self
     }
 }

@@ -164,8 +164,6 @@ impl JsonRpcResponse {
 pub mod service_param {
     /// 协议版本头。
     pub const VERSION: &str = "A2A-Version";
-    /// 扩展列表头，多个值用逗号分隔。
-    pub const EXTENSIONS: &str = "A2A-Extensions";
 }
 
 /// 从 HTTP 头中解析服务参数。

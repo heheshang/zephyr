@@ -455,6 +455,11 @@ fn build_inference(&self, model: &str, input: &str) -> Vec<KeyValue> {
 
   **决定**：保留 `operation_invoke_agent` / `conversation_id_key` / `error_type_key`（它们是 `genai.rs` 文档表格里引用的公开契约，删除会破坏 rustdoc 链接），删除 `error_attributes` / `conversation_attributes`（真正冗余）。
 
+  > **后续修订（死代码清理轮）**：文档表格改为直接链接 `genai` 模块里真实存在的
+  > 构造函数（`operation` / `conversation_id_attr` / `input_messages_attr` / … /
+  > `build_error_span_attributes`），上述三个 `telemetry::*` 访问器随之删除。
+  > 文档表格原本就指向错误模块（`genai::operation_invoke_agent`），顺带纠正。
+
 ---
 
 ## 7. 实施步骤

@@ -4,10 +4,6 @@ pub const HUGGING_FACE_TOKEN_NAME: &str = "HF_TOKEN";
 pub const TAVILY_API_KEY_NAME: &str = "TAVILY_API_KEY";
 
 pub const GPT_6_LUNA_PRO_MODEL: &str = "qwen-plus";
-pub const NEMOTRON_3_ULTRA_MODEL: &str = "qwen-max";
-pub const DEEPSEEK_V41_FLASH_MODEL: &str = "qwen-turbo";
-pub const SPACE_BUNNY_ALPHA_MODEL: &str = "qwen-vl-max";
-pub const MUSE_SPARK_13_CONTRIBUTOR_MODEL: &str = "qwen-plus-latest";
 
 pub const TEXT_EMBEDDING_3_SMALL_MODEL: &str = "text-embedding-v3";
 
@@ -96,9 +92,6 @@ pub const GEN_AI_TOOL_CALL_RESULT: &str = "gen_ai.tool.call.result";
 /// 请求使用的模型名。
 pub const GEN_AI_REQUEST_MODEL: &str = "gen_ai.request.model";
 
-/// 响应使用的模型名。
-pub const GEN_AI_RESPONSE_MODEL: &str = "gen_ai.response.model";
-
 /// 输入 token 数。
 pub const GEN_AI_USAGE_INPUT_TOKENS: &str = "gen_ai.usage.input_tokens";
 
@@ -160,6 +153,14 @@ pub const ZEPHYR_EVAL_TRACE_ENABLED_ENV: &str = "ZEPHYR_EVAL_TRACE_ENABLED";
 /// **默认开启**：内容录制是 LLM-as-Judge 评分的前提，关掉它，
 /// 在线评估环节会直接失效。
 pub const ZEPHYR_OTEL_RECORD_CONTENT_ENV: &str = "ZEPHYR_OTEL_RECORD_CONTENT";
+
+/// 指定 trace id 的环境变量名。
+///
+/// 用于把本次运行的 span 挂到一条**已存在的**上游 trace 上
+/// （例如由网关或上游服务发起的那条 trace）。
+///
+/// 值必须是 32 位十六进制；非法值会被忽略并回退到随机生成。
+pub const ZEPHYR_OTEL_TRACE_ID_ENV: &str = "ZEPHYR_OTEL_TRACE_ID";
 
 pub const SYSTEM_INSTRUCTION: &str = r#"你是一名面向儿童(尤其是中国儿童)的学习助手。
 

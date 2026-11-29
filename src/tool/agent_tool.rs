@@ -85,14 +85,6 @@ impl AgentTool {
         self
     }
 
-    /// 在子代理运行前，先让**父级**用户确认是否委派。
-    ///
-    /// 对能力很强的代理（例如可以执行 shell 的 coder）很有用。默认 `false`。
-    pub fn with_requires_confirmation(mut self, required: bool) -> Self {
-        self.requires_confirmation = required;
-        self
-    }
-
     /// 自动批准子代理想要调用的、需要确认的工具。
     ///
     /// 子代理是自主运行的；否则 `execute_python` 这类工具会停在

@@ -28,17 +28,16 @@ use std::time::Duration;
 
 use opentelemetry::{KeyValue, global};
 use opentelemetry_otlp::{SpanExporter, WithExportConfig, WithHttpConfig};
-use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
+use opentelemetry_sdk::{
+    Resource,
+    trace::{IdGenerator, RandomIdGenerator, SdkTracerProvider},
+};
 
-use crate::{
-    constant::{
-        ERROR_TYPE, GEN_AI_CONVERSATION_ID, GEN_AI_OPERATION_INVOKE_AGENT, LANGFUSE_ENV_HOST,
-        LANGFUSE_ENV_OTLP_HEADERS, LANGFUSE_ENV_OTLP_TRACES_ENDPOINT, LANGFUSE_ENV_PUBLIC_KEY,
-        LANGFUSE_ENV_SECRET_KEY, LANGFUSE_INGESTION_VERSION, LANGFUSE_INGESTION_VERSION_HEADER,
-        ZEPHYR_OTEL_ENABLED_ENV, ZEPHYR_OTEL_RECORD_CONTENT_ENV, ZEPHYR_SERVICE_NAME,
-        ZEPHYR_TRACER_NAME,
-    },
-    eval::genai,
+use crate::constant::{
+    LANGFUSE_ENV_HOST, LANGFUSE_ENV_OTLP_HEADERS, LANGFUSE_ENV_OTLP_TRACES_ENDPOINT,
+    LANGFUSE_ENV_PUBLIC_KEY, LANGFUSE_ENV_SECRET_KEY, LANGFUSE_INGESTION_VERSION,
+    LANGFUSE_INGESTION_VERSION_HEADER, ZEPHYR_OTEL_ENABLED_ENV, ZEPHYR_OTEL_RECORD_CONTENT_ENV,
+    ZEPHYR_OTEL_TRACE_ID_ENV, ZEPHYR_SERVICE_NAME,
 };
 
 /// Langfuse 云端实例地址。
@@ -87,16 +86,23 @@ impl TelemetryConfig {
     ///
     /// - `ZEPHYR_OTEL_ENABLED` —— 设为 `1` / `true` 才开启导出。
     /// - `ZEPHYR_OTEL_RECORD_CONTENT` —— 设为 `0` / `false` 才关闭内容录制。
+    /// - `ZEPHYR_OTEL_TRACE_ID` —— 指定本次运行的 trace id（32 位十六进制）。
     pub fn from_env() -> Self {
         Self {
             enabled: env_flag(ZEPHYR_OTEL_ENABLED_ENV, false),
             record_content: env_flag(ZEPHYR_OTEL_RECORD_CONTENT_ENV, true),
-            trace_id: None,
+            trace_id: std::env::var(ZEPHYR_OTEL_TRACE_ID_ENV)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()),
         }
     }
 }
 
 /// 读取布尔型环境变量。
+///
+/// 接受 `1` / `true` / `yes` / `on` 与 `0` / `false` / `no` / `off`，
+/// 大小写不敏感；未设置或无法识别时返回 `default`。
 fn env_flag(name: &str, default: bool) -> bool {
     match std::env::var(name) {
         Ok(value) => {
@@ -172,7 +178,7 @@ impl Telemetry {
         }
 
         let exporter = build_exporter()?;
-        let provider = build_provider(exporter);
+        let provider = build_provider(exporter, config.trace_id.as_deref());
 
         global::set_tracer_provider(provider.clone());
 
@@ -191,11 +197,6 @@ impl Telemetry {
     /// 是否录制完整内容。
     pub fn record_content(&self) -> bool {
         self.config.record_content
-    }
-
-    /// 取得全局 tracer。
-    pub fn tracer(&self) -> opentelemetry::global::BoxedTracer {
-        global::tracer(ZEPHYR_TRACER_NAME)
     }
 
     /// 冲刷并关闭 provider。
@@ -328,7 +329,13 @@ fn resolve_auth_header() -> Option<String> {
 }
 
 /// 构建 tracer provider。
-fn build_provider(exporter: SpanExporter) -> SdkTracerProvider {
+///
+/// # trace id
+///
+/// SDK 的 `SpanBuilder` **没有**"指定 trace id"的字段——trace id 由
+/// provider 的 [`IdGenerator`] 产生。所以外部指定 trace id 的能力
+/// 只能通过自定义 [`IdGenerator`] 实现（见 [`FixedTraceIdGenerator`]）。
+fn build_provider(exporter: SpanExporter, trace_id: Option<&str>) -> SdkTracerProvider {
     // 批量处理器：span 在后台按批送出，不阻塞 agent 主循环。
     let processor =
         opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor::builder(
@@ -337,42 +344,83 @@ fn build_provider(exporter: SpanExporter) -> SdkTracerProvider {
         )
         .build();
 
-    SdkTracerProvider::builder()
+    let mut builder = SdkTracerProvider::builder()
         .with_span_processor(processor)
         .with_resource(
             Resource::builder()
                 .with_attributes([KeyValue::new("service.name", ZEPHYR_SERVICE_NAME)])
                 .build(),
-        )
-        .build()
+        );
+
+    if let Some(trace_id) = trace_id.and_then(parse_trace_id) {
+        builder = builder.with_id_generator(FixedTraceIdGenerator::new(trace_id));
+    }
+
+    builder.build()
 }
 
-/// 构造"本次运行失败"的 span 属性。
+/// 解析 trace id 字符串（32 位十六进制）。
 ///
-/// 用于把异常终止标成 `status = ERROR` + `error.type`，
-/// 让外部框架区分"正常完成"和"异常终止"。
-pub fn error_attributes(error: &anyhow::Error) -> Vec<KeyValue> {
-    genai::build_error_span_attributes(error)
+/// 非法值返回 `None`：宁可回退到随机 id，也不要让一条坏配置把整个进程带崩。
+fn parse_trace_id(value: &str) -> Option<opentelemetry::trace::TraceId> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match opentelemetry::trace::TraceId::from_hex(trimmed) {
+        Ok(trace_id) if trace_id != opentelemetry::trace::TraceId::INVALID => Some(trace_id),
+        _ => {
+            tracing::warn!("invalid trace id '{trimmed}', falling back to a random one");
+            None
+        }
+    }
 }
 
-/// 会话标识属性。
-pub fn conversation_attributes(conversation_id: &str, agent_name: &str) -> Vec<KeyValue> {
-    genai::build_agent_span(conversation_id, agent_name)
+/// "第一次生成时用指定值"的 trace id 生成器。
+///
+/// # 为什么是"一次性"
+///
+/// `IdGenerator` 是 **provider 级**配置：`new_trace_id()` 在每条新 trace
+/// 开始时都会被调用。如果每次都返回同一个值，那么**整个进程的所有 trace
+/// 会被合并成一条**，不同会话的数据会混在一起。
+///
+/// 所以语义是：第一次调用取出配置值（`Mutex<Option<TraceId>>` 的 `take`），
+/// 之后回退到随机生成。
+///
+/// # span id 不受影响
+///
+/// span id 始终随机——同一 trace 下的 span id 必须互不相同。
+#[derive(Debug)]
+struct FixedTraceIdGenerator {
+    /// 一次性取用的配置值。
+    fixed: std::sync::Mutex<Option<opentelemetry::trace::TraceId>>,
+    /// 回退用的随机生成器。
+    random: RandomIdGenerator,
 }
 
-/// 供文档与测试引用的常量。
-pub const fn operation_invoke_agent() -> &'static str {
-    GEN_AI_OPERATION_INVOKE_AGENT
+impl FixedTraceIdGenerator {
+    fn new(trace_id: opentelemetry::trace::TraceId) -> Self {
+        Self {
+            fixed: std::sync::Mutex::new(Some(trace_id)),
+            random: RandomIdGenerator::default(),
+        }
+    }
 }
 
-/// 供文档与测试引用的常量。
-pub const fn conversation_id_key() -> &'static str {
-    GEN_AI_CONVERSATION_ID
-}
+impl IdGenerator for FixedTraceIdGenerator {
+    fn new_trace_id(&self) -> opentelemetry::trace::TraceId {
+        // `take` 是原子的"取旧值并置空"：天然防重入。
+        if let Ok(mut guard) = self.fixed.lock()
+            && let Some(trace_id) = guard.take()
+        {
+            return trace_id;
+        }
+        self.random.new_trace_id()
+    }
 
-/// 供文档与测试引用的常量。
-pub const fn error_type_key() -> &'static str {
-    ERROR_TYPE
+    fn new_span_id(&self) -> opentelemetry::trace::SpanId {
+        self.random.new_span_id()
+    }
 }
 
 #[cfg(test)]
@@ -420,5 +468,31 @@ mod tests {
             ),
             "https://example.langfuse.com/api/public/otel/v1/traces"
         );
+    }
+
+    #[test]
+    fn parse_trace_id_rejects_invalid_values() {
+        assert!(parse_trace_id("").is_none());
+        assert!(parse_trace_id("not-hex").is_none());
+        // 全零是无效 trace id。
+        assert!(parse_trace_id("00000000000000000000000000000000").is_none());
+    }
+
+    #[test]
+    fn parse_trace_id_accepts_a_valid_hex_value() {
+        let parsed = parse_trace_id("58406520a006649127e371903a2de979").unwrap();
+        assert_eq!(parsed.to_string(), "58406520a006649127e371903a2de979");
+    }
+
+    #[test]
+    fn fixed_trace_id_generator_yields_the_configured_id_once() {
+        let configured =
+            opentelemetry::trace::TraceId::from_hex("58406520a006649127e371903a2de979").unwrap();
+        let generator = FixedTraceIdGenerator::new(configured);
+
+        // 第一次：配置值。
+        assert_eq!(generator.new_trace_id(), configured);
+        // 之后：随机（不能与配置值相同，否则整个进程的 trace 会被并成一条）。
+        assert_ne!(generator.new_trace_id(), configured);
     }
 }
