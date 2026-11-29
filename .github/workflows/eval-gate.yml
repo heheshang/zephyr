@@ -1,0 +1,151 @@
+name: eval-gate
+
+# 评估门禁：确定性断言 + pass^k 稳定性判定。
+#
+# 这个工作流是"采集层之外的评判层"——它不跑 agent，只消费采集层
+# 产出的 JSONL 轨迹。所以它对 LLM / Langfuse **零依赖**，
+# 永远可用，不会因为外部服务抖动而误红。
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pass_k:
+        description: "pass^k 重复运行次数 k（0 = 关闭稳定性门禁）"
+        required: false
+        default: "0"
+      tool_threshold:
+        description: "工具正确性阈值"
+        required: false
+        default: "0.8"
+
+concurrency:
+  group: eval-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 第一道门禁：回归用例 + 确定性断言。
+  #
+  # 它只需要 Python 标准库——刻意不装 deepeval。理由：
+  # 确定性门禁是 CI 的地基，必须在任何环境下都能跑；
+  # 装了 deepeval 反而引入了一堆传递依赖的失败面。
+  #
+  # 回归用例（eval/cases/*.jsonl）记录的是"曾经真的坏过"的场景，
+  # 重构之后必须仍然是绿的——否则修好的 bug 会悄悄回来。
+  # 已知坏例（eval/cases/examples/）不参与门禁：它是用来演示
+  # "门禁确实会拦住东西"的样本，而不是要求它通过。
+  regression-gate:
+    name: 确定性门禁（零 LLM 调用）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # 契约测试：保护 Rust 采集层与 Python 评判层之间的数据契约。
+      #
+      # 契约一旦破掉，CI 门禁会**静默地永远通过**——这是最危险的故障：
+      # 门禁看起来在工作，实际上什么都没检查。
+      #
+      # 它只用标准库，不装 pytest 也能跑。
+      - name: 契约测试
+        run: python3 eval/test_contracts.py
+
+      - name: 运行确定性门禁
+        run: |
+          python3 eval/test_deepeval_gate.py \
+            --tool-threshold "${{ inputs.tool_threshold || '0.8' }}" \
+            --json > gate-result.json
+
+      - name: 归档门禁结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-gate-result
+          path: gate-result.json
+          if-no-files-found: ignore
+
+  # 第二道门禁：pass^k 稳定性。
+  #
+  # 需要真实运行 agent k 次，因此只在手动触发时跑。
+  # 自动化跑需要模型凭据——放在这里是为了让流程完整可用，
+  # 而不是默认每次 PR 都烧 k 次 token。
+  pass-k-gate:
+    name: pass^k 稳定性门禁
+    if: github.event_name == 'workflow_dispatch' && inputs.pass_k != '0'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # 跑 k 次并采集轨迹。
+      #
+      # 每次运行用独立的轨迹目录——采集层每次启动会新建一个带时间戳的
+      # JSONL 文件，所以同一个目录下累积 k 行，pass^k 才能按用例分组。
+      #
+      # 用例内容必须与 eval/cases/regression.jsonl 里的 `input` 一致：
+      # pass^k 按 `(input, expected_tools)` 分组，输入不同会被当成
+      # 不同的用例，各自只跑了一次，门禁就失去意义了。
+      - name: 跑 k 次并采集轨迹
+        env:
+          ZEPHYR_EVAL_TRACE_ENABLED: "1"
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p .zephyr/traces
+          for i in $(seq 1 ${{ inputs.pass_k }}); do
+            cargo run --release -- "先算 127 * 89，再把结果加上 4567"
+          done
+
+      - name: pass^k 判定
+        run: |
+          python3 eval/test_deepeval_gate.py \
+            --no-regression-cases \
+            --pass-k "${{ inputs.pass_k }}"
+
+  # 第三道：观测报告。
+  #
+  # 它**不做判定**——只把指标打印出来。理由：观测和门禁的失败语义
+  # 完全不同。门禁红了要有人去修；观测报告是给人看的"现状快照"，
+  # 它的价值在于让人主动发现"p95 突然涨了 3 倍""工具失败率变高了"。
+  #
+  # 需要本地的 Langfuse 栈。CI 里没有的话这一步会跳过——
+  # 观测报告本来就是本地/预发环境的工具，不是 PR 门禁的一部分。
+  observability:
+    name: 观测报告
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 启动 Langfuse 栈
+        run: |
+          cd docker/langfuse
+          ./generate-env.sh
+          docker compose up -d
+          # 等 web 健康检查通过——worker 也要起来，否则 span 停在队列里。
+          for i in $(seq 1 60); do
+            if docker compose ps --format json | grep -q '"Health":"healthy"'; then
+              break
+            fi
+            sleep 5
+          done
+          docker compose ps
+
+      - name: 生成观测报告
+        run: python3 eval/observe.py --days 1

@@ -1,0 +1,446 @@
+"""采集层与评判层之间数据契约的测试。
+
+# 这些测试保护什么
+
+它们保护的是**契约**，不是实现细节：
+
+- Rust 写出的 JSONL 字段，Python 侧能读懂；
+- `outcome_snapshot` 的两种形状都能被识别；
+- 确定性指标该拦的能拦住；
+- pass^k 的 Wilson 下界判定符合预期。
+
+契约一旦破掉，CI 门禁会**静默地永远通过**——
+这是最危险的一种故障：门禁看起来在工作，实际上什么都没检查。
+所以这里必须有测试。
+
+# 运行
+
+.. code-block:: bash
+
+    python3 -m pytest eval/test_contracts.py -v
+
+不装 pytest 也能跑：
+
+.. code-block:: bash
+
+    python3 eval/test_contracts.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deterministic_metrics import (  # noqa: E402
+    outcome_assertion,
+    schema_assertion,
+    tool_correctness,
+)
+from pass_k import (  # noqa: E402
+    evaluate_pass_k,
+    pass_at_k,
+    pass_k,
+    perfect_run_threshold,
+    wilson_interval,
+    wilson_lower_bound,
+)
+from trace_case import (  # noqa: E402
+    TraceCase,
+    extract_outcome_facts,
+    load_trace_file,
+)
+
+# 一条最小可用的回归用例。
+BASE_CASE = {
+    "case_id": "test:memory-write",
+    "trace_id": "trace-1",
+    "conversation_id": "conv-1",
+    "input": "记住我的项目代号是 Kepler-42",
+    "actual_output": "好的，已经记住了。",
+    "tools_called": [
+        {
+            "name": "remember",
+            "arguments": {"content": "用户的项目代号是 Kepler-42"},
+            "tool_call_id": "call-1",
+            "success": True,
+        }
+    ],
+    "expected_tools": ["remember"],
+    "expected_tool_arguments": {"remember": {"content": "用户的项目代号是 Kepler-42"}},
+    "outcome_snapshot": {"memory_count": 1},
+    "expected_outcome_facts": {"memory_count": 1},
+    "success_criteria": "记忆库新增一条包含 Kepler-42 的记忆",
+}
+
+
+def _case(**overrides) -> TraceCase:
+    """构造一条用例，允许覆盖字段。"""
+    raw = dict(BASE_CASE)
+    raw.update(overrides)
+    return TraceCase.from_dict(raw)
+
+
+# -- 数据契约 -----------------------------------------------------------
+
+
+def test_rust_jsonl_fields_map_to_deepeval_concepts():
+    """Rust 的 JSONL 字段能被 Python 侧完整读取。"""
+    case = _case()
+
+    assert case.input == BASE_CASE["input"]
+    assert case.actual_output == BASE_CASE["actual_output"]
+    assert case.expected_tools == ["remember"]
+    assert case.called_tool_names == ["remember"]
+    assert case.outcome_snapshot == {"memory_count": 1}
+    assert case.success_criteria == BASE_CASE["success_criteria"]
+
+
+def test_nested_outcome_snapshot_shape_is_recognized():
+    """Rust 写出的嵌套形状（facts/captured）能被识别。"""
+    raw = dict(BASE_CASE)
+    raw["outcome_snapshot"] = {
+        "facts": {"memory_count": 3},
+        "captured": True,
+    }
+    case = TraceCase.from_dict(raw)
+
+    assert case.outcome_snapshot == {"memory_count": 3}
+
+
+def test_flat_outcome_snapshot_shape_is_recognized():
+    """人工整理的扁平形状也能被识别。"""
+    facts = extract_outcome_facts({"memory_count": 5})
+    assert facts == {"memory_count": 5}
+
+
+def test_empty_outcome_snapshot_yields_empty_facts():
+    assert extract_outcome_facts(None) == {}
+    assert extract_outcome_facts({}) == {}
+
+
+def test_case_key_groups_same_task_across_runs():
+    """同一条用例的多次运行能被归到一起（pass^k 的分组依据）。"""
+    from trace_case import case_key
+
+    first = _case(trace_id="t-1", conversation_id="c-1")
+    second = _case(trace_id="t-2", conversation_id="c-2")
+
+    # trace_id / conversation_id 不同（每次运行都是新会话），
+    # 但它们是同一条任务。
+    assert case_key(first) == case_key(second)
+
+
+def test_load_trace_file_reads_one_object_per_line():
+    """JSONL 每行一个对象，读回来数量要对。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "trace.jsonl"
+        lines = [
+            json.dumps(BASE_CASE, ensure_ascii=False),
+            json.dumps({**BASE_CASE, "trace_id": "trace-2"}, ensure_ascii=False),
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        cases = load_trace_file(path)
+
+    assert len(cases) == 2
+    assert cases[0].trace_id == "trace-1"
+    assert cases[1].trace_id == "trace-2"
+
+
+# -- 确定性指标 ---------------------------------------------------------
+
+
+def test_tool_correctness_passes_when_expected_tool_is_called():
+    result = tool_correctness(_case())
+    assert result.passed
+    assert result.score == 1.0
+
+
+def test_tool_correctness_fails_on_missing_tool():
+    """期望的工具没调到——必须拦住。"""
+    result = tool_correctness(_case(tools_called=[]))
+
+    assert not result.passed
+    assert "缺少期望的工具" in result.reason
+
+
+def test_tool_correctness_detects_wrong_parameter():
+    """工具调对了但参数错了——必须拦住。"""
+    result = tool_correctness(
+        _case(
+            tools_called=[
+                {
+                    "name": "remember",
+                    "arguments": {"content": "别的东西"},
+                    "tool_call_id": "call-1",
+                    "success": True,
+                }
+            ]
+        )
+    )
+
+    assert not result.passed
+    assert "参数" in result.reason
+
+
+def test_tool_correctness_ignores_call_order():
+    """工具顺序不该成为门禁——同一个任务可以有多种正确轨迹。"""
+    calls = [
+        {
+            "name": "remember",
+            "arguments": {"content": "x"},
+            "tool_call_id": "c1",
+            "success": True,
+        },
+        {
+            "name": "search_knowledge",
+            "arguments": {},
+            "tool_call_id": "c2",
+            "success": True,
+        },
+    ]
+    arguments = {"remember": {"content": "x"}}
+
+    ordered = _case(
+        expected_tools=["remember", "search_knowledge"],
+        tools_called=calls,
+        expected_tool_arguments=arguments,
+    )
+    reversed_order = _case(
+        expected_tools=["remember", "search_knowledge"],
+        tools_called=list(reversed(calls)),
+        expected_tool_arguments=arguments,
+    )
+
+    assert tool_correctness(ordered).passed
+    assert tool_correctness(reversed_order).passed
+
+
+def test_outcome_assertion_passes_on_matching_facts():
+    result = outcome_assertion(_case())
+    assert result.passed
+
+
+def test_outcome_assertion_fails_on_mismatched_facts():
+    """终态不对——必须拦住。"""
+    result = outcome_assertion(_case(outcome_snapshot={"memory_count": 0}))
+
+    assert not result.passed
+    assert "memory_count" in result.reason
+
+
+def test_schema_assertion_skipped_when_no_schema_declared():
+    """没有声明 schema 时不强制把散文输出解析成 JSON。"""
+    result = schema_assertion(_case())
+
+    assert result.passed
+    assert "未声明输出 schema" in result.reason
+
+
+def test_schema_assertion_fails_on_invalid_json():
+    """声明了 schema 但输出不是合法 JSON——必须拦住。"""
+    result = schema_assertion(
+        _case(
+            actual_output="这不是 JSON",
+            expected_output_schema={"type": "object"},
+        )
+    )
+
+    assert not result.passed
+    assert "不是合法 JSON" in result.reason
+
+
+def test_schema_assertion_accepts_valid_json():
+    result = schema_assertion(
+        _case(
+            actual_output='{"city": "北京"}',
+            expected_output_schema={
+                "type": "object",
+                "required": ["city"],
+                "properties": {"city": {"type": "string"}},
+            },
+        )
+    )
+
+    assert result.passed
+
+
+# -- pass^k 判定 ---------------------------------------------------------
+
+
+def test_wilson_lower_bound_never_reaches_one_for_small_k():
+    """Wilson 下界在样本量小时达不到 1.0——这是统计学事实。"""
+    assert wilson_lower_bound(3, 3) < 1.0
+    assert wilson_lower_bound(5, 5) < 1.0
+    # 但全成功时上界确实是 1.0。
+    lower, upper = wilson_interval(3, 3)
+    assert upper == 1.0
+
+
+def test_perfect_run_threshold_is_the_k_over_k_lower_bound():
+    """自校准阈值 = k/k 全成功时的下界。"""
+    for k in (3, 5, 10):
+        assert perfect_run_threshold(k) == wilson_lower_bound(k, k)
+
+
+def test_pass_k_blocks_when_a_trial_fails():
+    """k 次里失败一次——必须拦住。"""
+    result = evaluate_pass_k("case-1", successes=2, trials=3)
+
+    assert result.blocked
+    assert result.lower_bound < result.threshold
+
+
+def test_pass_k_passes_when_all_trials_succeed():
+    """k 次全对——必须放行。"""
+    result = evaluate_pass_k("case-1", successes=3, trials=3)
+
+    assert not result.blocked
+    assert result.pass_k == 1.0
+
+
+def test_pass_k_threshold_of_one_would_block_everything():
+    """固定阈值 1.0 会让每次运行都被拦——这正是要避免的坑。"""
+    result = evaluate_pass_k("case-1", successes=3, trials=3, threshold=1.0)
+
+    assert result.blocked
+
+
+def test_pass_k_is_stricter_than_point_estimate():
+    """pass^k 比点估计更保守：2/3 不算通过。"""
+    result = evaluate_pass_k("case-1", successes=2, trials=3)
+
+    assert result.pass_k == 2 / 3
+    assert result.blocked
+
+
+def test_pass_k_rejects_successes_above_trials():
+    """成功次数超过总次数是非法的——必须报错而不是静默算出 >1.0。"""
+    try:
+        pass_k(4, 3)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("successes > trials should raise ValueError")
+
+
+def test_pass_at_k_is_the_at_least_once_metric():
+    """pass@k 是"至少成功一次"，pass^k 是"全部成功"——两者不能混用。
+
+    2/3 时：pass^k = 0.67（用户一致性差），pass@k = 1.0（能力够）。
+    这个区分正是"能力上限 vs 用户一致性"的全部意义。
+    """
+    assert pass_k(2, 3) == 2 / 3
+    assert pass_at_k(2, 3, k=3) == 1.0
+
+
+# -- Badcase 回流契约 ----------------------------------------------------
+
+
+def test_regression_case_carries_success_criteria_not_expected_trajectory():
+    """回归用例必须携带终态验收条件。"""
+    case = _case()
+
+    assert case.success_criteria is not None
+    # 没有"应该按什么顺序调什么工具"这种字段。
+    assert not hasattr(case, "expected_trajectory")
+
+
+def test_regression_case_without_success_criteria_is_flagged():
+    """没带 success_criteria 的用例——门禁只能验工具，验不了终态。"""
+    case = _case(success_criteria=None)
+
+    assert case.success_criteria is None
+
+
+# -- 回归用例文件本身的完整性 --------------------------------------------
+
+
+def test_checked_in_regression_cases_are_valid():
+    """仓库里的回归用例必须能被解析，且都带 success_criteria。"""
+    cases_dir = Path(__file__).resolve().parent / "cases"
+    files = sorted(cases_dir.glob("*.jsonl"))
+    assert files, "eval/cases/ 下应该有回归用例"
+
+    for path in files:
+        for case in load_trace_file(path):
+            assert case.input, f"{path}: 用例必须有 input"
+            assert case.success_criteria, f"{path}: 用例必须带 success_criteria"
+            assert case.expected_tools, f"{path}: 用例必须声明 expected_tools"
+            assert case.case_id, f"{path}: 用例必须带 case_id"
+
+
+def test_regression_cases_do_not_carry_a_recorded_success_field():
+    """回归用例记录的是"期望"，不是"实际"。
+
+    如果用例里带了 ``success`` 字段，pass^k 会拿它当"这次运行成没成"
+    的事实——而那恰恰是回归用例**没有**的信息。
+    """
+    cases_dir = Path(__file__).resolve().parent / "cases"
+    for path in sorted(cases_dir.glob("*.jsonl")):
+        for case in load_trace_file(path):
+            assert not case.has_recorded_success, f"{path}: 回归用例不应带 success 字段"
+
+
+def test_checked_in_regression_cases_pass_the_gate():
+    """仓库里的回归用例必须全绿——它们是 CI 的门禁集。"""
+    from deterministic_metrics import run_deterministic_metrics
+
+    cases_dir = Path(__file__).resolve().parent / "cases"
+    for path in sorted(cases_dir.glob("*.jsonl")):
+        for case in load_trace_file(path):
+            metrics = run_deterministic_metrics(case)
+            failed = [metric for metric in metrics if not metric.passed]
+            assert not failed, (
+                f"{path}: {case.case_id} 未通过：{[metric.reason for metric in failed]}"
+            )
+
+
+def test_known_bad_example_is_actually_rejected():
+    """已知坏例必须真的被门禁拦住——否则门禁是装饰。"""
+    from deterministic_metrics import run_deterministic_metrics
+
+    path = Path(__file__).resolve().parent / "cases" / "examples" / "known_bad.jsonl"
+    if not path.exists():
+        return
+
+    cases = load_trace_file(path)
+    assert cases, "已知坏例文件不应为空"
+
+    metrics = run_deterministic_metrics(cases[0])
+    assert any(not metric.passed for metric in metrics), "已知坏例竟然通过了门禁"
+
+
+# -- 自执行入口 ---------------------------------------------------------
+
+
+def _main() -> int:
+    """不装 pytest 时的执行入口。"""
+    tests = [
+        (name, obj)
+        for name, obj in sorted(globals().items())
+        if name.startswith("test_") and callable(obj)
+    ]
+
+    failed = 0
+    for name, func in tests:
+        try:
+            func()
+            print(f"  ok  {name}")
+        except AssertionError as error:
+            failed += 1
+            print(f"  ✗   {name}: {error}")
+        except Exception as error:  # noqa: BLE001
+            failed += 1
+            print(f"  ✗   {name}: {error!r}")
+
+    print(f"\n{len(tests) - failed}/{len(tests)} 通过")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

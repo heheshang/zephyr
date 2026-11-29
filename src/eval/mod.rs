@@ -1,0 +1,56 @@
+//! 采集层（Collection Layer）：只负责**忠实产出** Transcript 与 Outcome。
+//!
+//! # 架构原则
+//!
+//! ```text
+//!   Rust 采集层                    外部评估框架
+//!   ───────────                    ────────────
+//!   Transcript（完整轨迹）  ──OTLP──▶  Langfuse：线上 Judge / Badcase 固化
+//!   Outcome（环境终态）    ──JSONL─▶  DeepEval：CI 确定性门禁 / pass^k
+//! ```
+//!
+//! 采集层**不理解"什么算好"**。评分、门禁、数据集管理全部交给外部框架。
+//! 这条边界是整套方案能稳定演进的根本原因：采集层保持薄而稳定，
+//! 评判侧的智能可以随时替换而不动业务代码。
+//!
+//! # 子模块
+//!
+//! ```text
+//!   eval/
+//!   ├── mod.rs         ── 模块入口与总览
+//!   ├── telemetry.rs   ── OTel Tracer 生命周期与导出器装配
+//!   ├── genai.rs       ── GenAI 语义约定的 span 构造（属性名与取值）
+//!   ├── transcript.rs  ── Transcript 模型：把会话事件翻译成规范格式
+//!   ├── jsonl.rs       ── JSONL 轨迹落盘（DeepEval 的输入契约）
+//!   └── outcome.rs     ── Outcome（环境终态）快照采集
+//! ```
+//!
+//! # 与 OTel 语义约定的对应关系
+//!
+//! | 规范要求                        | 本模块实现位置                     |
+//! |---------------------------------|------------------------------------|
+//! | `gen_ai.operation.name`         | [`genai::operation_invoke_agent`]   |
+//! | `gen_ai.conversation.id`         | [`genai::conversation_id`]          |
+//! | `gen_ai.input.messages`          | [`genai::input_messages`]           |
+//! | `gen_ai.output.messages`         | [`genai::output_messages`]          |
+//! | `gen_ai.tool.call.id`            | [`genai::tool_call_id`]             |
+//! | `status = ERROR` + `error.type`  | [`genai::error_type`]               |
+//!
+//! 属性的**字符串常量**统一放在 [`crate::constant`]，避免在业务代码里硬编码
+//! 易漂移的字符串。
+
+pub mod genai;
+pub mod jsonl;
+pub mod outcome;
+pub mod telemetry;
+pub mod transcript;
+
+pub use genai::{
+    GenAiOperation, build_agent_span, build_error_span_attributes, build_inference_span,
+    build_tool_span, conversation_id_attr, error_type, input_messages_attr, operation_span_name,
+    output_messages_attr, tool_call_id_attr,
+};
+pub use jsonl::{JsonlTraceWriter, TraceRecord};
+pub use outcome::{OutcomeSnapshot, OutcomeSource};
+pub use telemetry::{Telemetry, TelemetryConfig};
+pub use transcript::{Transcript, TranscriptBuilder};

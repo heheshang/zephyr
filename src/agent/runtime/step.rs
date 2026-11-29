@@ -17,7 +17,7 @@ impl Agent {
         context: &mut ExecutionContext,
     ) -> anyhow::Result<StepResult> {
         let llm_request = self.prepare_llm_request(context).await?;
-        let response = self.think(client, llm_request).await?;
+        let response = self.think(client, llm_request, context).await?;
         let choice = response
             .choices
             .into_iter()

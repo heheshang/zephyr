@@ -38,6 +38,7 @@
 pub mod a2a;
 pub mod builder;
 pub mod commands;
+pub mod evaluation;
 pub mod help;
 pub mod prompts;
 pub mod render;
@@ -47,6 +48,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     agent::{context::ExecutionContext, model::Agent},
+    app::evaluation::SharedEvaluator,
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::memory_manager::TaskMemoryManager,
 };
@@ -99,6 +101,8 @@ pub struct App {
     pub a2a_addr: Option<String>,
     /// 已接入的远端 A2A agent 名称（对应工具箱里的同名工具）。
     pub a2a_peer_names: Vec<String>,
+    /// 采集层：负责产出 Transcript 与 Outcome，不负责打分。
+    pub evaluator: SharedEvaluator,
     /// 是否为一次性模式（`cargo run -- "问题"`）。
     ///
     /// 一次性模式下不启动 A2A 服务端——进程马上就退出，

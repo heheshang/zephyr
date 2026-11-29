@@ -7,10 +7,7 @@ use std::io::{self, IsTerminal, Write};
 
 use termimad::MadSkin;
 
-use crate::{
-    app::App,
-    constant::A2A_CARD_PATH,
-};
+use crate::{app::App, constant::A2A_CARD_PATH};
 
 /// 给文本包裹 ANSI 样式。
 ///
@@ -54,14 +51,23 @@ pub fn print_banner(app: &App) {
     agent_names.sort();
     println!("agents  : {}", agent_names.join(", "));
     if let Some(addr) = &app.a2a_addr {
-        let auth = if app.features.a2a_auth { "  [鉴权开启]" } else { "" };
+        let auth = if app.features.a2a_auth {
+            "  [鉴权开启]"
+        } else {
+            ""
+        };
         println!("a2a     : {addr}{auth}");
         println!("         Agent Card: {addr}{A2A_CARD_PATH}");
     }
     if app.features.a2a_peers > 0 {
-        println!("peers   : {} 个远端 A2A agent 已接入", app.features.a2a_peers);
+        println!(
+            "peers   : {} 个远端 A2A agent 已接入",
+            app.features.a2a_peers
+        );
     }
-    println!("commands: /help  /new  /status  /agents  /tools  /history  /remember  /knowledge  /a2a  /quit");
+    println!(
+        "commands: /help  /new  /status  /agents  /tools  /history  /remember  /knowledge  /a2a  /eval  /quit"
+    );
     println!();
 }
 

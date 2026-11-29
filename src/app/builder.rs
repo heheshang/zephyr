@@ -30,19 +30,21 @@ use crate::{
         model::Agent,
     },
     app::{
+        App, Features,
         a2a::{A2AConfig, attach_peers, discover_peers, start_server},
         prompts::{
             CODER_INSTRUCTIONS, MATH_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, ROOT_INSTRUCTIONS,
         },
         render::styled,
-        App, Features,
     },
     constant::{GPT_6_LUNA_PRO_MODEL, TEXT_EMBEDDING_3_SMALL_MODEL},
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::memory_manager::TaskMemoryManager,
     tool::{
-        GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox, code::register_code_tools,
-        file::list::ListFileTool, file::read::ReadFileTool,
+        GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox,
+        code::register_code_tools,
+        file::list::ListFileTool,
+        file::read::ReadFileTool,
         knowledge_tool::{AddKnowledgeTool, SearchKnowledgeTool},
         memory_tool::RecallMemoryTool,
     },
@@ -224,6 +226,26 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 
     let a2a_peer_count = a2a_peer_names.len();
 
+    // ---- 采集层 ----
+    //
+    // 可选能力：初始化失败只 warning，不影响对话。
+    // 采集层只负责产出 Transcript / Outcome，不做任何打分。
+    let evaluator = match crate::app::evaluation::Evaluator::init(
+        memory.as_ref().map(|_| MEMORY_DB),
+        knowledge.as_ref().map(|_| KNOWLEDGE_DB),
+    ) {
+        Ok(evaluator) => std::sync::Arc::new(evaluator),
+        Err(error) => {
+            eprintln!(
+                "{} 采集层未启用: {error:#}",
+                crate::app::render::styled("!", "1;33")
+            );
+            std::sync::Arc::new(
+                crate::app::evaluation::Evaluator::init(None, None).expect("evaluator fallback"),
+            )
+        }
+    };
+
     Ok(App {
         model,
         session_id,
@@ -234,6 +256,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         knowledge,
         a2a_addr,
         a2a_peer_names,
+        evaluator,
         one_shot,
         features: Features {
             mcp,

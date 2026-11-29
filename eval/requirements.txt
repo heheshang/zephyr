@@ -1,0 +1,23 @@
+# 评估框架的 Python 依赖
+#
+# 安装：
+#   python -m venv .venv && source .venv/bin/activate
+#   pip install -r eval/requirements.txt
+#
+# 分层说明：
+# - 确定性门禁（test_deepeval_gate.py）**不需要**任何第三方依赖，
+#   用标准库就能跑。它是 CI 的第一道门禁，必须永远可用。
+# - deepeval 是**可选**的，用于跑 DeepEval 原生断言与 LLM-as-Judge。
+#   语义 Judge 需要额外配 OPENAI_API_KEY 等模型凭据。
+
+# DeepEval：LLM 评测框架（可选，用于原生 assert_test 与 Judge 指标）
+deepeval>=2.0.0,<3.0.0
+
+# JSON schema 校验（可选，用于 schema_assertion 的完整校验）
+jsonschema>=4.20.0
+
+# 拉取 Langfuse 失败 trace（可选，用于 badcase_to_regression.py --from-langfuse）
+requests>=2.31.0
+
+# pytest（可选，用于以 pytest 方式运行 DeepEval 测试套件）
+pytest>=8.0.0

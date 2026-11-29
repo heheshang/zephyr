@@ -1,0 +1,347 @@
+# Langfuse 本地部署 —— 第 2 层（线上评估）的落地面
+#
+# ============================================================================
+# 为什么需要这一套
+# ============================================================================
+#
+# Zephyr 的采集层（第 1 层）把 span 通过 OTLP 导出到 Langfuse，
+# Langfuse 承担两件 Rust 侧**刻意不做**的事：
+#
+#   1. **Trace-level Judge**：用独立模型对完整轨迹打语义分；
+#   2. **Badcase 固化**：失败 trace 的 trace_id 成为回归用例的入口。
+#
+# 这两件事必须在**有状态的 Web 应用**里做——它们需要数据库、
+# 队列（BullMQ）、对象存储。Jaeger 那种"一个容器塞下所有"的形态
+# 提供不了这些能力。
+#
+# ============================================================================
+# 依赖拓扑
+# ============================================================================
+#
+#   langfuse-web    ──┬──> postgres    （业务数据：项目、密钥、评估集）
+#                     ├──> clickhouse   （trace/observation 列存，摄取吞吐）
+#                     ├──> minio        （对象存储：媒体、导出文件）
+#                     └──> redis        （BullMQ 队列：摄入缓冲）
+#
+#   langfuse-worker ──┴── 同上（消费队列，异步写 ClickHouse）
+#
+# 关键点：**span 的写入路径是 web → redis 队列 → worker → clickhouse**，
+# 不是 web 直接写 clickhouse。所以 worker 必须起来，
+# 否则 span 会堆在队列里，UI 看不到。
+#
+# ============================================================================
+# 端口映射
+# ============================================================================
+#
+#   宿主机端口全部避开其他项目的常用段（3000/5432/6379 等在本机已被占用）：
+#
+#   ┌──────────────────┬────────┬──────────────────────────────────┐
+#   │ 服务             │ 宿主机 │ 用途                             │
+#   ├──────────────────┼────────┼──────────────────────────────────┤
+#   │ langfuse-web     │  3100  │ UI + OTLP 摄入入口 + Public API   │
+#   │ clickhouse (http)│ 58123  │ 查询接口（不直接用，留作排障）     │
+#   │ clickhouse (nat) │ 59000  │ 原生协议                           │
+#   │ minio (api)      │ 59090  │ S3 兼容接口                        │
+#   │ minio (console)  │ 59091  │ 对象存储控制台                     │
+#   │ redis            │ 56379  │ 队列                               │
+#   │ postgres         │ 55432  │ 业务库                             │
+#   └──────────────────┴────────┴──────────────────────────────────┘
+#
+# 只有 langfuse-web 对外暴露（3100），其余全部绑 127.0.0.1——
+# 它们是内部依赖，不该暴露到局域网。
+#
+# ============================================================================
+# 用法
+# ============================================================================
+#
+#   # 1. 生成 .env（含随机密钥，不要提交到 git）
+#   ./generate-env.sh
+#
+#   # 2. 启动
+#   docker compose up -d
+#
+#   # 3. 等服务就绪（web + worker 都要 healthy）
+#   docker compose ps
+#
+#   # 4. 访问 UI
+#   open http://localhost:3100
+#
+#   # 停止
+#   docker compose down          # 保留数据卷
+#   docker compose down -v       # 连数据卷一起删
+#
+# ============================================================================
+# 与 Zephyr 对接
+# ============================================================================
+#
+#   export LANGFUSE_HOST=http://localhost:3100
+#   export LANGFUSE_PUBLIC_KEY=<项目 Public Key>
+#   export LANGFUSE_SECRET_KEY=<项目 Secret Key>
+#   export ZEPHYR_OTEL_ENABLED=1
+#   cargo run
+#
+# OTLP 端点由 Rust 侧自动拼成
+#   http://localhost:3100/api/public/otel/v1/traces
+#
+# 认证走 Basic Auth（public_key:secret_key），
+# 且 Rust 侧会自动带上 `x-langfuse-ingestion-version: 4`。
+#
+# ============================================================================
+
+name: zephyr-langfuse
+
+services:
+  # ==========================================================================
+  # langfuse-web：UI + OTLP 摄入 + Public API
+  # ==========================================================================
+  langfuse-web:
+    image: docker.langfuse.com/langfuse/langfuse:${LANGFUSE_IMAGE_TAG:-4}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "3100:3000"
+    environment:
+      # -- 基础连接 --
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3100}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?必须在 .env 中设置}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
+      SALT: ${SALT:?必须在 .env 中设置}
+      # 32 字节 hex，用于加密存储的 API key。改动会让已存的密文失效。
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?必须在 .env 中设置}
+
+      # -- ClickHouse（trace/observation 的列存）--
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      CLICKHOUSE_CLUSTER_NAME: default
+
+      # -- MinIO（对象存储）--
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+      # 浏览器直连用的外部地址（容器内网地址浏览器访问不到）
+      LANGFUSE_S3_MEDIA_UPLOAD_EXTERNAL_ENDPOINT: http://localhost:59090
+
+      # -- Redis（BullMQ 队列）--
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${REDIS_AUTH}
+
+      # -- 首次启动自动建的组织与用户 --
+      # 有了它就不用手动点"注册"，脚本能直接拿到 API key。
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-zephyr-org}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-Zephyr}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-zephyr-project}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-Zephyr}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@zephyr.local}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-zephyr}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD}
+
+      # -- 摄入延迟 --
+      # 默认队列延迟会让 span 在 UI 里"迟到"。本地调试调到最小，
+      # 让 OTLP 写入后几乎立刻可见——这正是实时摄入头的意义所在。
+      LANGFUSE_INGESTION_QUEUE_DELAY_MS: ${LANGFUSE_INGESTION_QUEUE_DELAY_MS:-1000}
+      LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS: ${LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS:-1000}
+
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+
+    healthcheck:
+      # ⚠️ 必须用容器网络里的 DNS 名，不能用 localhost：
+      #    web 进程的 3000 端口绑定在 eth0 的容器 IP 上（不是 127.0.0.1），
+      #    所以 `wget http://localhost:3000` 会直接失败（exit=4 网络不可达）。
+      test:
+        - CMD-SHELL
+        - wget -q -O - http://langfuse-web:3000/api/public/health >/dev/null 2>&1 || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  # ==========================================================================
+  # langfuse-worker：消费摄入队列，写入 ClickHouse
+  # ==========================================================================
+  #
+  # ★ 这个服务不能省：span 的写入路径是 web → redis → worker → clickhouse。
+  #   worker 不起来，span 会堆在队列里，UI 上看不到任何 trace。
+  # ==========================================================================
+  langfuse-worker:
+    image: docker.langfuse.com/langfuse/langfuse-worker:${LANGFUSE_IMAGE_TAG:-4}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3100}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
+      SALT: ${SALT:?必须在 .env 中设置}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?必须在 .env 中设置}
+
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      CLICKHOUSE_CLUSTER_NAME: default
+
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${REDIS_AUTH}
+
+      LANGFUSE_INGESTION_QUEUE_DELAY_MS: ${LANGFUSE_INGESTION_QUEUE_DELAY_MS:-1000}
+      LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS: ${LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS:-1000}
+
+      TELEMETRY_ENABLED: "false"
+
+  # ==========================================================================
+  # clickhouse：trace / observation 的列存
+  # ==========================================================================
+  clickhouse:
+    image: docker.io/clickhouse/clickhouse-server:26.3.62.3
+    restart: unless-stopped
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    ports:
+      - "127.0.0.1:58123:8123"
+      - "127.0.0.1:59000:9000"
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # ==========================================================================
+  # minio：S3 兼容对象存储
+  # ==========================================================================
+  #
+  # 用 `minio/minio` 而不是官方 compose 里的 `cgr.dev/chainguard/minio`：
+  # 后者体积小（基于 distroless），但 `cgr.dev` 这个 registry 在部分网络
+  # 环境下会返回 403 拉不下来。`minio/minio` 兼容性等价，通用性更好。
+  #
+  # 两者都是"先建 bucket 再起服务"的模式：Langfuse 假设 bucket 已存在。
+  # ==========================================================================
+  minio:
+    image: minio/minio:${MINIO_IMAGE_TAG:-RELEASE.2024-12-18T13-15-44Z}
+    restart: unless-stopped
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?必须在 .env 中设置}
+    ports:
+      - "127.0.0.1:59090:9000"
+      - "127.0.0.1:59091:9001"
+    volumes:
+      - langfuse_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # ==========================================================================
+  # redis：BullMQ 摄入队列
+  # ==========================================================================
+  redis:
+    image: docker.io/redis:7
+    restart: unless-stopped
+    command: >
+      --requirepass ${REDIS_AUTH}
+      --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:56379:6379"
+    volumes:
+      - langfuse_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_AUTH}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  # ==========================================================================
+  # postgres：业务数据（项目、密钥、评估集、用户）
+  # ==========================================================================
+  postgres:
+    image: docker.io/postgres:${POSTGRES_VERSION:-17-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?必须在 .env 中设置}
+      POSTGRES_DB: postgres
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  langfuse_postgres_data:
+    driver: local
+  langfuse_clickhouse_data:
+    driver: local
+  langfuse_clickhouse_logs:
+    driver: local
+  langfuse_minio_data:
+    driver: local
+  langfuse_redis_data:
+    driver: local

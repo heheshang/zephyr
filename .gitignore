@@ -10,3 +10,6 @@ libpdfium.so
 /upload
 /.zephyr
 .DS_Store
+
+# Langfuse 本地部署的密钥（不入库）
+/docker/langfuse/.env

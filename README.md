@@ -6,7 +6,7 @@ AI Agent framework in Rust.
 
 - crate 名：`zephyr`（edition 2024）
 - LLM 网关：百炼 DashScope 的 OpenAI 兼容接口（`async-openai`）
-- 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep16，共 18 个里程碑 tag，全部指向本项目自己的提交）
+- 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep17，共 19 个里程碑 tag，全部指向本项目自己的提交）
 
 ---
 
@@ -30,6 +30,7 @@ AI Agent framework in Rust.
 - [上下文优化器](#上下文优化器)
 - [会话与事件模型](#会话与事件模型)
 - [GAIA 基准评测](#gaia-基准评测)
+- [评估与可观测性架构](#评估与可观测性架构)
 - [配置项](#配置项)
 - [目录结构](#目录结构)
 - [开发约定](#开发约定)
@@ -190,7 +191,7 @@ assistant（根，24 步）
 
 ```mermaid
 timeline
-    title Zephyr 技术演进（2026-11-16 → 2026-11-28）
+    title Zephyr 技术演进（2026-11-16 → 2026-11-29）
     section 接入层
         ep04 LLM 接入 : stream / complete / 结构化输出
         ep05 工具抽象 : Tool trait + calculator
@@ -214,6 +215,8 @@ timeline
     section 协议化
         ep16 A2A 协议 : Agent Card + JSON-RPC over HTTP
         ep16 终端分层 : main.rs 只管生命周期
+    section 可观测
+        ep17 评估采集层 : OTel GenAI span 树 + JSONL 轨迹
 ```
 
 ### 阶段总览
@@ -239,6 +242,7 @@ timeline
 | ⑰ 文档知识库   | `ep15`                 | `022c7cc`  | 2026-11-28 | 20 文件  | 怎么让外部文档变成可检索的向量知识库           | `src/knowledge/`、混合检索、知识库工具             |
 | ⑱ A2A 协议     | `ep16`                 | `041cf33`  | 2026-11-28 | 21 文件  | 怎么让 Agent 跨进程互相调用                    | `src/a2a/`、Agent Card、JSON-RPC、SSE              |
 | ⑲ 终端分层重构 | （同 `ep16`）          | `041cf33`  | 2026-11-28 | 9 文件   | 怎么让 `main.rs` 只管进程生命周期              | `src/app/`、`src/agent/tree.rs`                    |
+| ⑳ 评估采集层   | `ep17`                 | `064cb7b`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`           |
 
 ---
 
@@ -1120,9 +1124,58 @@ flowchart TD
 
 ---
 
+### 阶段 ⑳ 评估采集层：让 Agent 的每一步都能被外部框架评判（ep17）
+
+**问题**：前面的 19 个阶段把 Agent 的能力做到了"能用"，但**"好用吗"这个问题一次都没被真正回答过**。ep07 的 GAIA 基准能对比"有工具 vs 无工具"，但那是单点、离线、一次性问卷式的评测；它回答不了：
+
+- 线上某次运行为什么慢？
+- 哪一步选错了工具？
+- 这次改动让成功率掉了 5% 还是在噪声范围内？
+- 上周那条失败的对话，怎么变成今天 CI 里的一条保护网？
+
+要回答这四个问题，需要的不是"再加一个评测脚本"，而是**一套让 Agent 运行过程成为可消费数据的基础设施**。
+
+**实现细节**：新增 `src/eval/` 采集层 + `eval/` Python 评判层 + `docker/langfuse/` 本地中间件：
+
+| 目录                     | 职责                                                  |
+| ------------------------ | ----------------------------------------------------- |
+| `src/eval/genai.rs`      | GenAI 语义约定属性构造器（span 树 + 父子关系）        |
+| `src/eval/transcript.rs` | Transcript：完整轨迹（消息 / 工具调用 / 结果）        |
+| `src/eval/outcome.rs`    | OutcomeSnapshot：环境终态快照                         |
+| `src/eval/jsonl.rs`      | JSONL 轨迹落盘（DeepEval 的输入契约）                 |
+| `src/eval/telemetry.rs`  | OTLP HTTP 导出到 Langfuse + 幂等关闭                  |
+| `eval/`（Python）        | 确定性指标、pass^k 稳定性门禁、观测聚合、Badcase 回流 |
+| `docker/langfuse/`       | Langfuse v4 本地栈（ClickHouse + Redis + MinIO）      |
+
+关键设计：
+
+1. **采集层不内置任何评分逻辑**。Rust 侧只产出 Transcript 和 Outcome，"好不好"的判断交给外部框架（Langfuse 做线上 Judge，DeepEval 做 CI 门禁）。这样 Rust 侧保持薄而稳定，评分策略可以独立演进。
+2. **一份事实，两个投影**。同一份运行既导出成 OTLP span 树（给人看、在 Langfuse 里做 Judge），也落盘成 JSONL 行（给机器看、在 CI 里做确定性断言）。两个投影**同源于会话事件流**，不会出现"说法不一"。
+3. **严格遵循 OTel GenAI 语义约定**，因此外部平台零适配消费，不需要写任何中间转换代码。根 span 必须是 `invoke_agent`，必须带 `gen_ai.conversation.id`，推理 span 必须带 `gen_ai.input.messages` / `gen_ai.output.messages`。
+4. **根 span 的内容要回填**。根 span 建立时本次运行还没发生，输出要等循环跑完才知道。而 Langfuse trace 详情页展示的 input/output 正是取根 span 的属性——所以回合结束后必须从事件流重建 Transcript 并回填。失败时同样回填：**失败 trace 是 Badcase 回流的入口**，只记一行错误消息就等于没有归因证据。
+5. **关闭必须幂等**。`Telemetry` 有显式 `shutdown()`，`Drop` 里兜底再调一次，`Evaluator` 的 `Drop` 也会调——关闭动作可能发生两次，而 `SdkTracerProvider::shutdown` 不可重入。用原子标志把关闭变成幂等操作，消除"假故障"告警。
+6. **pass^k 才是生产门禁**。`pass@k` 是能力上限（至少对一次），`pass^k` 是用户一致性（必须全对）。用户不会接受"重试几次总有一次对"。阈值用 Wilson 置信下界自校准：k=3 时阈值取 0.4385（3/3 的下界），而不是拍脑袋写 1.0——后者会让**每一次运行都被拦**，门禁立刻失去意义。
+
+```mermaid
+flowchart LR
+    A["Agent 运行时<br/>src/agent/runtime/"] --> B["src/eval/<br/>采集层"]
+    B --> C1["OTLP span 树"]
+    B --> C2["JSONL 轨迹"]
+    C1 --> D1["Langfuse<br/>线上 Judge / Badcase"]
+    C2 --> D2["DeepEval<br/>CI 确定性门禁"]
+    D2 --> E["pass^k 稳定性门禁"]
+    D1 --> F["失败 trace"]
+    F --> G["eval/cases/*.jsonl<br/>回归用例"]
+    G --> E
+```
+
+**沉淀**：一个"运行时只负责记录、评判权交给外部"的采集层。它的价值在第一次 Badcase 回流时才完全兑现——从那天起，评估集不再是一份静态清单，而是随真实失败持续生长的回归网。
+
+---
+
 ### 演进规律总结
 
-把 19 个阶段串起来看，有六条贯穿始终的技术规律：
+把 20 个阶段串起来看，有七条贯穿始终的技术规律：
 
 **规律一：先立契约，再填实现。** 每个阶段都先定义 trait（`Tool`、`SessionManager`、`CodeExecutor`、`AgentNode`、`SandboxTool`），实现可以后补、可以替换。这让 `ToolBox` 里既有本地工具、又有 MCP 工具、又有 Agent-as-Tool，对 Agent 而言毫无区别。
 
@@ -1136,23 +1189,29 @@ flowchart TD
 
 **规律六：能力先声明，再执行。** MCP 的工具靠 JSON Schema 自描述；A2A 的能力靠 Agent Card 的 `capabilities` 自描述——未声明 `streaming` 就返回 `-32004`，而不是"试试看"。声明与执行分离，是跨进程协作不产生误解的前提。
 
+**规律七：运行时只记录，评判权外置。** ep17 之后，Rust 侧不再承担"好不好"的判断——它只产出 Transcript 与 Outcome，语义评分交给 Langfuse 的 Judge，确定性断言交给 DeepEval。这条规律的实质是**把易变的策略从稳定的内核里剥离出去**：评分标准会随业务经验频繁调整，而 Agent 运行时的正确性不应该跟着一起抖。
+
 ### 技术选型速查
 
-| 领域        | 选型                          | 为什么                                              |
-| ----------- | ----------------------------- | --------------------------------------------------- |
-| LLM SDK     | `async-openai`                | OpenAI 兼容协议可复用多家网关（百炼 / OpenRouter）  |
-| Schema 生成 | `schemars`                    | 从 Rust 类型反推 JSON Schema，杜绝手写 schema 漂移  |
-| 协议适配    | `rmcp`                        | 官方 MCP Rust 实现，支持子进程 stdio 传输           |
-| 结构化解析  | `serde_json` + `strict: true` | 网关侧强制约束 + 本地反序列化双保险                 |
-| 重试        | `backon` 指数退避             | 声明式写法，`when(is_retryable)` 精确控制可重试类型 |
-| 持久化      | `rusqlite`（bundled）         | 单文件、零运维；`bundled` 免去系统装 SQLite         |
-| 相似度      | 余弦相似度                    | 向量归一化后等价于点积，实现简单                    |
-| 沙箱        | Podman                        | rootless 容器，网络默认关闭，根文件系统只读         |
-| Token 计数  | `tiktoken-rs`                 | 与主流模型 tokenizer 一致，阈值判断可靠             |
-| 终端渲染    | `termimad`                    | 终端内 Markdown 渲染，不侵入 alternate screen       |
-| A2A 服务端  | `axum`                        | 轻量异步 HTTP 框架，原生支持 SSE 流式响应           |
-| A2A 流式    | `async-stream` + `mpsc`       | 把 agent 的执行过程转成 SSE 事件流                  |
-| 密钥比对    | `subtle`                      | 常量时间比较，避免响应耗时侧信道逐字节猜密钥        |
+| 领域        | 选型                                   | 为什么                                                     |
+| ----------- | -------------------------------------- | ---------------------------------------------------------- |
+| LLM SDK     | `async-openai`                         | OpenAI 兼容协议可复用多家网关（百炼 / OpenRouter）         |
+| Schema 生成 | `schemars`                             | 从 Rust 类型反推 JSON Schema，杜绝手写 schema 漂移         |
+| 协议适配    | `rmcp`                                 | 官方 MCP Rust 实现，支持子进程 stdio 传输                  |
+| 结构化解析  | `serde_json` + `strict: true`          | 网关侧强制约束 + 本地反序列化双保险                        |
+| 重试        | `backon` 指数退避                      | 声明式写法，`when(is_retryable)` 精确控制可重试类型        |
+| 持久化      | `rusqlite`（bundled）                  | 单文件、零运维；`bundled` 免去系统装 SQLite                |
+| 相似度      | 余弦相似度                             | 向量归一化后等价于点积，实现简单                           |
+| 沙箱        | Podman                                 | rootless 容器，网络默认关闭，根文件系统只读                |
+| Token 计数  | `tiktoken-rs`                          | 与主流模型 tokenizer 一致，阈值判断可靠                    |
+| 终端渲染    | `termimad`                             | 终端内 Markdown 渲染，不侵入 alternate screen              |
+| A2A 服务端  | `axum`                                 | 轻量异步 HTTP 框架，原生支持 SSE 流式响应                  |
+| A2A 流式    | `async-stream` + `mpsc`                | 把 agent 的执行过程转成 SSE 事件流                         |
+| 密钥比对    | `subtle`                               | 常量时间比较，避免响应耗时侧信道逐字节猜密钥               |
+| 可观测性    | `opentelemetry` + `opentelemetry-otlp` | 遵循 GenAI 语义约定，Langfuse 等平台零适配消费             |
+| 轨迹存储    | JSONL（每行一个 `TraceRecord`）        | 与 DeepEval `LLMTestCase` 一一对应，便于流式追加与离线重放 |
+| 稳定性门禁  | Wilson 置信下界 + McNemar              | 小样本下界自校准，避免"每次都拦"的假回归                   |
+| 观测存储    | Langfuse v4（ClickHouse）              | trace 树原生存储，支撑 trace-level Judge 与采样            |
 
 ---
 
@@ -1167,13 +1226,16 @@ flowchart LR
     S3["③ 单步流程<br/>4 个文件"]
     S4["④ 扩展点<br/>2 个文件"]
     S5["⑤ 能力模块<br/>按需"]
+    S6["⑥ 采集层<br/>4 个文件"]
     S1 --> S2 --> S3 --> S4 --> S5
+    S5 --> S6
 
     style S1 fill:#e8f4ff
     style S2 fill:#e8f8f0
     style S3 fill:#fff4e6
     style S4 fill:#f0e8ff
     style S5 fill:#f5f5f5
+    style S6 fill:#eef7ee
 ```
 
 ### 阶段 ① 骨架：先看清"一次 run 做了什么"
@@ -1227,6 +1289,19 @@ flowchart LR
 | 技能     | `src/skill.rs`                                                | 只注入 name/description 的渐进式披露     |
 | A2A      | `src/a2a/{types,card,jsonrpc}.rs`                             | 协议数据模型 + 自描述清单 + RPC 信封     |
 | 终端组装 | `src/app/builder.rs` + `src/agent/tree.rs`                    | 依赖装配顺序 + Agent 树的组树校验        |
+| 可观测   | `src/eval/{genai,transcript,telemetry}.rs`                    | span 树构造 + 事件流重建 + 幂等关闭      |
+
+### 阶段 ⑥ 评估采集层：理解"运行时只记录"的边界
+
+| 顺序 | 文件                     | 读它是为了知道                             |
+| ---- | ------------------------ | ------------------------------------------ |
+| 16   | `src/eval/mod.rs`        | 采集层的对外接口：`Evaluator` 暴露了什么   |
+| 17   | `src/eval/transcript.rs` | Transcript 怎么从 `AgentEvent` 重建        |
+| 18   | `src/eval/genai.rs`      | GenAI 语义约定的属性名与 span 层级约束     |
+| 19   | `src/eval/telemetry.rs`  | OTLP exporter 怎么装配、为什么关闭必须幂等 |
+
+> 读完这 4 个文件，就应该能画出"一次运行如何变成 span 树与 JSONL 行"的流程图，
+> 并说清楚为什么内容回填发生在回合结束之后。
 
 ### 容易踩坑的四个点
 
@@ -1256,35 +1331,36 @@ flowchart TD
 
 全篇用 50+ 张图串起整个项目。建议按下表顺序阅读：
 
-| #   | 图                            | 所在小节                              | 类型            | 回答什么问题                        |
-| --- | ----------------------------- | ------------------------------------- | --------------- | ----------------------------------- |
-| 1   | 演进主线时间线                | [技术演进流程](#技术演进流程)         | timeline        | 19 个阶段怎么走过来的？             |
-| 2   | 项目全景脑图                  | [项目全景脑图](#项目全景脑图)         | mindmap         | 这个项目有哪些部分？                |
-| 3   | 模块依赖关系图                | [分层架构图](#分层架构图)             | flowchart       | 模块之间怎么依赖？                  |
-| 4   | 层级职责速览                  | [分层架构图](#分层架构图)             | flowchart       | 六层职责怎么划？                    |
-| 5   | Agent 主流程（入口 + 主循环） | [Agent 运行主流程](#agent-运行主流程) | flowchart       | `run()` 前后做了什么？              |
-| 6   | Agent 状态机                  | [Agent 运行主流程](#agent-运行主流程) | stateDiagram    | `run()` 可能返回哪些状态？          |
-| 7   | 单步决策树                    | [Agent 运行主流程](#agent-运行主流程) | flowchart       | LLM 响应三种分支分别怎么走？        |
-| 8   | 工具执行细节                  | [Agent 运行主流程](#agent-运行主流程) | flowchart       | `act.rs` 里发生了什么？             |
-| 9   | 工具确认时序图                | [Agent 运行主流程](#agent-运行主流程) | sequenceDiagram | 人工审批如何跨两次 `run()`？        |
-| 10  | 回调三个扩展点                | [回调机制](#回调机制callback)         | flowchart       | 回调能改写什么？                    |
-| 11  | 回调顺序对比                  | [回调机制](#回调机制callback)         | flowchart       | 为什么记忆注入要在优化前？          |
-| 12  | `Tool` trait 装配             | [工具系统](#工具系统)                 | flowchart       | schema 怎么变成 LLM 的 tools？      |
-| 13  | 工具来源分类                  | [工具系统](#工具系统)                 | flowchart       | 内置/沙箱/MCP/Agent 工具怎么统一？  |
-| 14  | `final_answer` 终局判定       | [工具系统](#工具系统)                 | flowchart       | 什么时候算"答完了"？                |
-| 15  | `build_toolbox()` 组装        | [工具系统](#工具系统)                 | flowchart       | 工具从哪来？                        |
-| 16  | MCP 动态工具时序              | [工具系统](#工具系统)                 | sequenceDiagram | 子进程 MCP 怎么跑？                 |
-| 17  | 记忆写入 / 读取流程           | [长期记忆系统](#长期记忆系统)         | flowchart       | 记忆怎么存、怎么查？                |
-| 18  | 记忆闭环时序                  | [长期记忆系统](#长期记忆系统)         | sequenceDiagram | 写入→检索→注入完整链路？            |
-| 19  | 上下文优化四种手段            | [上下文优化器](#上下文优化器)         | flowchart       | token 超了怎么办？                  |
-| 20  | 核心类型关系图                | [会话与事件模型](#会话与事件模型)     | classDiagram    | 类型之间什么关系？                  |
-| 21  | GAIA 评测流程                 | [GAIA 基准评测](#gaia-基准评测)       | flowchart       | 有/无工具如何对照？                 |
-| 22  | RAG 检索管线                  | [模块详解](#模块详解)                 | flowchart       | 切片→向量化→排序怎么做？            |
-| 23  | 沙箱宿主桥接时序              | [模块详解](#模块详解)                 | sequenceDiagram | 沙箱里的代码怎么回调宿主工具？      |
-| 24  | 三种工作流上下文语义          | [模块详解](#模块详解)                 | flowchart       | 串行/并行/循环怎么共享上下文？      |
-| 25  | 终端组装顺序                  | [终端应用组装层](#终端应用组装层)     | flowchart       | 为什么 peer 发现要早于 agent 构造？ |
-| 26  | 一个回合的状态机              | [终端应用组装层](#终端应用组装层)     | flowchart       | 审批挂起后怎么恢复？                |
-| 27  | A2A 与终端应用的集成          | [A2A 协议](#a2a-协议agent2agent)      | flowchart       | 两个方向怎么接进来的？              |
+| #   | 图                            | 所在小节                                  | 类型            | 回答什么问题                        |
+| --- | ----------------------------- | ----------------------------------------- | --------------- | ----------------------------------- |
+| 1   | 演进主线时间线                | [技术演进流程](#技术演进流程)             | timeline        | 20 个阶段怎么走过来的？             |
+| 2   | 项目全景脑图                  | [项目全景脑图](#项目全景脑图)             | mindmap         | 这个项目有哪些部分？                |
+| 3   | 模块依赖关系图                | [分层架构图](#分层架构图)                 | flowchart       | 模块之间怎么依赖？                  |
+| 4   | 层级职责速览                  | [分层架构图](#分层架构图)                 | flowchart       | 七层职责怎么划？                    |
+| 5   | Agent 主流程（入口 + 主循环） | [Agent 运行主流程](#agent-运行主流程)     | flowchart       | `run()` 前后做了什么？              |
+| 6   | Agent 状态机                  | [Agent 运行主流程](#agent-运行主流程)     | stateDiagram    | `run()` 可能返回哪些状态？          |
+| 7   | 单步决策树                    | [Agent 运行主流程](#agent-运行主流程)     | flowchart       | LLM 响应三种分支分别怎么走？        |
+| 8   | 工具执行细节                  | [Agent 运行主流程](#agent-运行主流程)     | flowchart       | `act.rs` 里发生了什么？             |
+| 9   | 工具确认时序图                | [Agent 运行主流程](#agent-运行主流程)     | sequenceDiagram | 人工审批如何跨两次 `run()`？        |
+| 10  | 回调三个扩展点                | [回调机制](#回调机制callback)             | flowchart       | 回调能改写什么？                    |
+| 11  | 回调顺序对比                  | [回调机制](#回调机制callback)             | flowchart       | 为什么记忆注入要在优化前？          |
+| 12  | `Tool` trait 装配             | [工具系统](#工具系统)                     | flowchart       | schema 怎么变成 LLM 的 tools？      |
+| 13  | 工具来源分类                  | [工具系统](#工具系统)                     | flowchart       | 内置/沙箱/MCP/Agent 工具怎么统一？  |
+| 14  | `final_answer` 终局判定       | [工具系统](#工具系统)                     | flowchart       | 什么时候算"答完了"？                |
+| 15  | `build_toolbox()` 组装        | [工具系统](#工具系统)                     | flowchart       | 工具从哪来？                        |
+| 16  | MCP 动态工具时序              | [工具系统](#工具系统)                     | sequenceDiagram | 子进程 MCP 怎么跑？                 |
+| 17  | 记忆写入 / 读取流程           | [长期记忆系统](#长期记忆系统)             | flowchart       | 记忆怎么存、怎么查？                |
+| 18  | 记忆闭环时序                  | [长期记忆系统](#长期记忆系统)             | sequenceDiagram | 写入→检索→注入完整链路？            |
+| 19  | 上下文优化四种手段            | [上下文优化器](#上下文优化器)             | flowchart       | token 超了怎么办？                  |
+| 20  | 核心类型关系图                | [会话与事件模型](#会话与事件模型)         | classDiagram    | 类型之间什么关系？                  |
+| 21  | GAIA 评测流程                 | [GAIA 基准评测](#gaia-基准评测)           | flowchart       | 有/无工具如何对照？                 |
+| 22  | RAG 检索管线                  | [模块详解](#模块详解)                     | flowchart       | 切片→向量化→排序怎么做？            |
+| 23  | 沙箱宿主桥接时序              | [模块详解](#模块详解)                     | sequenceDiagram | 沙箱里的代码怎么回调宿主工具？      |
+| 24  | 三种工作流上下文语义          | [模块详解](#模块详解)                     | flowchart       | 串行/并行/循环怎么共享上下文？      |
+| 25  | 终端组装顺序                  | [终端应用组装层](#终端应用组装层)         | flowchart       | 为什么 peer 发现要早于 agent 构造？ |
+| 26  | 一个回合的状态机              | [终端应用组装层](#终端应用组装层)         | flowchart       | 审批挂起后怎么恢复？                |
+| 27  | A2A 与终端应用的集成          | [A2A 协议](#a2a-协议agent2agent)          | flowchart       | 两个方向怎么接进来的？              |
+| 28  | 采集层双投影流向              | [评估与可观测性架构](#评估与可观测性架构) | flowchart       | 一份事实怎么变成两种投影？          |
 
 > **图例约定**：
 > 🟦 蓝 = 入口/数据流　🟧 橙 = Agent 编排　🟪 紫 = 扩展点/回调　🟩 绿 = 能力模块　🟥 红 = 错误/失败路径
@@ -1493,10 +1569,25 @@ mindmap
         Pending
         InProgress
         Completed
-    技能层
+      技能层
       skill.rs
         SKILL.md frontmatter 解析
         只注入 name / description
+    评估采集层
+      genai.rs
+        GenAI 语义约定属性
+        span 树构造
+      transcript.rs
+        完整轨迹
+      outcome.rs
+        环境终态快照
+      jsonl.rs
+        JSONL 轨迹落盘
+      telemetry.rs
+        OTLP HTTP 导出
+        幂等关闭
+      app/evaluation.rs
+        /eval 状态命令
     基础设施
       constant.rs
         模型名 / 工具名
@@ -1625,6 +1716,14 @@ flowchart TB
         CONSTANT["constant.rs<br/>模型名 / 工具名 / 提示词"]
     end
 
+    subgraph EVAL["评估采集层 src/eval/"]
+        EGENAI["genai.rs<br/>GenAI 属性构造"]
+        ETRANS["transcript.rs<br/>完整轨迹"]
+        EOUT["outcome.rs<br/>环境终态"]
+        EJSONL["jsonl.rs<br/>JSONL 落盘"]
+        ETELE["telemetry.rs<br/>OTLP HTTP 导出"]
+    end
+
     subgraph EXT["外部服务"]
         GATEWAY["DashScope<br/>OpenAI 兼容网关"]
         MCPSRV["MCP Server<br/>(子进程 stdio)"]
@@ -1633,6 +1732,7 @@ flowchart TB
         DB[("SQLite 文件")]
         PODMAN["Podman 容器"]
         GH["GitHub API"]
+        LANGFUSE["Langfuse<br/>Judge / 观测"]
     end
 
     MAIN --> APP
@@ -1746,6 +1846,13 @@ flowchart TB
     AGENT -.-> CONST
     SEM -.-> GAIA
 
+    AGENT --> EVAL
+    EVAL --> ETRANS
+    EVAL --> EOUT
+    EJSONL --> ETRANS
+    ETELE --> EGENAI
+    ETELE --> LANGFUSE
+
     classDef entry fill:#e8f4ff,stroke:#4a90d9
     classDef agent fill:#fff4e6,stroke:#e8912d
     classDef cb fill:#f0e8ff,stroke:#8b5cf6
@@ -1754,6 +1861,7 @@ flowchart TB
     classDef llm fill:#e6f7f7,stroke:#17a2b8
     classDef ext fill:#f5f5f5,stroke:#888
     classDef a2a fill:#e8f4ff,stroke:#4a90d9,stroke-width:2px
+    classDef eval fill:#eef7ee,stroke:#5a9e5a
 
     class MAIN,APP,GAIA,MCPBIN,EX1,EX2,EX3,EX4,EX5,EX6,EX7 entry
     class MODEL,TREE,RUNTIME,STEP,THINK,ACT,CTX,EVENT,CONF,MA,MWF agent
@@ -1763,7 +1871,8 @@ flowchart TB
     class KBMGR,KBSTORE,KBMODEL,KBEMB,KBIDX,KBTOK,KBHYB tool
     class ASK,REQ,ANS,SEM llm
     class ATYPES,ACARD,ARPC,ASRV,ACLI,ASTORE,AAUTH a2a
-    class GATEWAY,MCPSRV,TAVILY,HF,DB,PODMAN,GH ext
+    class EGENAI,ETRANS,EOUT,EJSONL,ETELE eval
+    class GATEWAY,MCPSRV,TAVILY,HF,DB,PODMAN,GH,LANGFUSE ext
 ```
 
 ### 层级职责速览
@@ -1775,10 +1884,12 @@ flowchart LR
     L3["扩展层<br/>callback / tool"]
     L4["能力层<br/>memory / llm / search / session"]
     L5["协议层<br/>src/a2a"]
-    L6["基础设施<br/>constant / 外部服务"]
+    L6["采集层<br/>src/eval"]
+    L7["基础设施<br/>constant / 外部服务"]
 
     L1 --> L2 --> L3 --> L4
     L2 --> L5
+    L2 --> L6
     L5 --> L4
 
     style L1 fill:#e8f4ff
@@ -1786,7 +1897,8 @@ flowchart LR
     style L3 fill:#e8f8f0
     style L4 fill:#f0e8ff
     style L5 fill:#e8f4ff
-    style L6 fill:#f5f5f5
+    style L6 fill:#eef7ee
+    style L7 fill:#f5f5f5
 ```
 
 | 层       | 位置                                                                                                        | 职责                     | 关键规则                       |
@@ -1796,6 +1908,7 @@ flowchart LR
 | 扩展层   | `src/agent/callback/`、`src/tool/`                                                                          | 提供可插拔能力点         | 全部通过 trait 注册            |
 | 能力层   | `src/memory/`、`src/llm/`、`src/search/`、`src/knowledge/`、`src/session/`、`src/sandbox/`、`src/planning/` | 提供具体能力             | 相互之间尽量不横向依赖         |
 | 协议层   | `src/a2a/`                                                                                                  | 跨进程暴露与调用 Agent   | 只暴露能力声明，不暴露内部过程 |
+| 采集层   | `src/eval/`                                                                                                 | 记录运行过程，不做评判   | 只产出事实，不产出分数         |
 | 基础设施 | `src/constant.rs`、`src/skill.rs`、外部服务                                                                 | 配置与 IO                | 配置不硬编码在业务代码         |
 
 ---
@@ -4099,6 +4212,491 @@ pub struct GaiaOutput {
 
 ---
 
+## 评估与可观测性架构
+
+### 核心分工：采集层只做一件事，评判层承担全部智能
+
+这条路线成立的前提是一个清晰的分工判断：
+
+- **Rust 采集层**：忠实地产出 **Transcript**（完整轨迹）和 **Outcome**（环境终态），
+  **不内置任何评分逻辑**。
+- **外部评估框架**：负责打分、门禁、数据集管理、Badcase 回流。
+
+Grader 的职责是对 Transcript 或 Outcome 打分，而不是让采集层去判断"好不好"。
+因此 Rust 侧保持薄而稳定，评分、门禁、数据集管理和 Badcase 回流全部交给外部框架。
+
+```text
+┌────────────────────────────────────────────────────────────────────┐
+│  第 1 层：Rust 采集（src/eval/）                                  │
+│                                                                    │
+│  Transcript ──┬── OTLP HTTP ──▶ Langfuse：线上 Judge / Badcase    │
+│               └── JSONL ──────▶ DeepEval：CI 门禁 / pass^k        │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+两个下游消费的是**同一份事实的两种投影**：
+
+| 投影         | 面向谁          | 适合回答的问题                 |
+| ------------ | --------------- | ------------------------------ |
+| OTLP span 树 | 人 / Langfuse   | "哪里慢？""哪一步错了？"       |
+| JSONL 行     | 机器 / DeepEval | "工具调对了吗？""终态对了吗？" |
+
+### 第 1 层：Rust 采集 —— 严格遵循 OpenTelemetry GenAI 语义约定
+
+采集层能否被外部框架**零适配**消费，取决于埋点是否遵循行业标准。
+OpenTelemetry GenAI 语义约定是 Langfuse 等平台原生接受的规范，
+Rust 侧的 span 只要符合这套约定，就可以直接通过 OTLP 导出，**不需要任何中间转换代码**。
+
+#### span 硬约束
+
+| 规则             | 具体要求                                                                           | 依据                                           |
+| ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 根 span 类型     | `gen_ai.operation.name` 必须为 `invoke_agent` 或 `invoke_workflow`                 | GenAI 语义约定                                 |
+| 会话标识         | 根 span 必须设置 `gen_ai.conversation.id`                                          | 否则 Langfuse 无法把分散的 span 聚合成一次 run |
+| 推理 span 的内容 | 必须包含 `gen_ai.input.messages` 和 `gen_ai.output.messages`                       | Judge 能够评分的前提                           |
+| 工具执行 span    | 必须设置 `gen_ai.tool.call.id`，且与对应的 `tool_call` / `tool_call_response` 匹配 | 调用-响应对账                                  |
+| 失败 span        | 必须设置 `status = ERROR` 和 `error.type`                                          | 外部框架区分"正常完成"与"异常终止"             |
+
+> **最容易忽略但至关重要的一点**：内容录制必须显式开启。
+> 如果推理 span 只记录 Token 数和延迟而不记录 `gen_ai.input.messages` /
+> `gen_ai.output.messages`，外部 Judge 将没有输入可供评判，在线评估环节会**直接失效**。
+> 本项目默认 `ZEPHYR_OTEL_RECORD_CONTENT=1`。
+
+#### 导出实现要点
+
+Rust 侧不手写 OTLP 序列化逻辑，用 `opentelemetry-otlp` 的 HTTP exporter 装配：
+
+| 配置项     | 值                                                     | 说明                               |
+| ---------- | ------------------------------------------------------ | ---------------------------------- |
+| 端点       | `https://cloud.langfuse.com/api/public/otel/v1/traces` | 自托管时改 `LANGFUSE_HOST`         |
+| 认证       | `Authorization: Basic base64(public_key:secret_key)`   | Langfuse 用 Basic Auth             |
+| 实时摄入头 | `x-langfuse-ingestion-version: 4`                      | **必须携带**，否则可能延迟 10 分钟 |
+| 传输协议   | OTLP over HTTP（protobuf）                             | **Langfuse 不支持 gRPC**           |
+
+> 端点拼接的坑：`opentelemetry-otlp` 对显式设置的 endpoint **原样使用**，不追加路径；
+> 而 `OTEL_EXPORTER_OTLP_ENDPOINT` 才会被自动追加 `/v1/traces`。
+> 所以显式设置时必须写**完整**的 traces 端点。
+
+#### 跨 async 的父子关系
+
+OTel 的 span 父子关系默认走**线程局部**的当前上下文，但本项目的 agent 循环是 `async` 的：
+一个 tokio 任务里，线程可能在 await 点被调度到别的任务上，"当前 span"就不再可靠。
+
+因此 `ExecutionContext` 显式携带 `otel_context`：
+
+```text
+  invoke_agent（根 span）
+    ├── chat（推理 span）
+    ├── execute_tool（工具 span）
+    └── invoke_agent（转移给子 agent 时，仍是子节点）
+```
+
+#### 根 span 的内容必须回填
+
+根 span 建立时，本次运行**还没有发生**——用户输入已经在会话里，
+但最终输出要等整个循环跑完才知道。
+
+而 Langfuse 的 trace 列表、trace 详情页展示的 input/output，
+取的正是**根 span** 的 `gen_ai.input.messages` / `gen_ai.output.messages`。
+子 span（`chat` / `execute_tool`）带了内容也不能替代它：
+那些是"单次调用的输入"，而 trace 级别要的是"这次运行的输入与产出"。
+
+因此根 span 的内容在回合结束后**回填**：
+
+```text
+  回合结束
+      │
+      ├─▶ 从会话事件流重建 Transcript（与 JSONL 轨迹同源）
+      │
+      └─▶ span.set_attributes(gen_ai.input.messages / gen_ai.output.messages)
+```
+
+内容来源特意选了**事件流**而不是"从子 span 里拼"：
+事件流是唯一的事实来源，用它重建出来的 Transcript 与 JSONL 轨迹完全一致——
+这样 OTLP 与 JSONL 两个投影不会出现"说法不一"。
+
+失败时也要回填：失败 trace 是 Badcase 回流的入口，
+如果只记录一个错误消息，就**没有任何可供归因的证据**。
+
+#### 关闭必须幂等
+
+`Telemetry` 既提供显式的 `shutdown()`，又在 `Drop` 里兜底调一次；
+调用方 `Evaluator` 也会在 `Drop` 里显式关闭——关闭动作可能发生**两次**。
+
+而 `SdkTracerProvider::shutdown` 是**不可重入**的：
+
+```text
+  WARN OTel force_flush failed: ... oneshot canceled
+  WARN OTel shutdown failed: Shutdown already invoked
+```
+
+这两条告警是**假故障**——数据其实已经正常送达（第一次关闭时就 flush 成功了），
+但噪声会掩盖真实的导出失败。所以用一个原子标志把关闭变成幂等操作。
+
+#### JSONL 轨迹契约
+
+每行一个 JSON 对象，字段与 DeepEval 的 `LLMTestCase` 一一对应：
+
+| Rust JSONL 字段    | DeepEval 概念                | 用途                             |
+| ------------------ | ---------------------------- | -------------------------------- |
+| `input`            | `LLMTestCase.input`          | 语义 Judge 的输入                |
+| `actual_output`    | `LLMTestCase.actual_output`  | 语义 Judge 的输出                |
+| `tools_called`     | `LLMTestCase.tools_called`   | 工具正确性指标（名 + 参 + 顺序） |
+| `expected_tools`   | `LLMTestCase.expected_tools` | 工具正确性指标                   |
+| `outcome_snapshot` | （无对应）                   | 终态断言的输入                   |
+| `success_criteria` | （无对应）                   | 终态验收条件                     |
+| `transcript`       | （无对应）                   | 完整轨迹（Badcase 调试）         |
+
+> **为什么回归用例携带 `success_criteria` 而不是 `expected_trajectory`**：
+> 修复的是 **agent 的实现或 prompt**，而**终态验收条件保持不变**。
+> 如果用例记的是"必须先调 A 再调 B"，那么每次重构实现都会让用例失效——
+> 用例会变成负担而不是保护网。这也是"评产出多于死板工具顺序"的直接推论。
+
+### 第 2 层：线上评估 —— Langfuse 承接 trace 评分与 Badcase 固化
+
+Rust 采集的 span 通过 OTLP 进入 Langfuse 后，线上评估的核心能力由 Langfuse 侧承担，
+**而不是在 Rust 进程内实现**。
+
+#### Trace-level Judge 与采样
+
+Langfuse 支持在 trace 上运行 LLM-as-a-Judge evaluator，对完整轨迹的语义质量评分。
+
+> **独立模型原则**：不能使用与被测 Agent 相同的模型作为裁判，
+> 否则会引入系统性的自评分偏差。
+> Judge 的评分应在固定采样集上与人工标注做定期一致性校验，监控评分漂移。
+
+采样策略分阶段：
+
+| 阶段     | 采样率   | 理由                               |
+| -------- | -------- | ---------------------------------- |
+| 预发环境 | 全量     | Judge 稳定性尚未验证，需要足够样本 |
+| 生产环境 | 5% – 10% | 控制成本；验证稳定后再调整         |
+
+#### Badcase 固化：从失败 trace 到回归测试用例
+
+当 Judge 或人工标注判定某条 trace 失败时，该 trace 的 `trace_id` 成为回流入口：
+
+```text
+  Langfuse 失败 trace
+      │  （trace_id 是入口）
+      ▼
+    读取 Transcript + Outcome
+      │
+      ▼
+    构造回归用例（eval/cases/*.jsonl）
+      │  必须携带 success_criteria（终态断言）
+      ▼
+    CI 回归集 ──▶ pass^k 门禁的固定成员
+```
+
+> **Transcript 完整性是前提**：如果 Rust 侧没有录制
+> `gen_ai.input.messages` / `gen_ai.output.messages`，
+> 这条失败 trace 就无法被固化为可复现的评估用例——**Badcase 闭环会在源头断裂**。
+
+### 第 3 层：CI 门禁 —— 确定性指标优先，Judge 后置
+
+CI 门禁的执行顺序必须是**先用确定性指标拦截硬失败，再让语义 Judge 处理软质量**：
+
+```text
+  1. 确定性指标   ── 零 LLM 调用，毫秒级，拦硬失败
+     ├─ ToolCorrectnessMetric（threshold=0.8, INPUT_PARAMETERS）
+     ├─ Outcome 断言（环境终态）
+     └─ Schema 校验（结构化输出）
+  2. pass^k 门禁  ── Wilson 置信下界，拦"时好时坏"
+  3. LLM-as-Judge ── 语义指标，只在确定性指标全过后运行
+```
+
+三个理由：**可靠**（断言工具名和入参不会误判，Judge 会）、
+**快**（毫秒级 vs 秒级）、**便宜**（不烧 token）。
+一条"模型选错了工具"的失败，不该花一次 LLM 调用和几十秒才能发现。
+
+> **为什么 Outcome 断言不能被 Judge 替代**：
+> `outcome_snapshot` 断言的是**环境终态**——"数据库里是否真的多了一条记录"。
+> 这是**事实**，不是语义问题。Judge 可以判断"回答得好不好"，
+> 但它不能可靠地判断"数据库状态对不对"。因此 Outcome 断言必须在 Judge 之前，且是硬门禁。
+
+#### pass^k 稳定性门禁
+
+Agent 是非确定性系统，单次 CI 通过不足以证明可发布。Anthropic 的框架明确区分：
+
+| 指标     | 定义                   | 含义                 |
+| -------- | ---------------------- | -------------------- |
+| `pass@k` | k 次中**至少**成功一次 | 能力**上限**         |
+| `pass^k` | k 次**全部**成功       | 面向用户的**一致性** |
+
+生产门禁应约束 `pass^k`——用户不会接受"重试几次总有一次对"。
+
+但直接比较点估计容易受抽样噪声影响：k=3 时 3/3 到 2/3 的变化可能只是随机波动。
+这种"假回归"会让门禁失去意义——CI 频繁误报，团队就会习惯性地忽略它。
+
+更稳健的做法是引入 **Wilson 置信区间**：只有当 `pass^k` 的置信**下界**低于阈值时才阻断。
+
+> **一个容易踩的坑**：Wilson 下界在样本量小时**永远达不到 1.0**——
+> k=3 时 3/3 的下界只有 0.44，k=5 时 5/5 也只有 0.57。
+> 这是统计学事实，不是 bug：3 次全对不足以让人 95% 确信"成功率 100%"。
+> 所以阈值不能拍脑袋写成 1.0，否则**每一次运行都会被拦**，门禁会立刻失去意义。
+>
+> 本项目采用**自校准**：阈值取"当前 k 下 k/k 全成功时的 Wilson 下界"，
+> 语义始终是"**k 次必须全对**"，同时不会误报。
+
+```text
+  k=3 → 阈值 0.4385
+    3/3 → 下界 0.4385  ≥ 阈值  → 通过
+    2/3 → 下界 0.2077  < 阈值  → 阻断
+
+  k=5 → 阈值 0.5655
+    5/5 → 下界 0.5655  ≥ 阈值  → 通过
+    4/5 → 下界 0.3755  < 阈值  → 阻断
+```
+
+需要更严格的路径时可以对同一 case 的多次 trial 做配对统计检验
+（如 McNemar 检验），只有当候选版本显著劣于基线时才阻断。
+
+### 第 4 层：Badcase 闭环 —— 用 Transcript 调试，用 Outcome 评分
+
+这是整条链路中"Rust 采集"价值最集中的环节：
+
+> A grader scores outcomes based on criteria in the task,
+> but you debug by reading transcripts.
+
+**评分看终态，调试读轨迹。**
+
+Rust 采集的完整 Transcript 在 Badcase 归因时的用途是定位失败发生在**哪一步**——
+是模型意图理解错了、工具选错了、参数构造错了，还是工具返回后 Agent 没有正确吸收。
+
+```text
+  失败 trace
+      │
+      ├─ 读 Transcript ──▶ 定位失败步骤（意图 / 选工具 / 构造参数 / 吸收结果）
+      │                          │
+      │                          ▼
+      │                    修复 Agent 实现或 prompt
+      │                          │
+      ▼                          ▼
+  读 Outcome ──────▶ success_criteria（终态验收条件，**保持不变**）
+                                 │
+                                 ▼
+                        回流到 CI 回归集，成为 pass^k 门禁的固定成员
+```
+
+**工程意义**：评估集随真实失败持续生长，而不是停留在初始的静态集合。
+规范建议"早做：20–50 条真实失败即可，不必等数百条"。
+
+### 采集层开关
+
+采集层是**可选能力**，没开就什么都不做，不影响正常对话：
+
+| 环境变量                     | 默认 | 说明                                                    |
+| ---------------------------- | ---- | ------------------------------------------------------- |
+| `ZEPHYR_OTEL_ENABLED`        | `0`  | 开启 OTLP 导出到 Langfuse                               |
+| `ZEPHYR_OTEL_RECORD_CONTENT` | `1`  | 录制 `gen_ai.input.messages` / `gen_ai.output.messages` |
+| `ZEPHYR_EVAL_TRACE_ENABLED`  | `0`  | 开启 JSONL 轨迹落盘到 `.zephyr/traces/`                 |
+
+Langfuse 凭据：
+
+| 环境变量                                      | 说明                                          |
+| --------------------------------------------- | --------------------------------------------- |
+| `LANGFUSE_HOST`                               | 实例地址（默认 `https://cloud.langfuse.com`） |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Basic Auth 凭据                               |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`          | 显式 traces 端点（优先于 `LANGFUSE_HOST`）    |
+
+```bash
+# 开启完整采集：OTLP 到 Langfuse + JSONL 落盘
+ZEPHYR_OTEL_ENABLED=1 ZEPHYR_EVAL_TRACE_ENABLED=1 cargo run
+```
+
+### 本地部署 Langfuse（第 2 层的落地面）
+
+第 2 层（线上 Judge、Badcase 固化）需要**有状态的 Web 应用**：
+数据库、队列、对象存储。Jaeger 那种"一个容器塞下所有"的形态提供不了
+这些能力——它只是 trace 存储与查询后端。
+
+本项目在 `docker/langfuse/` 提供一套可直接运行的本地部署：
+
+```bash
+cd docker/langfuse
+
+# 1. 生成 .env（含随机密钥，不入库）
+./generate-env.sh
+
+# 2. 启动
+docker compose up -d
+
+# 3. 等待就绪（web + worker 都要 healthy）
+docker compose ps
+
+# 4. 打开 UI
+open http://localhost:3100
+```
+
+```text
+  langfuse-web    ──┬──> postgres    （业务数据：项目、密钥、评估集）
+                    ├──> clickhouse   （trace/observation 列存）
+                    ├──> minio        （对象存储）
+                    └──> redis        （BullMQ 摄入队列）
+  langfuse-worker ──┴── 同上（消费队列，异步写 ClickHouse）
+```
+
+> **worker 不能省**：span 的写入路径是 `web → redis 队列 → worker → clickhouse`。
+> worker 不起来，span 会堆在队列里，UI 上看不到任何 trace。
+
+#### 端口规划
+
+宿主机端口全部避开本机常用段（3000 / 5432 / 6379 等已被其他项目占用）：
+
+| 服务                  | 宿主机端口 | 绑定                      |
+| --------------------- | ---------- | ------------------------- |
+| `langfuse-web`        | 3100       | `0.0.0.0`（对外唯一入口） |
+| `clickhouse` (http)   | 58123      | `127.0.0.1`               |
+| `clickhouse` (native) | 59000      | `127.0.0.1`               |
+| `minio` (api)         | 59090      | `127.0.0.1`               |
+| `minio` (console)     | 59091      | `127.0.0.1`               |
+| `redis`               | 56379      | `127.0.0.1`               |
+| `postgres`            | 55432      | `127.0.0.1`               |
+
+> **healthcheck 的坑**：web 进程的 3000 端口绑定在容器 eth0 的 IP 上，
+> 不是 `127.0.0.1`。所以探针必须用容器网络里的 DNS 名
+> （`http://langfuse-web:3000/api/public/health`），
+> 用 `localhost` 会直接失败（`wget` exit=4）。
+
+#### 与 Zephyr 对接
+
+```bash
+export LANGFUSE_HOST=http://localhost:3100
+export LANGFUSE_PUBLIC_KEY=<项目 Public Key>      # 见 .env
+export LANGFUSE_SECRET_KEY=<项目 Secret Key>
+export ZEPHYR_OTEL_ENABLED=1
+export ZEPHYR_EVAL_TRACE_ENABLED=1
+cargo run
+```
+
+OTLP 端点由 Rust 侧自动拼成 `http://localhost:3100/api/public/otel/v1/traces`，
+认证走 Basic Auth，且自动带上 `x-langfuse-ingestion-version: 4`。
+
+> **Langfuse v4 是 events-only 模式**：旧的 `/api/public/traces` 查询端点
+> 已被移除（会返回 "This endpoint is not available on deployments running in
+> Langfuse v4 events_only mode"）。数据统一落在 ClickHouse 的 `events_core` 表，
+> 观测脚本直接查那里。
+
+### 指标观测
+
+`eval/observe.py` 从 ClickHouse 拉取聚合指标——Langfuse 的 UI 适合**逐条**看 trace，
+但"p95 延迟""工具失败率""token 趋势"这类问题必须在数据层算。
+
+```bash
+# 凭据自动从 docker/langfuse/.env 读取
+python3 eval/observe.py
+
+# 看最近 7 天
+python3 eval/observe.py --days 7
+```
+
+```text
+  Langfuse 观测报告  |  project=zephyr-project  |  最近 1 天
+
+  ── 运行概况 ────────────────────────────────────────────────────────
+    运行次数     : 10
+    失败次数     : 0  (成功率 100.0%)
+    端到端延迟   : p50 2.36s  p95 14.15s  p99 17.69s
+
+  ── span 结构（按操作类型） ──────────────────────────────────────────
+    操作                   类型                 次数         p50         p95
+    chat                 GENERATION         17       1.30s       5.46s
+    invoke_agent         AGENT              13       2.43s      17.53s
+    calculator           TOOL                3         0µs         0µs
+    web_search           TOOL                1       9.97s       9.97s
+
+  ── 工具调用 ────────────────────────────────────────────────────────
+    工具                             次数       失败       失败率
+    calculator                      3        0      0.0%
+    web_search                      1        0      0.0%
+
+    无任何工具调用的运行: 7  ← 这些运行缺少行为证据
+```
+
+> **"无任何工具调用的运行"这一项值得单独盯**：这类运行看起来成功，
+> 但行为证据不完整——agent 可能在"心算"而不是真正调用工具。
+> 对需要可复现证据的场景（比如算数），这是潜在的 Badcase 源头。
+
+### 本地跑门禁
+
+```bash
+# 只跑确定性门禁（零 LLM 调用，零第三方依赖）
+python3 eval/test_deepeval_gate.py
+
+# 打印轨迹摘要，人工确认采集层是否工作
+python3 eval/test_deepeval_gate.py --dry-run
+
+# pass^k 稳定性门禁（需先跑 k 次产生 k 份轨迹）
+python3 eval/test_deepeval_gate.py --pass-k 3
+
+# JSON 输出，便于 CI 解析
+python3 eval/test_deepeval_gate.py --json
+```
+
+### Badcase 回流
+
+```bash
+# 从本地 JSONL 轨迹里挑出失败的，生成回归用例
+python3 eval/badcase_to_regression.py --from-traces .zephyr/traces
+
+# 从 Langfuse 拉取指定 trace（需要 LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY）
+python3 eval/badcase_to_regression.py --from-langfuse <trace_id>
+```
+
+生成后**必须补上 `success_criteria`**（终态验收条件），
+否则 CI 门禁只能验工具调用，验不了终态。
+
+### CI 集成
+
+`.github/workflows/eval-gate.yml` 定义了三道关卡：
+
+| Job               | 触发      | 内容                                    |
+| ----------------- | --------- | --------------------------------------- |
+| `regression-gate` | PR / push | 回归用例 + 确定性断言，**零第三方依赖** |
+| `pass-k-gate`     | 手动触发  | 跑 k 次真实运行，用 Wilson 下界判定     |
+| `observability`   | PR / push | 启动本地 Langfuse 栈并打印观测报告      |
+
+> 确定性门禁刻意**不装 deepeval**：它是 CI 的地基，必须在任何环境下都能跑；
+> 装了 deepeval 反而引入一堆传递依赖的失败面。
+> DeepEval 原生断言见 `eval/test_deepeval_native.py`（需 `pip install -r eval/requirements.txt`）。
+
+> `observability` 用 `continue-on-error: true`：观测报告是**给人看的现状快照**，
+> 它的价值在于让人主动发现退化，而不是在 PR 上硬拦。
+
+### 目录结构
+
+```text
+src/eval/                    Rust 采集层
+├── mod.rs                   模块入口
+├── genai.rs                 GenAI 语义约定的属性构造器
+├── transcript.rs            Transcript / TranscriptMessage / TranscriptPart
+├── outcome.rs               OutcomeSnapshot / OutcomeSource
+├── jsonl.rs                 TraceRecord / JsonlTraceWriter
+└── telemetry.rs             Telemetry / TelemetryConfig（OTLP HTTP 导出器装配）
+
+eval/                        外部评估层（Python）
+├── trace_case.py            TraceCase 数据契约 + JSONL 加载
+├── deterministic_metrics.py 工具正确性 / 终态断言 / schema 断言
+├── pass_k.py                Wilson 置信区间 + pass^k 判定 + McNemar 检验
+├── test_deepeval_gate.py    CI 门禁 CLI
+├── test_deepeval_native.py  DeepEval 原生 assert_test
+├── badcase_to_regression.py Badcase 回流脚本
+├── observe.py               指标观测报告（从 ClickHouse 聚合）
+├── test_contracts.py        采集层 ↔ 评判层的数据契约测试
+├── requirements.txt         Python 依赖（可选）
+└── cases/                   回归用例
+    ├── regression.jsonl     CI 回归集（全绿）
+    └── examples/            示例（含已知坏例，不参与门禁）
+
+docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
+├── docker-compose.yml       6 个服务：web/worker/clickhouse/minio/redis/postgres
+├── generate-env.sh          生成随机密钥的 .env（不入库）
+└── .env                     实际凭据（.gitignore 已排除）
+```
+
+---
+
 ## 配置项
 
 ### `src/constant.rs`
@@ -4128,6 +4726,24 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `A2A_ENV_PEERS`    | `ZEPHYR_A2A_PEERS`             | 远端 peer 地址列表（逗号分隔）的变量名 |
 | `A2A_ENV_TOKEN`    | `ZEPHYR_A2A_TOKEN`             | Bearer Token 的环境变量名              |
 | `A2A_CARD_PATH`    | `/.well-known/agent-card.json` | Agent Card 发现路径                    |
+
+可观测性 / 评估采集层的常量同样集中在这里：
+
+| 常量                                       | 当前值                         | 说明                                 |
+| ------------------------------------------ | ------------------------------ | ------------------------------------ |
+| `GEN_AI_OPERATION_INVOKE_AGENT`            | `invoke_agent`                 | agent 根 span 的操作名               |
+| `GEN_AI_OPERATION_CHAT`                    | `chat`                         | 模型推理 span 的操作名               |
+| `GEN_AI_OPERATION_EXECUTE_TOOL`            | `execute_tool`                 | 工具执行 span 的操作名               |
+| `GEN_AI_CONVERSATION_ID`                   | `gen_ai.conversation.id`       | 会话标识（Langfuse 聚合 run 的依据） |
+| `GEN_AI_INPUT_MESSAGES` / `..._OUTPUT_...` | `gen_ai.input.messages` 等     | 内容录制（Judge 评分的前提）         |
+| `GEN_AI_TOOL_CALL_ID`                      | `gen_ai.tool.call.id`          | 工具调用-响应对账标识                |
+| `ERROR_TYPE`                               | `error.type`                   | 失败 span 的错误类型                 |
+| `LANGFUSE_INGESTION_VERSION_HEADER`        | `x-langfuse-ingestion-version` | Langfuse 实时摄入头（**必须携带**）  |
+| `LANGFUSE_INGESTION_VERSION`               | `4`                            | 实时摄入版本值                       |
+| `EVAL_TRACE_DIR`                           | `.zephyr/traces`               | JSONL 轨迹输出目录                   |
+| `ZEPHYR_OTEL_ENABLED_ENV`                  | `ZEPHYR_OTEL_ENABLED`          | 开启 OTLP 导出的环境变量名           |
+| `ZEPHYR_EVAL_TRACE_ENABLED_ENV`            | `ZEPHYR_EVAL_TRACE_ENABLED`    | 开启 JSONL 落盘的环境变量名          |
+| `ZEPHYR_OTEL_RECORD_CONTENT_ENV`           | `ZEPHYR_OTEL_RECORD_CONTENT`   | 内容录制开关（默认开）               |
 
 > **命名说明**：常量名沿用了"角色代号"风格（`GPT_6_LUNA_PRO` 等），但实际值是百炼网关的 Qwen 系列。修改时注意 `TaskMemoryManager` 的 embedding 模型也引用了 `TEXT_EMBEDDING_3_SMALL_MODEL`，改动需同步调用点。
 
@@ -4311,10 +4927,47 @@ Zephyr/
 │   ├── gaia/                            # ── 基准评测 ──
 │   │   ├── dataset.rs  evaluator.rs  model.rs  solver.rs
 │   │
+│   ├── eval.rs
+│   ├── eval/                            # ── 可观测性 / 评估采集层 ──
+│   │   ├── mod.rs                       # 模块入口
+│   │   ├── genai.rs                     # GenAI 语义约定属性构造器
+│   │   ├── transcript.rs                # Transcript / TranscriptMessage / TranscriptPart
+│   │   ├── outcome.rs                   # OutcomeSnapshot / OutcomeSource
+│   │   ├── jsonl.rs                     # TraceRecord / JsonlTraceWriter
+│   │   └── telemetry.rs                 # Telemetry / TelemetryConfig（OTLP HTTP 导出）
+│   │
 │   └── bin/
 │       ├── gaia.rs                      # GAIA 评测入口
 │       └── wikipedia_mcp_server.rs      # 本地 MCP Server
 ```
+
+评估体系的 Python 侧独立在 `eval/` 目录：
+
+```text
+eval/                                    # ── 外部评估层（Python）──
+├── trace_case.py                        # TraceCase 数据契约 + JSONL 加载
+├── deterministic_metrics.py             # 工具正确性 / 终态断言 / schema 断言
+├── pass_k.py                            # Wilson 置信区间 + pass^k + McNemar
+├── test_deepeval_gate.py                # CI 门禁 CLI
+├── test_deepeval_native.py              # DeepEval 原生 assert_test
+├── test_contracts.py                    # 数据契约测试（零依赖自检）
+├── observe.py                           # ClickHouse 观测聚合（延迟 / 失败率 / token）
+├── trace_case.py                        # 单条轨迹打印，人工确认采集层是否工作
+├── badcase_to_regression.py             # Badcase 回流脚本
+├── requirements.txt                     # Python 依赖（可选）
+└── cases/                               # 回归用例
+    ├── regression.jsonl                 # CI 回归集（全绿）
+    └── examples/known_bad.jsonl         # 已知坏例（不参与门禁）
+
+docker/                                 # ── 本地中间件 ──
+└── langfuse/
+    ├── docker-compose.yml               # Langfuse v4 栈（web / worker / ClickHouse / …）
+    ├── generate-env.sh                  # 生成随机密钥与初始 API key（.env 不入库）
+    └── .env                             # 本地密钥（gitignore）
+```
+
+CI 门禁定义在 `.github/workflows/eval-gate.yml`，三个 job 分别是：
+`regression-gate`（确定性回归）、`pass-k-gate`（稳定性）、`observability`（Langfuse 可用性探测）。
 
 ---
 
@@ -4326,7 +4979,7 @@ Zephyr/
 - **分层习惯**：`src/tool` 扁平工具模块、`src/llm/*`、`src/agent/callback/*`、`src/search/*`、`src/memory/*`、`src/session/*`、`src/a2a/*`、`src/app/*`
 - **大文件拆子模块**：过大的单文件按概念拆成子目录（如 `src/a2a/card/`、`src/a2a/task_store/`、`src/app/`），import 集中在文件顶部
 - **上游对齐**：与 `solenovex/rust-ai-agent` 上游保持文件树一致，上游以 `epNN` 形式打 tag
-- **里程碑 tag**：本仓库的 `ep04`~`ep16`、`interactive-terminal`、`refactor-after-ep10` 等 tag **指向本项目自己的提交**（而非上游同名 tag 的提交），由代码比对（tree 哈希 / diff 行数 / 特征文件）确定对应关系，见「技术演进流程」的阶段总览表
+- **里程碑 tag**：本仓库的 `ep04`~`ep17`、`interactive-terminal`、`refactor-after-ep10` 等 tag **指向本项目自己的提交**（而非上游同名 tag 的提交），由代码比对（tree 哈希 / diff 行数 / 特征文件）确定对应关系，见「技术演进流程」的阶段总览表
 - **测试**：模块内 `#[cfg(test)]` 单元测试，内存库（`:memory:`）跑存储层测试，不依赖外部服务
 
 ### 常用命令
@@ -4366,6 +5019,9 @@ cargo run --bin gaia               # GAIA 评测
 | A2A 服务端默认绑定 `127.0.0.1`，无 TLS                        | 对外暴露时加反向代理终结 TLS            |
 | A2A 鉴权仅支持 Bearer Token 一种方案                          | 扩展 `Authenticator` 支持 OAuth2 / mTLS |
 | A2A 推送通知（`PushNotificationConfig`）未实现                | 按规范补齐 webhook 回调                 |
+| 采集层不内置评分，Judge 与门禁均需外部中间件在线              | 提供轻量本地降级（规则评分）供离线开发  |
+| JSONL 轨迹只落本地文件，无跨进程汇聚                          | 增加可选的 HTTP 上报端点                |
+| OTLP 导出失败仅告警，不阻断主流程                             | 增加采样率与失败率指标上报              |
 
 ---
 
@@ -4374,6 +5030,8 @@ cargo run --bin gaia               # GAIA 评测
 - 上游仓库：https://github.com/solenovex/rust-ai-agent
 - A2A 协议：https://a2a-protocol.org
 - LLM 网关：阿里云百炼（DashScope）OpenAI 兼容模式
-- 关键依赖：`async-openai`、`rmcp`（MCP）、`axum`（A2A 服务端）、`async-stream`（A2A SSE）、`subtle`（常量时间比较）、`rusqlite`（bundled + vtab + functions）、`sqlite-vec`（向量索引）、`schemars`、`tiktoken-rs`、`backon`、`termimad`
+- 关键依赖：`async-openai`、`rmcp`（MCP）、`axum`（A2A 服务端）、`async-stream`（A2A SSE）、`subtle`（常量时间比较）、`rusqlite`（bundled + vtab + functions）、`sqlite-vec`（向量索引）、`schemars`、`tiktoken-rs`、`backon`、`termimad`、`opentelemetry` + `opentelemetry-otlp`（GenAI 可观测性）
   - `rusqlite` 的 `vtab` feature 是 `vec0` 虚表的前提；`functions` feature 用于注册自定义分词函数
   - `sqlite-vec` 是进程级 auto extension，**必须在建立连接前注册**，否则连接看不到 `vec0` 模块
+  - `opentelemetry-otlp` 只走 OTLP over HTTP（Langfuse 不支持 gRPC）；显式设置 endpoint 时它**原样使用**，需写完整 traces 路径
+- 可观测性规范：[OpenTelemetry GenAI Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/)

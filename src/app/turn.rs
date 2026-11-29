@@ -32,7 +32,7 @@ use crate::{
         runtime::push_user_message,
         tool_confirmation::ToolConfirmation,
     },
-    app::{render::styled, App},
+    app::{App, render::styled},
 };
 
 /// 审批轮次上限。
@@ -48,7 +48,22 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     app.context.transfer_count = 0;
     app.context.transfer_history.clear();
 
-    let mut result = app.root.run_in_context(app.context.clone()).await?;
+    let started_at = chrono::Utc::now().to_rfc3339();
+
+    // 执行失败也要留下轨迹：失败 trace 是 Badcase 回流的入口。
+    let mut result = match app.root.run_in_context(app.context.clone()).await {
+        Ok(result) => result,
+        Err(error) => {
+            app.evaluator.finish_turn(
+                &app.context,
+                &app.root.name,
+                false,
+                Some(format!("{error:#}")),
+                &started_at,
+            );
+            return Err(error);
+        }
+    };
     let mut approval_rounds = 0;
 
     loop {
@@ -80,6 +95,11 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
                     .session_manager
                     .save(app.context.session.clone())
                     .await?;
+
+                // 采集层收尾：把本次回合的 Transcript + Outcome 落成 JSONL。
+                app.evaluator
+                    .finish_turn(&app.context, &speaker, true, None, &started_at);
+
                 return Ok(());
             }
             AgentStatus::PendingConfirmation => {

@@ -52,6 +52,14 @@ zip = "8.6.0"
 axum = { version = "0.8", features = ["json"] }
 async-stream = "0.3.6"
 subtle = "2.6.1"
+opentelemetry = { version = "0.33.1", features = ["trace"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["experimental_trace_batch_span_processor_with_async_runtime", "rt-tokio"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
 
 [dev-dependencies]
 tower = "0.5"
+# `testing` feature 提供 InMemorySpanExporter——用来在测试里真实地
+# 跑一遍 span 树，断言父子层级关系。
+# 这是整套方案里最容易悄悄坏掉的部分（async 上下文里线程局部
+# 的"当前 span"不可靠），必须有测试兜底。
+opentelemetry_sdk = { version = "0.33.1", features = ["testing"] }

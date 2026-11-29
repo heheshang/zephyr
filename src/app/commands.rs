@@ -8,11 +8,11 @@
 
 use crate::{
     app::{
+        App,
         render::{
             agents_markdown, print_banner, print_history, render_markdown, status_text,
             tools_markdown,
         },
-        App,
     },
     constant::A2A_CARD_PATH,
 };
@@ -54,6 +54,7 @@ pub async fn handle_command(app: &mut App, input: &str) -> anyhow::Result<bool> 
         "/remember" | "/save" => remember(app).await?,
         "/knowledge" => print_knowledge(app)?,
         "/a2a" => print_a2a(app)?,
+        "/eval" => print_eval(app),
         "/clear" => {
             print!("\x1b[2J\x1b[H");
             crate::app::render::flush()?;
@@ -98,7 +99,10 @@ fn print_knowledge(app: &App) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!("knowledge base: {} documents, {total_chunks} chunks", documents.len());
+    println!(
+        "knowledge base: {} documents, {total_chunks} chunks",
+        documents.len()
+    );
     for doc in documents {
         let source = if doc.source.is_empty() {
             String::new()
@@ -160,4 +164,32 @@ fn print_a2a(app: &App) -> anyhow::Result<()> {
     println!("\n配置: ZEPHYR_A2A_HOST / ZEPHYR_A2A_PORT / ZEPHYR_A2A_PEERS");
 
     Ok(())
+}
+
+/// 打印评估采集层状态。
+///
+/// 运维视角需要确认"采集层是否在工作"：
+/// - OTLP 是否在导出（导出失败会让 Langfuse 侧看不到 trace）；
+/// - JSONL 轨迹文件写到哪里（DeepEval 的输入）。
+fn print_eval(app: &App) {
+    println!("== 评估采集层 ==");
+
+    let exporting = app.evaluator.is_exporting();
+    println!(
+        "  OTLP 导出 : {}",
+        if exporting {
+            "已开启（span → Langfuse）"
+        } else {
+            "未开启（设置 ZEPHYR_OTEL_ENABLED=1 开启）"
+        }
+    );
+
+    match app.evaluator.trace_path() {
+        Some(path) => println!("  JSONL 轨迹: {}", path.display()),
+        None => println!("  JSONL 轨迹: 未开启（设置 ZEPHYR_EVAL_TRACE_ENABLED=1 开启）"),
+    }
+
+    println!("\n采集层只产出 Transcript 与 Outcome；评分与门禁由外部框架负责：");
+    println!("  · Langfuse — 线上 Judge 评分、Badcase 固化");
+    println!("  · DeepEval — CI 确定性门禁、pass^k 稳定性门禁");
 }

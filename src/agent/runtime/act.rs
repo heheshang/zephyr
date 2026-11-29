@@ -2,6 +2,7 @@ use async_openai::types::chat::{
     ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls, ChatCompletionRequestMessage,
     ChatCompletionRequestToolMessageArgs,
 };
+use opentelemetry::trace::{Span, Tracer};
 
 use crate::{
     agent::{
@@ -11,6 +12,7 @@ use crate::{
         tool_confirmation::PendingToolCall,
     },
     constant::TRANSFER_TOOL_NAME,
+    eval::genai,
     tool::TransferTool,
 };
 
@@ -147,17 +149,43 @@ impl Agent {
         let tool_name = tool_call.function.name.clone();
         let args_json = tool_call.function.arguments.clone();
 
+        // 工具 span 的入参。解析失败时退化成 `null`，不阻断执行。
+        let arguments = serde_json::from_str(&args_json).unwrap_or(serde_json::Value::Null);
+
         context.session.add_event(AgentEvent::new(
             context.execution_id.clone(),
             self.name.clone(),
             vec![ContentItem::ToolCall(ToolCall::new(
                 tool_call_id.clone(),
                 tool_name.clone(),
-                serde_json::from_str(&args_json)?,
+                arguments.clone(),
             ))],
         ));
 
         tracing::info!("Tool call request ({tool_call_id}): {tool_name} with args: {args_json}");
+
+        // 工具执行 span。
+        //
+        // 规范要求：`gen_ai.tool.call.id` 必须与对应的 tool_call 请求和
+        // tool_call_response 匹配——没有它，外部框架无法把"请求执行"
+        // 和"执行结果"配对。
+        //
+        // **必须用 `start_with_context` 而不是 `start`**：`start` 依赖线程局部
+        // 的"当前 span"，而本函数在 async 上下文里，线程可能在 await 点被
+        // 调度走，那样 span 就会挂错父节点，trace 树会碎成一片。
+        // `context.otel_context` 才是可靠的父节点来源。
+        let tracer = opentelemetry::global::tracer(crate::constant::ZEPHYR_TRACER_NAME);
+        let parent = context.otel_context.clone();
+        let mut span = tracer.start_with_context(
+            genai::operation_span_name(genai::GenAiOperation::ExecuteTool),
+            &parent,
+        );
+        span.set_attributes(genai::build_tool_span(
+            &tool_call_id,
+            &tool_name,
+            &arguments,
+            None,
+        ));
 
         let tool = self.toolbox.get(&tool_name);
 
@@ -180,6 +208,14 @@ impl Agent {
                     before_callback_result.clone(),
                 ))],
             ));
+
+            span.set_attributes(genai::build_tool_span(
+                &tool_call_id,
+                &tool_name,
+                &arguments,
+                Some(&before_callback_result),
+            ));
+            span.end();
 
             Ok(ChatCompletionRequestToolMessageArgs::default()
                 .tool_call_id(tool_call_id.clone())
@@ -216,6 +252,9 @@ impl Agent {
 
             let result = after_callback_result.unwrap_or(content);
 
+            // 工具失败时 span 标记为 ERROR，让外部框架能识别异常路径。
+            let failed = matches!(status, ToolResultStatus::Error);
+
             context.session.add_event(AgentEvent::new(
                 context.execution_id.clone(),
                 self.name.clone(),
@@ -226,6 +265,20 @@ impl Agent {
                     result.clone(),
                 ))],
             ));
+            if failed {
+                span.set_status(opentelemetry::trace::Status::Error {
+                    description: result.clone().into(),
+                });
+                span.set_attributes(vec![genai::error_type("tool_execution_failed")]);
+            }
+
+            span.set_attributes(genai::build_tool_span(
+                &tool_call_id,
+                &tool_name,
+                &arguments,
+                Some(&result),
+            ));
+            span.end();
 
             Ok(ChatCompletionRequestToolMessageArgs::default()
                 .tool_call_id(tool_call_id.clone())

@@ -16,6 +16,7 @@ pub const HELP: &str = "\
 - `/remember` 把当前会话提取为长期记忆
 - `/knowledge` 列出知识库中的文档
 - `/a2a` 查看 A2A 服务端与已接入的远端 agent
+- `/eval` 查看评估采集层状态
 - `/clear` 清屏并重画横幅
 - `/quit` 退出
 
@@ -40,4 +41,13 @@ pub const HELP: &str = "\
 
 一次性模式（`cargo run -- 问题`）不会启动 A2A 服务端——进程退出即结束，
 服务端来不及被调用。但仍会接入远端 peer，以便本次回答能跨进程委派。
+
+## 评估采集层环境变量
+
+采集层只产出 Transcript 与 Outcome，不做评分；评分与门禁由外部框架负责。
+
+- `ZEPHYR_OTEL_ENABLED`：开启 OTLP 导出到 Langfuse
+- `ZEPHYR_EVAL_TRACE_ENABLED`：开启 JSONL 轨迹落盘（DeepEval 的输入）
+- `ZEPHYR_OTEL_RECORD_CONTENT`：设为 `0` 可关闭输入/输出内容录制
+- `LANGFUSE_HOST` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`：Langfuse 接入
 ";
