@@ -242,7 +242,7 @@ timeline
 | ⑰ 文档知识库   | `ep15`                 | `022c7cc`  | 2026-11-28 | 20 文件  | 怎么让外部文档变成可检索的向量知识库           | `src/knowledge/`、混合检索、知识库工具             |
 | ⑱ A2A 协议     | `ep16`                 | `041cf33`  | 2026-11-28 | 21 文件  | 怎么让 Agent 跨进程互相调用                    | `src/a2a/`、Agent Card、JSON-RPC、SSE              |
 | ⑲ 终端分层重构 | （同 `ep16`）          | `041cf33`  | 2026-11-28 | 9 文件   | 怎么让 `main.rs` 只管进程生命周期              | `src/app/`、`src/agent/tree.rs`                    |
-| ⑳ 评估采集层   | `ep17`                 | `064cb7b`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`           |
+| ⑳ 评估采集层   | `ep17`                 | `0174e3b`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`           |
 
 ---
 
