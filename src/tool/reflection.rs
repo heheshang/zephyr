@@ -46,7 +46,6 @@ WHEN NOT TO USE:
             .expect("Failed to serialize reflection parameters schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

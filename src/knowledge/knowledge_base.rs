@@ -60,7 +60,9 @@ impl KnowledgeBaseManager {
     pub fn new(db_path: &str, embedding_model: impl Into<String>) -> anyhow::Result<Self> {
         Self::with_embedder(
             db_path,
-            Box::new(crate::knowledge::embedder::ApiEmbedder::new(embedding_model)),
+            Box::new(crate::knowledge::embedder::ApiEmbedder::new(
+                embedding_model,
+            )),
         )
     }
 
@@ -68,10 +70,7 @@ impl KnowledgeBaseManager {
     ///
     /// `embedding_dim` 必须与 `embedder` 实际输出的维度一致——
     /// vec0 虚表的维度在建表时就固定了，写入维度不符的向量会被拒绝。
-    pub fn with_embedder(
-        db_path: &str,
-        embedder: Box<dyn Embedder>,
-    ) -> anyhow::Result<Self> {
+    pub fn with_embedder(db_path: &str, embedder: Box<dyn Embedder>) -> anyhow::Result<Self> {
         let embedding_dim = embedder.embedding_dim();
         Ok(Self {
             store: KnowledgeStore::open(db_path, embedding_dim)?,
@@ -197,7 +196,10 @@ impl KnowledgeBaseManager {
             return Ok(SearchResult::default());
         }
 
-        let mut embeddings = self.embedder.embed(std::slice::from_ref(&query.to_string())).await?;
+        let mut embeddings = self
+            .embedder
+            .embed(std::slice::from_ref(&query.to_string()))
+            .await?;
         let embedding = embeddings
             .pop()
             .ok_or_else(|| anyhow::anyhow!("embedder returned no vector for the query"))?;
@@ -227,7 +229,10 @@ impl KnowledgeBaseManager {
             return Ok(SearchResult::default());
         }
 
-        let mut embeddings = self.embedder.embed(std::slice::from_ref(&query.to_string())).await?;
+        let mut embeddings = self
+            .embedder
+            .embed(std::slice::from_ref(&query.to_string()))
+            .await?;
         let embedding = embeddings
             .pop()
             .ok_or_else(|| anyhow::anyhow!("embedder returned no vector for the query"))?;
@@ -436,13 +441,19 @@ mod tests {
 
     #[tokio::test]
     async fn search_returns_hits_with_document_metadata() -> anyhow::Result<()> {
-        let manager = test_manager().with_chunking(50, 10).with_min_similarity(0.0);
+        let manager = test_manager()
+            .with_chunking(50, 10)
+            .with_min_similarity(0.0);
 
         manager
             .add_document("圆的面积", "test://math", "圆的面积等于 π 乘以半径的平方。")
             .await?;
         manager
-            .add_document("宇宙速度", "test://physics", "光在真空中的速度是每秒三十万公里。")
+            .add_document(
+                "宇宙速度",
+                "test://physics",
+                "光在真空中的速度是每秒三十万公里。",
+            )
             .await?;
 
         let result = manager.search("圆的面积怎么算", 3).await?;

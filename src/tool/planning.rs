@@ -39,7 +39,6 @@ impl Tool for CreateTasksTool {
             .expect("Failed to serialize planning parameters schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

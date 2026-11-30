@@ -72,7 +72,6 @@ impl Tool for RecallMemoryTool {
         })
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

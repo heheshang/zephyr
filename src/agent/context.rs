@@ -16,10 +16,7 @@
 
 use uuid::Uuid;
 
-use crate::{
-    agent::observer::ObserverContext,
-    session::model::Session,
-};
+use crate::{agent::observer::ObserverContext, session::model::Session};
 
 #[derive(Debug, Default, Clone)]
 pub struct ExecutionContext {

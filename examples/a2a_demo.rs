@@ -41,12 +41,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use zephyr::{
-    a2a::{
-        client::A2AClient,
-        client_tool::A2ATool,
-        server::A2AServer,
-        types::TaskState,
-    },
+    a2a::{client::A2AClient, client_tool::A2ATool, server::A2AServer, types::TaskState},
     agent::model::Agent,
     constant::GPT_6_LUNA_PRO_MODEL,
     llm::llm_answer::TextAnswer,
@@ -101,9 +96,7 @@ async fn main() -> anyhow::Result<()> {
     // ============================================================
     println!("\n========== STEP 2: 客户端发现 Agent Card ==========\n");
 
-    let card = client
-        .card()
-        .expect("discover() 已经成功，card 必然存在");
+    let card = client.card().expect("discover() 已经成功，card 必然存在");
 
     println!("name        : {}", card.name);
     println!("description : {}", card.description);
@@ -127,10 +120,15 @@ async fn main() -> anyhow::Result<()> {
     // ============================================================
     println!("\n========== STEP 3: 通过 A2A 发消息 ==========\n");
 
-    let task = client.send_text("用一句话解释什么是 TCP 三次握手。").await?;
+    let task = client
+        .send_text("用一句话解释什么是 TCP 三次握手。")
+        .await?;
 
     println!("task id    : {}", task.id);
-    println!("context id : {}", task.context_id.clone().unwrap_or_default());
+    println!(
+        "context id : {}",
+        task.context_id.clone().unwrap_or_default()
+    );
     println!("state      : {}", task.state().as_str());
     for artifact in &task.artifacts {
         let text = artifact
@@ -154,7 +152,10 @@ async fn main() -> anyhow::Result<()> {
     // 同一段对话里的追问，能引用上一轮的内容。
     let follow_up = client.send_text("那它和四次挥手有什么区别？").await?;
 
-    println!("context id : {}", follow_up.context_id.clone().unwrap_or_default());
+    println!(
+        "context id : {}",
+        follow_up.context_id.clone().unwrap_or_default()
+    );
     println!("state      : {}", follow_up.state().as_str());
     for artifact in &follow_up.artifacts {
         let text = artifact
@@ -231,9 +232,11 @@ async fn main() -> anyhow::Result<()> {
 
     let coordinator = Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),
-        vec!["你是一个协调员。你自己不擅长的问题，可以委派给 expert 工具。\
+        vec![
+            "你是一个协调员。你自己不擅长的问题，可以委派给 expert 工具。\
               拿到 expert 的回答后，用自己的话总结给用户。"
-            .to_owned()],
+                .to_owned(),
+        ],
         Arc::new(toolbox),
     )
     .with_max_steps(6)
@@ -259,7 +262,11 @@ async fn main() -> anyhow::Result<()> {
     println!("\n========== STEP 5: 任务查询与取消 ==========\n");
 
     let fetched = client.get_task(&task.id).await?;
-    println!("GetTask    : {} -> {}", fetched.id, fetched.state().as_str());
+    println!(
+        "GetTask    : {} -> {}",
+        fetched.id,
+        fetched.state().as_str()
+    );
 
     let tasks = client.list_tasks(None).await?;
     println!("ListTasks  : 共 {} 个任务", tasks.len());
@@ -280,18 +287,18 @@ async fn main() -> anyhow::Result<()> {
 /// 构造远端「专家」agent。
 fn build_expert_agent() -> anyhow::Result<Agent> {
     let toolbox = build_basic_toolbox();
-    Ok(
-        Agent::new(
-            GPT_6_LUNA_PRO_MODEL.to_owned(),
-            vec!["你是一位网络协议专家，擅长解释 TCP/IP、HTTP 等协议原理。\
+    Ok(Agent::new(
+        GPT_6_LUNA_PRO_MODEL.to_owned(),
+        vec![
+            "你是一位网络协议专家，擅长解释 TCP/IP、HTTP 等协议原理。\
                   回答要准确、简洁。"
-                .to_owned()],
-            Arc::new(toolbox),
-        )
-        .with_name(EXPERT_NAME.to_owned())
-        .with_description("远程专家 agent，回答网络协议与分布式系统问题")
-        .with_max_steps(6),
+                .to_owned(),
+        ],
+        Arc::new(toolbox),
     )
+    .with_name(EXPERT_NAME.to_owned())
+    .with_description("远程专家 agent，回答网络协议与分布式系统问题")
+    .with_max_steps(6))
 }
 
 /// 轮询等待服务端可发现。

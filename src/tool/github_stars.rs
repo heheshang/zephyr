@@ -69,7 +69,6 @@ impl Tool for GithubStarsTool {
             .expect("failed to serialize GithubStarsArgs schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

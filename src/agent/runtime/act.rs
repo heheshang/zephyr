@@ -1,6 +1,4 @@
-use async_openai::types::chat::{
-    ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
-};
+use async_openai::types::chat::{ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls};
 
 use crate::{
     agent::{
@@ -178,9 +176,9 @@ impl Agent {
         //
         // 作用域对象在 Drop 时自动结束 span，因此下面两条分支
         // （before-callback 短路 / 正常执行）都不必显式收尾。
-        let mut scope = self
-            .observer
-            .start_tool(&context.observer, &tool_call_id, &tool_name, &arguments);
+        let mut scope =
+            self.observer
+                .start_tool(&context.observer, &tool_call_id, &tool_name, &arguments);
 
         // 工具执行：与"审批后执行"共用同一份逻辑，
         // 保证两条路径给模型看到的错误措辞一致。

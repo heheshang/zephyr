@@ -21,7 +21,6 @@ impl Tool for CalculatorTool {
             .expect("Failed to serialize CalculatorArgs schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

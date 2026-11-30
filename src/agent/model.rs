@@ -270,7 +270,10 @@ impl Agent {
 
         match tool.execute(args_json, context).await {
             Ok(result) => (ToolResultStatus::Success, result),
-            Err(err) => (ToolResultStatus::Error, format!("Tool execution error: {err}")),
+            Err(err) => (
+                ToolResultStatus::Error,
+                format!("Tool execution error: {err}"),
+            ),
         }
     }
 

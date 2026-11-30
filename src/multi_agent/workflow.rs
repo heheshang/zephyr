@@ -65,5 +65,9 @@ pub async fn run_chain(
         last_output = output;
     }
 
-    Ok(AgentResult::new(last_output, context, AgentStatus::Complete))
+    Ok(AgentResult::new(
+        last_output,
+        context,
+        AgentStatus::Complete,
+    ))
 }

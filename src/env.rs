@@ -56,6 +56,9 @@ mod tests {
 
     #[test]
     fn missing_string_variable_is_none() {
-        assert_eq!(env_non_empty("ZEPHYR_TEST_STRING_THAT_DOES_NOT_EXIST"), None);
+        assert_eq!(
+            env_non_empty("ZEPHYR_TEST_STRING_THAT_DOES_NOT_EXIST"),
+            None
+        );
     }
 }

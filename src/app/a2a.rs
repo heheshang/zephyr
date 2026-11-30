@@ -31,8 +31,7 @@ use crate::{
 };
 
 use crate::constant::{
-    A2A_DEFAULT_HOST, A2A_DEFAULT_PORT, A2A_ENV_HOST, A2A_ENV_PEERS, A2A_ENV_PORT,
-    A2A_ENV_TOKEN,
+    A2A_DEFAULT_HOST, A2A_DEFAULT_PORT, A2A_ENV_HOST, A2A_ENV_PEERS, A2A_ENV_PORT, A2A_ENV_TOKEN,
 };
 
 /// A2A 集成配置。
@@ -120,9 +119,10 @@ pub async fn start_server(root: &Arc<Agent>, config: &A2AConfig) -> anyhow::Resu
     let (card, authenticator) = if config.auth_enabled() {
         (
             card.with_bearer_auth(),
-            Some(Arc::new(BearerTokenAuthenticator::new(
-                config.token.clone(),
-            )) as Arc<dyn Authenticator>),
+            Some(
+                Arc::new(BearerTokenAuthenticator::new(config.token.clone()))
+                    as Arc<dyn Authenticator>,
+            ),
         )
     } else {
         (card, None)
@@ -147,7 +147,10 @@ pub async fn start_server(root: &Arc<Agent>, config: &A2AConfig) -> anyhow::Resu
     // 服务端在后台任务里跑，主线程继续走交互式 REPL。
     tokio::spawn(async move {
         if let Err(error) = server.serve(addr).await {
-            eprintln!("{} A2A server stopped: {error:#}", crate::app::render::styled("error:", "1;31"));
+            eprintln!(
+                "{} A2A server stopped: {error:#}",
+                crate::app::render::styled("error:", "1;31")
+            );
         }
     });
 

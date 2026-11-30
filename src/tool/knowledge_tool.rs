@@ -4,9 +4,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 
 use crate::{
-    agent::context::ExecutionContext,
-    knowledge::knowledge_base::KnowledgeBaseManager,
-    tool::Tool,
+    agent::context::ExecutionContext, knowledge::knowledge_base::KnowledgeBaseManager, tool::Tool,
 };
 
 /// 默认返回的片段数。
@@ -60,7 +58,6 @@ impl Tool for SearchKnowledgeTool {
             .expect("Failed to serialize SearchKnowledgeArgs schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,
@@ -78,10 +75,7 @@ impl Tool for SearchKnowledgeTool {
         }
 
         // LLM 可能给出离谱的 top_k，这里夹到允许区间内。
-        let top_k = args
-            .top_k
-            .unwrap_or(DEFAULT_TOP_K)
-            .clamp(1, MAX_TOP_K);
+        let top_k = args.top_k.unwrap_or(DEFAULT_TOP_K).clamp(1, MAX_TOP_K);
 
         let result = self.manager.search(query, top_k).await?;
         if result.hits.is_empty() {
@@ -135,7 +129,6 @@ impl Tool for AddKnowledgeTool {
             .expect("Failed to serialize AddKnowledgeArgs schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,
@@ -159,11 +152,7 @@ impl Tool for AddKnowledgeTool {
 
         let chunks = self
             .manager
-            .add_document(
-                title,
-                args.source.unwrap_or_default(),
-                content.to_owned(),
-            )
+            .add_document(title, args.source.unwrap_or_default(), content.to_owned())
             .await?;
 
         Ok(format!("已把《{title}》写入知识库,共 {chunks} 个片段。"))
@@ -193,10 +182,7 @@ mod knowledge_tool_tests {
 
         let tool = SearchKnowledgeTool::new(manager);
         let output = tool
-            .execute(
-                r#"{"query": "圆的面积"}"#,
-                &ExecutionContext::default(),
-            )
+            .execute(r#"{"query": "圆的面积"}"#, &ExecutionContext::default())
             .await?;
 
         assert!(output.contains("圆的面积"));
@@ -322,7 +308,9 @@ mod knowledge_tool_tests {
         assert!(schema["properties"]["query"].is_object());
         assert!(schema["properties"]["top_k"].is_object());
         // top_k 是可选的，不应出现在 required 里
-        let required = schema["required"].as_array().expect("required should be an array");
+        let required = schema["required"]
+            .as_array()
+            .expect("required should be an array");
         assert_eq!(required.len(), 1);
         assert_eq!(required[0], "query");
     }

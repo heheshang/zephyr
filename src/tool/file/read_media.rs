@@ -39,7 +39,6 @@ impl Tool for ReadMediaTool {
             .expect("schema is always serializable")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

@@ -40,7 +40,6 @@ impl Tool for McpTool {
         self.parameters.clone()
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

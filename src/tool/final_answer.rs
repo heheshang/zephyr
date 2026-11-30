@@ -30,7 +30,6 @@ where
         serde_json::to_value(schema_for!(T)).expect("Failed to serialize output schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

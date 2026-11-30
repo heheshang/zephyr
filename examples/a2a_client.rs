@@ -282,7 +282,9 @@ fn parse_args() -> (String, Option<String>) {
                 token = args.next();
             }
             "--help" | "-h" => {
-                println!("用法: cargo run --example a2a_client -- [--url <服务端地址>] [--token <密钥>]");
+                println!(
+                    "用法: cargo run --example a2a_client -- [--url <服务端地址>] [--token <密钥>]"
+                );
                 std::process::exit(0);
             }
             _ => {}

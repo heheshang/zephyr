@@ -11,8 +11,7 @@
 //! 运行：`cargo run --example knowledge_demo`
 
 use zephyr::{
-    constant::TEXT_EMBEDDING_3_SMALL_MODEL,
-    knowledge::knowledge_base::KnowledgeBaseManager,
+    constant::TEXT_EMBEDDING_3_SMALL_MODEL, knowledge::knowledge_base::KnowledgeBaseManager,
 };
 
 #[tokio::main]
@@ -65,7 +64,11 @@ async fn main() -> anyhow::Result<()> {
     println!("\n知识库共 {} 个切片\n", manager.total_chunks()?);
 
     // ── 2. 检索 ────────────────────────────────────────────────
-    for query in ["Rust 的借用规则是什么", "UDP 为什么比 TCP 快", "怎么衡量两个向量的相似度"] {
+    for query in [
+        "Rust 的借用规则是什么",
+        "UDP 为什么比 TCP 快",
+        "怎么衡量两个向量的相似度",
+    ] {
         println!("查询：{query}");
         println!("{}", "-".repeat(70));
 
@@ -91,7 +94,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // ── 3. 检索结果可直接拼进 prompt ──────────────────────────
-    let context = manager.search_and_format("所有权机制解决什么问题", 2).await?;
+    let context = manager
+        .search_and_format("所有权机制解决什么问题", 2)
+        .await?;
     println!("可直接注入 prompt 的上下文：\n{context}");
 
     Ok(())

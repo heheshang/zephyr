@@ -21,7 +21,6 @@ impl Tool for WebSearchTool {
             .expect("Failed to serialize WebSearchArgs schema")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,

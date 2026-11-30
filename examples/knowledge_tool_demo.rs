@@ -10,13 +10,12 @@ use std::sync::Arc;
 use uuid::Uuid;
 use zephyr::{
     agent::model::Agent,
-    constant::{
-        FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, TEXT_EMBEDDING_3_SMALL_MODEL,
-    },
+    constant::{FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, TEXT_EMBEDDING_3_SMALL_MODEL},
     knowledge::knowledge_base::KnowledgeBaseManager,
     llm::llm_answer::TextAnswer,
     tool::{
-        Tool, ToolBox, final_answer::FinalAnswerTool,
+        Tool, ToolBox,
+        final_answer::FinalAnswerTool,
         knowledge_tool::{AddKnowledgeTool, SearchKnowledgeTool},
     },
 };
@@ -32,8 +31,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 用内存库：演示不依赖磁盘状态，跑完即弃
     let manager = Arc::new(
-        KnowledgeBaseManager::new(":memory:", TEXT_EMBEDDING_3_SMALL_MODEL)?
-            .with_chunking(200, 30),
+        KnowledgeBaseManager::new(":memory:", TEXT_EMBEDDING_3_SMALL_MODEL)?.with_chunking(200, 30),
     );
 
     // ============================================================
@@ -82,10 +80,12 @@ async fn main() -> anyhow::Result<()> {
 
     let agent = Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),
-        vec!["你是一个乐于助人的助手。请用中文回答。\
+        vec![
+            "你是一个乐于助人的助手。请用中文回答。\
               回答涉及资料细节的问题前，先用 search_knowledge 工具查找依据，\
               再基于检索到的内容回答，并注明来源。"
-            .to_owned()],
+                .to_owned(),
+        ],
         Arc::new(toolbox),
     )
     .with_max_steps(8);
@@ -97,11 +97,7 @@ async fn main() -> anyhow::Result<()> {
 
     let session = Uuid::new_v4().to_string();
     let result = agent
-        .run::<TextAnswer>(
-            "UDP 为什么比 TCP 延迟低?请说明理由。",
-            &session,
-            None,
-        )
+        .run::<TextAnswer>("UDP 为什么比 TCP 延迟低?请说明理由。", &session, None)
         .await?;
 
     println!("\n最终回答：\n{result}");

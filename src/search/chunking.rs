@@ -15,11 +15,7 @@ pub struct ChunkSpan {
 ///
 /// 知识库需要这个下标：检索命中后要能回到原文定位，
 /// 也便于将来做"命中片段前后各扩 N 字符"的上下文补全。
-pub fn chunking_with_offsets(
-    text: &str,
-    chunk_size: usize,
-    overlap: usize,
-) -> Vec<ChunkSpan> {
+pub fn chunking_with_offsets(text: &str, chunk_size: usize, overlap: usize) -> Vec<ChunkSpan> {
     assert!(chunk_size > 0, "chunk_size must be greater than 0");
     assert!(overlap < chunk_size, "overlap must be less than chunk_size");
 

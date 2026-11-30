@@ -1,14 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    agent::{
-        context::ExecutionContext,
-        model::AgentResult,
-    },
-    multi_agent::{
-        node::AgentNode,
-        workflow::run_chain,
-    },
+    agent::{context::ExecutionContext, model::AgentResult},
+    multi_agent::{node::AgentNode, workflow::run_chain},
 };
 
 /// 顺序工作流：把一串 agent 依次跑一遍，前一个的输出接给后一个。

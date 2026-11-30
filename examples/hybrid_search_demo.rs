@@ -8,8 +8,7 @@
 //! 运行：`cargo run --example hybrid_search_demo`
 
 use zephyr::{
-    constant::TEXT_EMBEDDING_3_SMALL_MODEL,
-    knowledge::knowledge_base::KnowledgeBaseManager,
+    constant::TEXT_EMBEDDING_3_SMALL_MODEL, knowledge::knowledge_base::KnowledgeBaseManager,
 };
 
 #[tokio::main]
@@ -54,11 +53,7 @@ async fn main() -> anyhow::Result<()> {
 
     println!("知识库共 {} 个切片\n", kb.total_chunks()?);
 
-    for query in [
-        "UDP 为什么比 TCP 延迟低",
-        "HTTP/3 用的是什么协议",
-        "TCP",
-    ] {
+    for query in ["UDP 为什么比 TCP 延迟低", "HTTP/3 用的是什么协议", "TCP"] {
         println!("════════════════════════════════════════════════════");
         println!("查询：{query}");
         println!("════════════════════════════════════════════════════");

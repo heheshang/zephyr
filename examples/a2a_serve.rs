@@ -71,8 +71,8 @@ use zephyr::{
     },
     constant::GPT_6_LUNA_PRO_MODEL,
     tool::{
-        GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox,
-        file::list::ListFileTool, file::read::ReadFileTool,
+        GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox, file::list::ListFileTool,
+        file::read::ReadFileTool,
     },
 };
 
@@ -142,15 +142,9 @@ async fn main() -> anyhow::Result<()> {
 
     // math：数学计算专家
     let math = Arc::new(
-        make_agent(
-            "math",
-            "数学计算专家",
-            MATH_INSTRUCTIONS,
-            math_tools,
-            6,
-        )
-        .with_before_llm_callbacks(optimizer.clone())
-        .with_after_tool_callbacks(search_compressor.clone()),
+        make_agent("math", "数学计算专家", MATH_INSTRUCTIONS, math_tools, 6)
+            .with_before_llm_callbacks(optimizer.clone())
+            .with_after_tool_callbacks(search_compressor.clone()),
     );
 
     // coder：代码与沙箱专家
@@ -210,8 +204,8 @@ async fn main() -> anyhow::Result<()> {
     // - 工具 → 每条工具一条能力 skill
     //
     // 这样远端客户端能直接从卡片判断"该派什么活儿过来"。
-    let card = AgentCard::from_agent(&root, &rpc_url, env!("CARGO_PKG_VERSION"))
-        .with_streaming(true);
+    let card =
+        AgentCard::from_agent(&root, &rpc_url, env!("CARGO_PKG_VERSION")).with_streaming(true);
 
     // 鉴权：`--token <key>` 开启。开启后 `/rpc` 需要
     // `Authorization: Bearer <key>`，Agent Card 仍然公开。
@@ -245,7 +239,10 @@ async fn main() -> anyhow::Result<()> {
     let server = A2AServer::new(Arc::new(state));
 
     let addr: SocketAddr = bind_addr.parse()?;
-    println!("Agent Card : http://{bind_addr}{}", zephyr::a2a::types::WELL_KNOWN_AGENT_CARD_PATH);
+    println!(
+        "Agent Card : http://{bind_addr}{}",
+        zephyr::a2a::types::WELL_KNOWN_AGENT_CARD_PATH
+    );
     println!("JSON-RPC   : {rpc_url}");
     println!("监听地址   : {addr}");
     if token.is_empty() {
@@ -289,7 +286,9 @@ fn parse_args() -> anyhow::Result<(String, u16, String)> {
                     .ok_or_else(|| anyhow::anyhow!("--token 需要一个密钥"))?;
             }
             "--help" | "-h" => {
-                println!("用法: cargo run --example a2a_serve -- [--host <addr>] [--port <n>] [--token <key>]");
+                println!(
+                    "用法: cargo run --example a2a_serve -- [--host <addr>] [--port <n>] [--token <key>]"
+                );
                 println!("  --host  监听地址，默认 {DEFAULT_HOST}（仅本机）");
                 println!("  --port  监听端口，默认 {DEFAULT_PORT}");
                 std::process::exit(0);

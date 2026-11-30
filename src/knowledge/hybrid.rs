@@ -45,9 +45,7 @@ pub fn reciprocal_rank_fusion(lists: &[RankedList], k: f64) -> Vec<(String, f64)
         .collect();
 
     // 分数降序；同分时按 id 排序，保证结果稳定可复现
-    fused.sort_by(|a, b| {
-        b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
-    });
+    fused.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     fused
 }
@@ -110,10 +108,7 @@ mod tests {
     #[test]
     fn appearing_in_both_lists_beats_single_list() {
         // "shared" 出现在两路，"solo" 只出现在向量路
-        let vec_list: RankedList = vec![
-            ("shared".to_string(), 0),
-            ("solo".to_string(), 1),
-        ];
+        let vec_list: RankedList = vec![("shared".to_string(), 0), ("solo".to_string(), 1)];
         let fts_list: RankedList = vec![("shared".to_string(), 0)];
 
         let fused = fuse(&[vec_list, fts_list]);
@@ -138,19 +133,13 @@ mod tests {
     #[test]
     fn to_ranked_list_sorts_by_value() {
         // 向量距离：越小越相似
-        let results = vec![
-            ("far".to_string(), 0.9),
-            ("near".to_string(), 0.1),
-        ];
+        let results = vec![("far".to_string(), 0.9), ("near".to_string(), 0.1)];
         let ranked = to_ranked_list(&results, true);
         assert_eq!(ranked[0].0, "near");
         assert_eq!(ranked[0].1, 0);
 
         // BM25 分数：越小越相关
-        let bm25 = vec![
-            ("weak".to_string(), -0.5),
-            ("strong".to_string(), -8.0),
-        ];
+        let bm25 = vec![("weak".to_string(), -0.5), ("strong".to_string(), -8.0)];
         let ranked = to_ranked_list(&bm25, true);
         assert_eq!(ranked[0].0, "strong");
     }

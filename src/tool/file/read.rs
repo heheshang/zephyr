@@ -49,7 +49,6 @@ impl Tool for ReadFileTool {
             .expect("schema is always serializable")
     }
 
-
     async fn execute(
         &self,
         args_json: &str,
