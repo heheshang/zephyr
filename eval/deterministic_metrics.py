@@ -58,6 +58,7 @@ def tool_correctness(
     threshold: float = 0.8,
     check_input_parameters: bool = True,
     should_exact_match: bool = False,
+    require_assertions: bool = False,
 ) -> MetricResult:
     """工具正确性：断言实际调用的工具与期望一致。
 
@@ -66,6 +67,7 @@ def tool_correctness(
     :param check_input_parameters: 是否校验工具入参。
     :param should_exact_match: 是否要求工具集合**完全**一致
         （而不是"期望的工具都被调用了"）。
+    :param require_assertions: 是否要求"必须有断言可跑"。
 
     # 匹配规则
 
@@ -80,6 +82,24 @@ def tool_correctness(
 
     if not expected:
         # 没有声明期望工具，这条断言不适用（例如只关心 outcome 的用例）。
+        #
+        # ⚠️ 严格模式下这**不算通过**。
+        #
+        # 实时轨迹（.zephyr/traces/*.jsonl）的 expected_tools 恒为空——
+        # 采集层只忠实记录"实际调用了什么"，不声明"应该调用什么"。
+        # 如果这里放行，一条"完全没调工具"的实时轨迹也会显示 PASS，
+        # 门禁就成了一盏永远绿灯的假指示灯。
+        #
+        # 严格模式用于本地开发时"这次运行到底有没有被断言到"的自检；
+        # CI 的默认门禁保持宽松，因为它的断言责任在回归用例上。
+        if require_assertions:
+            return MetricResult(
+                name="tool_correctness",
+                passed=False,
+                score=0.0,
+                reason="未声明 expected_tools，严格模式下不允许跳过断言",
+                details={"expected": [], "actual": actual},
+            )
         return MetricResult(
             name="tool_correctness",
             passed=True,
@@ -335,11 +355,15 @@ def run_deterministic_metrics(
     check_input_parameters: bool = True,
     should_exact_match: bool = False,
     expected_facts: dict[str, Any] | None = None,
+    require_assertions: bool = False,
 ) -> list[MetricResult]:
     """跑完所有确定性指标。
 
     顺序即优先级：工具正确性 → 终态断言 → schema。
     任何一个失败都足以阻断合并。
+
+    :param require_assertions: 透传给工具正确性指标——
+        严格模式下"没有可跑的断言"也算失败。
     """
     return [
         tool_correctness(
@@ -347,6 +371,7 @@ def run_deterministic_metrics(
             threshold=tool_threshold,
             check_input_parameters=check_input_parameters,
             should_exact_match=should_exact_match,
+            require_assertions=require_assertions,
         ),
         outcome_assertion(case, expected_facts),
         schema_assertion(case),

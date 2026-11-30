@@ -74,6 +74,7 @@ def evaluate_case(
     tool_threshold: float = DEFAULT_TOOL_THRESHOLD,
     check_input_parameters: bool = True,
     should_exact_match: bool = False,
+    require_assertions: bool = False,
 ) -> list[MetricResult]:
     """对单个用例跑确定性指标。"""
     return run_deterministic_metrics(
@@ -81,6 +82,7 @@ def evaluate_case(
         tool_threshold=tool_threshold,
         check_input_parameters=check_input_parameters,
         should_exact_match=should_exact_match,
+        require_assertions=require_assertions,
     )
 
 
@@ -156,6 +158,7 @@ def run_deterministic_gate(
     tool_threshold: float = DEFAULT_TOOL_THRESHOLD,
     check_input_parameters: bool = True,
     should_exact_match: bool = False,
+    require_assertions: bool = False,
 ) -> tuple[bool, list[tuple[TraceCase, list[MetricResult]]]]:
     """跑确定性门禁。
 
@@ -170,6 +173,7 @@ def run_deterministic_gate(
             tool_threshold=tool_threshold,
             check_input_parameters=check_input_parameters,
             should_exact_match=should_exact_match,
+            require_assertions=require_assertions,
         )
         results.append((case, metrics))
 
@@ -293,6 +297,15 @@ def main() -> int:
         help="不加载 eval/cases/ 下的回归用例，只跑实时轨迹",
     )
     parser.add_argument(
+        "--require-assertions",
+        action="store_true",
+        help=(
+            "严格模式：未声明 expected_tools 的用例判为失败。"
+            "实时轨迹不声明 expected_tools，启用后它们会被标红——"
+            "用于本地自检'这次运行到底有没有被断言到'"
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="以 JSON 输出判定结果",
@@ -333,6 +346,7 @@ def main() -> int:
         tool_threshold=args.tool_threshold,
         check_input_parameters=not args.no_input_parameters,
         should_exact_match=args.exact_match,
+        require_assertions=args.require_assertions,
     )
 
     pass_k_passed = True
