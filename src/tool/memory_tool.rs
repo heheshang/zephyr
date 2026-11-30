@@ -72,9 +72,6 @@ impl Tool for RecallMemoryTool {
         })
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

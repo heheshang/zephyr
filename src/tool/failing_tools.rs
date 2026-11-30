@@ -25,9 +25,6 @@ impl Tool for AlwaysFailingWikipediaTool {
             .expect("failed to serialize wikipedia parameters schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(&self, _args: &str, _ctx: &ExecutionContext) -> anyhow::Result<String> {
         anyhow::bail!("Wikipedia service is temporarily unavailable")

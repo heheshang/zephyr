@@ -1,6 +1,5 @@
 use async_openai::types::chat::{
-    ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls, ChatCompletionRequestMessage,
-    ChatCompletionRequestToolMessageArgs,
+    ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
 };
 
 use crate::{
@@ -138,11 +137,17 @@ impl Agent {
         Ok(())
     }
 
+    /// 执行一次工具调用。
+    ///
+    /// 结果通过**会话事件**回写（`ContentItem::ToolResult`），而不是返回值：
+    /// 下一步构建 LLM 请求时，消息是从会话事件重建的
+    /// （见 [`crate::llm::llm_request::LlmRequest::build_message`]）。
+    /// 走事件流这一条路，事件、span、JSONL 轨迹三者的说法才不会分叉。
     async fn act(
         &self,
         tool_call: &ChatCompletionMessageToolCall,
         context: &mut ExecutionContext,
-    ) -> anyhow::Result<ChatCompletionRequestMessage> {
+    ) -> anyhow::Result<()> {
         let tool_call_id = tool_call.id.clone();
         let tool_name = tool_call.function.name.clone();
         let args_json = tool_call.function.arguments.clone();
@@ -177,86 +182,37 @@ impl Agent {
             .observer
             .start_tool(&context.observer, &tool_call_id, &tool_name, &arguments);
 
-        let tool = self.toolbox.get(&tool_name);
+        // 工具执行：与"审批后执行"共用同一份逻辑，
+        // 保证两条路径给模型看到的错误措辞一致。
+        let (status, content) = self.execute_tool(&tool_name, &args_json, context).await;
 
-        let mut before_callback_result = None;
-        for callback in self.before_tool_callbacks.iter() {
-            before_callback_result = callback.call(context, tool_call).await;
-            if before_callback_result.is_some() {
+        tracing::info!("Tool call result ({tool_call_id}): {content}");
+        let mut after_callback_result = None;
+        for callback in self.after_tool_callbacks.iter() {
+            after_callback_result = callback.call(context, tool_call, &content).await;
+            if after_callback_result.is_some() {
                 break;
             }
         }
 
-        if let Some(before_callback_result) = before_callback_result {
-            context.session.add_event(AgentEvent::new(
-                context.execution_id.clone(),
-                self.name.clone(),
-                vec![ContentItem::ToolResult(ToolResult::new(
-                    tool_call_id.clone(),
-                    tool_name.clone(),
-                    ToolResultStatus::Success,
-                    before_callback_result.clone(),
-                ))],
-            ));
+        let result = after_callback_result.unwrap_or(content);
 
-            scope.finish(&before_callback_result, false);
+        // 工具失败时 span 标记为 ERROR，让外部框架能识别异常路径。
+        let failed = matches!(status, ToolResultStatus::Error);
 
-            Ok(ChatCompletionRequestToolMessageArgs::default()
-                .tool_call_id(tool_call_id.clone())
-                .content(before_callback_result)
-                .build()?
-                .into())
-        } else {
-            let tool_result = match tool {
-                Some(tool) => tool.execute(&args_json, context).await,
-                None => Ok(format!(
-                    "Tool error: unable to get tool: {tool_name} from ToolBox."
-                )),
-            };
+        context.session.add_event(AgentEvent::new(
+            context.execution_id.clone(),
+            self.name.clone(),
+            vec![ContentItem::ToolResult(ToolResult::new(
+                tool_call_id.clone(),
+                tool_name.clone(),
+                status,
+                result.clone(),
+            ))],
+        ));
 
-            let (status, content) = match tool_result {
-                Ok(result) => {
-                    tracing::info!("Tool call result ({tool_call_id}): {result}");
-                    (ToolResultStatus::Success, result)
-                }
-                Err(err) => {
-                    let msg = format!("Tool call failed ({tool_call_id}): {}", err);
-                    tracing::info!("{msg}");
-                    (ToolResultStatus::Error, msg)
-                }
-            };
+        scope.finish(&result, failed);
 
-            let mut after_callback_result = None;
-            for callback in self.after_tool_callbacks.iter() {
-                after_callback_result = callback.call(context, tool_call, &content).await;
-                if after_callback_result.is_some() {
-                    break;
-                }
-            }
-
-            let result = after_callback_result.unwrap_or(content);
-
-            // 工具失败时 span 标记为 ERROR，让外部框架能识别异常路径。
-            let failed = matches!(status, ToolResultStatus::Error);
-
-            context.session.add_event(AgentEvent::new(
-                context.execution_id.clone(),
-                self.name.clone(),
-                vec![ContentItem::ToolResult(ToolResult::new(
-                    tool_call_id.clone(),
-                    tool_name.clone(),
-                    status,
-                    result.clone(),
-                ))],
-            ));
-
-            scope.finish(&result, failed);
-
-            Ok(ChatCompletionRequestToolMessageArgs::default()
-                .tool_call_id(tool_call_id.clone())
-                .content(result.clone())
-                .build()?
-                .into())
-        }
+        Ok(())
     }
 }

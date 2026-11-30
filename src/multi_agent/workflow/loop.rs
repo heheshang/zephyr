@@ -1,14 +1,28 @@
 use std::sync::Arc;
 
 use crate::{
-    agent::context::ExecutionContext,
-    agent::model::{AgentResult, AgentStatus},
-    multi_agent::node::AgentNode,
+    agent::{
+        context::ExecutionContext,
+        model::{AgentResult, AgentStatus},
+    },
+    multi_agent::{node::AgentNode, workflow::run_chain},
 };
 
 /// (最新结果, 从 1 开始的轮数) -> 是否停止
 pub type StopCondition = Arc<dyn Fn(&AgentResult<serde_json::Value>, usize) -> bool + Send + Sync>;
 
+/// 循环工作流：反复跑同一串 agent，直到停止条件满足或达到轮数上限。
+///
+/// # 语义
+///
+/// ```text
+///   ┌─▶ agent[0] ──▶ agent[1] ──▶ ...
+///   │        │
+///   │        └── 停止条件满足？ ──是──▶ 结束
+///   └──否── 轮数用尽？ ──否──▶ 下一轮
+/// ```
+///
+/// 每轮的链式执行细节见 [`run_chain`]。
 pub struct LoopWorkflow {
     name: String,
     agents: Vec<Arc<dyn AgentNode>>,
@@ -60,7 +74,7 @@ impl AgentNode for LoopWorkflow {
             anyhow::bail!("LoopWorkflow '{}' needs max_iterations > 0", self.name);
         }
 
-        // 只有第一轮的第一个节点拿到用户输入。
+        // 只有第一轮的第一个节点拿到用户输入，后续轮次一律"继续"。
         let mut input = user_input;
 
         for iteration in 1..=self.max_iterations {
@@ -70,25 +84,15 @@ impl AgentNode for LoopWorkflow {
                 iteration,
                 self.max_iterations
             );
-            let mut last_output = None;
 
-            for agent in &self.agents {
-                let AgentResult {
-                    output,
-                    context: next,
-                    status,
-                } = agent.execute(input.take(), context).await?;
+            let result = run_chain(&self.agents, input.take(), context).await?;
 
-                // 等待确认或出错：立刻停止并原样返回。
-                if status != AgentStatus::Complete {
-                    return Ok(AgentResult::new(output, next, status));
-                }
-
-                context = next;
-                last_output = output;
+            // 链子中途"待确认 / 出错"：原样返回，不进入下一轮。
+            if result.status != AgentStatus::Complete {
+                return Ok(result);
             }
 
-            let result = AgentResult::new(last_output, context, AgentStatus::Complete);
+            context = result.context.clone();
 
             let stop = self
                 .stop_condition
@@ -110,9 +114,6 @@ impl AgentNode for LoopWorkflow {
                 );
                 return Ok(result);
             }
-
-            // 还没结束：把上下文取回来，进入下一轮。
-            context = result.context;
         }
 
         unreachable!("max_iterations is checked to be > 0, so the loop always returns")

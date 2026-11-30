@@ -1,4 +1,3 @@
-use anyhow::Ok;
 use async_openai::types::embeddings::{CreateEmbeddingRequestArgs, EmbeddingInput};
 
 /// embedding 接口单批条目数上限。

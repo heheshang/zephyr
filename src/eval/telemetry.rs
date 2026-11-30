@@ -39,6 +39,7 @@ use crate::constant::{
     LANGFUSE_INGESTION_VERSION_HEADER, ZEPHYR_OTEL_ENABLED_ENV, ZEPHYR_OTEL_RECORD_CONTENT_ENV,
     ZEPHYR_OTEL_TRACE_ID_ENV, ZEPHYR_SERVICE_NAME,
 };
+use crate::env::env_flag;
 
 /// Langfuse 云端实例地址。
 const LANGFUSE_DEFAULT_HOST: &str = "https://cloud.langfuse.com";
@@ -96,24 +97,6 @@ impl TelemetryConfig {
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
         }
-    }
-}
-
-/// 读取布尔型环境变量。
-///
-/// 接受 `1` / `true` / `yes` / `on` 与 `0` / `false` / `no` / `off`，
-/// 大小写不敏感；未设置或无法识别时返回 `default`。
-fn env_flag(name: &str, default: bool) -> bool {
-    match std::env::var(name) {
-        Ok(value) => {
-            let value = value.trim().to_ascii_lowercase();
-            match value.as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" => false,
-                _ => default,
-            }
-        }
-        Err(_) => default,
     }
 }
 

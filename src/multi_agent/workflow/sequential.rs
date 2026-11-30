@@ -3,11 +3,26 @@ use std::sync::Arc;
 use crate::{
     agent::{
         context::ExecutionContext,
-        model::{AgentResult, AgentStatus},
+        model::AgentResult,
     },
-    multi_agent::node::AgentNode,
+    multi_agent::{
+        node::AgentNode,
+        workflow::run_chain,
+    },
 };
 
+/// 顺序工作流：把一串 agent 依次跑一遍，前一个的输出接给后一个。
+///
+/// # 语义
+///
+/// ```text
+///   user_input ──▶ agent[0] ──▶ agent[1] ──▶ ... ──▶ agent[n]
+///                     │            │
+///
+///                     └── 用户输入只给 agent[0]，其余节点"继续"
+/// ```
+///
+/// 链式执行的细节见 [`run_chain`]。
 pub struct SequentialWorkflow {
     name: String,
     agents: Vec<Arc<dyn AgentNode>>,
@@ -36,34 +51,12 @@ impl AgentNode for SequentialWorkflow {
     async fn execute(
         &self,
         user_input: Option<String>,
-        mut context: ExecutionContext,
+        context: ExecutionContext,
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
         if self.agents.is_empty() {
             anyhow::bail!("SequentialWorkflow '{}' has no agents", self.name);
         }
 
-        let mut input = user_input;
-        let mut last_output = None;
-        let mut last_status = AgentStatus::Complete;
-
-        for agent in &self.agents {
-            // First agent gets the user input; `take()` leaves None for the rest.
-            let AgentResult {
-                output,
-                context: next,
-                status,
-            } = agent.execute(input.take(), context).await?;
-
-            // Pending confirmation or error: stop and hand it straight back.
-            if status != AgentStatus::Complete {
-                return Ok(AgentResult::new(output, next, status));
-            }
-
-            context = next;
-            last_output = output;
-            last_status = status;
-        }
-
-        Ok(AgentResult::new(last_output, context, last_status))
+        run_chain(&self.agents, user_input, context).await
     }
 }

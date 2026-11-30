@@ -1,4 +1,3 @@
-use anyhow::Ok;
 use async_openai::config::OpenAIConfig;
 
 use crate::{

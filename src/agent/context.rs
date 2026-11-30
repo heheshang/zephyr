@@ -25,7 +25,6 @@ use crate::{
 pub struct ExecutionContext {
     pub execution_id: String,
     pub current_step: usize,
-    pub final_result: Option<String>,
     pub session: Session,
 
     /// 待执行的转移目标。
@@ -70,7 +69,6 @@ impl ExecutionContext {
         Self {
             execution_id: Uuid::new_v4().to_string(),
             current_step: 0,
-            final_result: None,
             session,
             transfer_to: None,
             transfer_count: 0,

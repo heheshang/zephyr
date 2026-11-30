@@ -69,9 +69,6 @@ impl Tool for GithubStarsTool {
             .expect("failed to serialize GithubStarsArgs schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

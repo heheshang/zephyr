@@ -40,9 +40,6 @@ impl Tool for McpTool {
         self.parameters.clone()
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

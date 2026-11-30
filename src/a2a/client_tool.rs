@@ -118,10 +118,6 @@ impl Tool for A2ATool {
         self.parameters.clone()
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
-
     async fn execute(
         &self,
         args_json: &str,

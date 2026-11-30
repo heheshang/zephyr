@@ -127,9 +127,6 @@ impl Tool for TransferTool {
         self.parameters.clone()
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

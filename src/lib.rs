@@ -2,6 +2,7 @@ pub mod a2a;
 pub mod agent;
 pub mod app;
 pub mod constant;
+pub mod env;
 pub mod eval;
 pub mod gaia;
 pub mod knowledge;

@@ -46,9 +46,6 @@ WHEN NOT TO USE:
             .expect("Failed to serialize reflection parameters schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

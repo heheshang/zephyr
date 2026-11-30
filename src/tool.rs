@@ -42,7 +42,15 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters(&self) -> serde_json::Value;
     async fn execute(&self, args_json: &str, context: &ExecutionContext) -> anyhow::Result<String>;
-    fn requires_confirmation(&self) -> bool;
+
+    /// 这个工具执行前是否需要用户点头。
+    ///
+    /// 默认 `false`——绝大多数工具是只读或无副作用的，让用户为每次调用
+    /// 点确认会把终端变成点不完的弹窗。只有**会改变外部状态**的工具
+    /// （删文件、跑代码、传文件）才该覆写为 `true`。
+    fn requires_confirmation(&self) -> bool {
+        false
+    }
 
     fn confirmation_message_template(&self) -> &str {
         "The agent wants to execute '{name}' with arguments: {arguments}. Do you approve?"

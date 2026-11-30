@@ -32,9 +32,6 @@ impl Tool for ListFileTool {
             .expect("schema is always serializable")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

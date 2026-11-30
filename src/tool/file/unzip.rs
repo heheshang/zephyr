@@ -33,9 +33,6 @@ impl Tool for UnzipFileTool {
             .expect("schema is always serializable")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

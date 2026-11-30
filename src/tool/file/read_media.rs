@@ -39,9 +39,6 @@ impl Tool for ReadMediaTool {
             .expect("schema is always serializable")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

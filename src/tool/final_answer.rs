@@ -30,9 +30,6 @@ where
         serde_json::to_value(schema_for!(T)).expect("Failed to serialize output schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

@@ -60,9 +60,6 @@ impl Tool for SearchKnowledgeTool {
             .expect("Failed to serialize SearchKnowledgeArgs schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,
@@ -138,9 +135,6 @@ impl Tool for AddKnowledgeTool {
             .expect("Failed to serialize AddKnowledgeArgs schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,

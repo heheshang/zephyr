@@ -374,45 +374,39 @@ impl KnowledgeStore {
             .map(|(id, _)| id.as_str())
             .collect();
 
-        // 一次性把元数据与向量取出来，避免 N 次查询
-        let mut details: HashMap<String, (String, String, String, usize, Vec<f32>)> =
-            HashMap::new();
-        {
-            let sql = format!(
-                "SELECT c.id, c.document_id, c.text, c.start_offset, d.title, c.embedding
-                 FROM chunks c LEFT JOIN documents d ON d.id = c.document_id
-                 WHERE c.id IN ({})",
-                ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
-            );
+        // 一次性把元数据与向量取出来，避免 N 次查询。
+        //
+        // `source` 也在这一次查询里取——之前为了补来源又发了一条 SQL，
+        // 而它就在同一张 JOIN 上，完全没必要多跑一趟。
+        let sql = format!(
+            "SELECT c.id, c.document_id, c.text, c.start_offset, d.title, d.source, c.embedding
+             FROM chunks c LEFT JOIN documents d ON d.id = c.document_id
+             WHERE c.id IN ({})",
+            ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
+        );
 
-            let mut stmt = conn.prepare(&sql)?;
-            let params: Vec<&dyn rusqlite::ToSql> =
-                ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
 
-            let rows = stmt.query_map(params.as_slice(), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Vec<u8>>(5)?,
-                ))
-            })?;
+        let mut details: HashMap<String, ChunkDetail> = HashMap::new();
+        let rows = stmt.query_map(params.as_slice(), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ChunkDetail {
+                    document_id: row.get::<_, String>(1)?,
+                    text: row.get::<_, String>(2)?,
+                    start_offset: row.get::<_, i64>(3)?.max(0) as usize,
+                    title: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    source: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    embedding: bytes_to_f32(&row.get::<_, Vec<u8>>(6)?),
+                },
+            ))
+        })?;
 
-            for row in rows {
-                let (id, document_id, text, start_offset, title, embedding) = row?;
-                details.insert(
-                    id,
-                    (
-                        document_id,
-                        text,
-                        title.unwrap_or_default(),
-                        start_offset.max(0) as usize,
-                        bytes_to_f32(&embedding),
-                    ),
-                );
-            }
+        for row in rows {
+            let (id, detail) = row?;
+            details.insert(id, detail);
         }
 
         // 填充每个命中的余弦相似度。
@@ -423,50 +417,19 @@ impl KnowledgeStore {
         // `min_similarity` 阈值过滤掉，等于关键词路白做。
         let mut hits = Vec::with_capacity(ids.len());
         for (id, _) in fused.iter().take(top_k) {
-            let Some((document_id, text, title, start_offset, embedding)) = details.get(id) else {
+            let Some(detail) = details.get(id) else {
                 continue;
             };
 
-            let similarity = cosine_similarity(query_embedding, embedding);
-
             hits.push(SearchHit {
                 chunk_id: id.clone(),
-                document_id: document_id.clone(),
-                title: title.clone(),
-                source: String::new(),
-                text: text.clone(),
-                start_offset: *start_offset,
-                similarity,
+                document_id: detail.document_id.clone(),
+                title: detail.title.clone(),
+                source: detail.source.clone(),
+                text: detail.text.clone(),
+                start_offset: detail.start_offset,
+                similarity: cosine_similarity(query_embedding, &detail.embedding),
             });
-        }
-
-        // 补齐来源
-        {
-            let source_ids: Vec<&str> = hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
-            if !source_ids.is_empty() {
-                let sql = format!(
-                    "SELECT c.id, d.source FROM chunks c
-                     LEFT JOIN documents d ON d.id = c.document_id
-                     WHERE c.id IN ({})",
-                    source_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",")
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let params: Vec<&dyn rusqlite::ToSql> = source_ids
-                    .iter()
-                    .map(|id| id as &dyn rusqlite::ToSql)
-                    .collect();
-
-                let rows = stmt.query_map(params.as_slice(), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })?;
-
-                for row in rows {
-                    let (id, source) = row?;
-                    if let Some(hit) = hits.iter_mut().find(|hit| hit.chunk_id == id) {
-                        hit.source = source.unwrap_or_default();
-                    }
-                }
-            }
         }
 
         Ok(hits)
@@ -539,6 +502,19 @@ impl KnowledgeStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("knowledge store mutex poisoned"))
     }
+}
+
+/// 命中切片的完整元数据（来自 chunks + documents 的 JOIN）。
+///
+/// 单独成一个具名结构而不是元组——元组里六七个 `String`/`usize` 混在一起，
+/// 读代码时分不清哪个是哪个。
+struct ChunkDetail {
+    document_id: String,
+    text: String,
+    start_offset: usize,
+    title: String,
+    source: String,
+    embedding: Vec<f32>,
 }
 
 /// 把 sqlite-vec 存的小端 f32 blob 转回 Vec<f32>。

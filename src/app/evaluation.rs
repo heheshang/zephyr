@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use crate::{
     agent::observer::SharedObserver,
     constant::{EVAL_TRACE_DIR, ZEPHYR_EVAL_TRACE_ENABLED_ENV},
+    env::env_flag,
     eval::{
         jsonl::{JsonlTraceWriter, TraceRecord},
         observer::OtelObserver,
@@ -223,34 +224,12 @@ impl Drop for Evaluator {
     }
 }
 
-/// 读取布尔型环境变量。
-fn env_flag(name: &str, default: bool) -> bool {
-    match std::env::var(name) {
-        Ok(value) => {
-            let value = value.trim().to_ascii_lowercase();
-            match value.as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" => false,
-                _ => default,
-            }
-        }
-        Err(_) => default,
-    }
-}
-
 /// 供 `App` 持有的共享采集器。
 pub type SharedEvaluator = Arc<Evaluator>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn env_flag_defaults_to_false() {
-        // 用一个肯定不存在的环境变量名，避免受进程环境影响。
-        assert!(!env_flag("ZEPHYR_TEST_FLAG_THAT_DOES_NOT_EXIST", false));
-        assert!(env_flag("ZEPHYR_TEST_FLAG_THAT_DOES_NOT_EXIST", true));
-    }
 
     #[test]
     fn disabled_evaluator_records_nothing() {

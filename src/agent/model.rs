@@ -10,7 +10,6 @@ use crate::{
     agent::{
         callback::{
             after_tool_callback::AfterToolCallback, before_llm_callback::BeforeLlmCallback,
-            before_tool_callback::BeforeToolCallback,
         },
         context::ExecutionContext,
         event::{AgentEvent, ContentItem, ToolResult, ToolResultStatus},
@@ -34,7 +33,6 @@ pub struct Agent {
     pub instructions: Vec<String>,
     pub toolbox: Arc<ToolBox>,
     pub max_steps: usize,
-    pub before_tool_callbacks: Vec<Arc<dyn BeforeToolCallback>>,
     pub after_tool_callbacks: Vec<Arc<dyn AfterToolCallback>>,
     pub before_llm_callbacks: Vec<Arc<dyn BeforeLlmCallback>>,
     pub session_manager: Arc<dyn SessionManager>,
@@ -74,7 +72,6 @@ impl Agent {
             max_steps: 10,
             name: AGENT_NAME.to_owned(),
             description: String::new(),
-            before_tool_callbacks: Vec::new(),
             after_tool_callbacks: Vec::new(),
             before_llm_callbacks: Vec::new(),
             session_manager: Arc::new(InMemorySessionManager::new()),
@@ -217,29 +214,11 @@ impl Agent {
                     }
                     let args_json = serde_json::Value::Object(arguments).to_string();
 
-                    match self.toolbox.get(&name) {
-                        Some(tool) => match tool.execute(&args_json, context).await {
-                            Ok(result) => {
-                                tracing::info!(
-                                    "Confirmed tool call ({tool_call_id}): {name} ok: {result}"
-                                );
-                                (ToolResultStatus::Success, result)
-                            }
-                            Err(err) => {
-                                tracing::warn!(
-                                    "Confirmed tool call ({tool_call_id}): {name} failed: {err}"
-                                );
-                                (
-                                    ToolResultStatus::Error,
-                                    format!("Tool execution error: {err}"),
-                                )
-                            }
-                        },
-                        None => (
-                            ToolResultStatus::Error,
-                            format!("Tool execution error: unknown tool {name}"),
-                        ),
-                    }
+                    let (status, content) = self.execute_tool(&name, &args_json, context).await;
+                    tracing::info!(
+                        "Confirmed tool call ({tool_call_id}): {name} {status:?}: {content}"
+                    );
+                    (status, content)
                 }
                 Some(c) => {
                     let reason = c
@@ -263,6 +242,36 @@ impl Agent {
         }
 
         Ok(results)
+    }
+
+    /// 执行一个工具，把结果映射成 `(状态, 内容)`。
+    ///
+    /// # 为什么集中在这里
+    ///
+    /// 工具执行有两条路径：**直接执行**（[`crate::agent::runtime::act::Agent::act`]）
+    /// 与**审批后执行**（[`Agent::process_confirmations`]）。两条路径都要
+    /// "找工具 → 执行 → 把错误翻成可读文本"，各写一份的话，
+    /// 错误措辞就会不一致——用户看到的提示语会随路径变化。
+    ///
+    /// 工具不存在也是一种"可预期的失败"：模型可能凭空发明工具名，
+    /// 这时把错误**作为结果返回**（而不是 `Err`），模型才能看到并纠正。
+    pub async fn execute_tool(
+        &self,
+        name: &str,
+        args_json: &str,
+        context: &ExecutionContext,
+    ) -> (ToolResultStatus, String) {
+        let Some(tool) = self.toolbox.get(name) else {
+            return (
+                ToolResultStatus::Error,
+                format!("Tool error: unable to get tool: {name} from ToolBox."),
+            );
+        };
+
+        match tool.execute(args_json, context).await {
+            Ok(result) => (ToolResultStatus::Success, result),
+            Err(err) => (ToolResultStatus::Error, format!("Tool execution error: {err}")),
+        }
     }
 
     pub fn tool_definitions(&self) -> Vec<ChatCompletionTools> {

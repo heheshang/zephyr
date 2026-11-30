@@ -33,7 +33,7 @@ static TOOLRESULT_COMPACTION_RULES: LazyLock<HashMap<&'static str, &'static str>
 
 impl ContextOptimizer {
     pub fn compact(&self, _session: &Session, llm_request: &mut LlmRequest) {
-        let token_count_before = count_token(&self.model, llm_request);
+        let token_count_before = count_token(llm_request);
         if token_count_before < self.token_threshold {
             return;
         }
@@ -107,7 +107,7 @@ impl ContextOptimizer {
         });
         llm_request.contents = compacted;
 
-        let token_count_after = count_token(&self.model, llm_request);
+        let token_count_after = count_token(llm_request);
         tracing::info!(
             "ContextOptimizer: {} -> {} tokens",
             token_count_before,

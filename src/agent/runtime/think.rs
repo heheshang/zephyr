@@ -36,7 +36,6 @@ use async_openai::{
 
 use crate::{
     agent::{context::ExecutionContext, model::Agent},
-    constant::GPT_6_LUNA_PRO_MODEL,
     llm::llm_request::{LlmRequest, ToolChoice},
 };
 
@@ -66,7 +65,7 @@ impl Agent {
             }
         };
         let request = CreateChatCompletionRequestArgs::default()
-            .model(GPT_6_LUNA_PRO_MODEL)
+            .model(self.model.clone())
             .max_tokens(2048u32)
             .tools(tools)
             .tool_choice(tool_choice)
@@ -81,9 +80,9 @@ impl Agent {
         // 没有配置遥测时，global tracer 是 no-op，开销可以忽略。
         //
         // 作用域对象在 Drop 时自动结束 span——失败路径不需要显式收尾。
-        let mut scope = self
-            .observer
-            .start_chat(&context.observer, GPT_6_LUNA_PRO_MODEL, &input_json);
+        let mut scope =
+            self.observer
+                .start_chat(&context.observer, &self.model, &input_json);
 
         let response = match client.chat().create(request).await {
             Ok(response) => response,

@@ -26,7 +26,7 @@ impl ContextOptimizer {
         session: &mut Session,
         llm_request: &mut LlmRequest,
     ) -> anyhow::Result<()> {
-        let token_count_before = count_token(&self.model, llm_request);
+        let token_count_before = count_token(llm_request);
         if token_count_before < self.token_threshold {
             return Ok(());
         }

@@ -35,7 +35,6 @@ pub struct AgentTool {
     parameters: Value,
     /// `true` 表示 `parameters` 来自带类型的 `input_schema`。
     structured_input: bool,
-    requires_confirmation: bool,
     /// 自动批准子代理内部那些需要确认的工具。
     auto_approve_child_tools: bool,
 }
@@ -64,7 +63,6 @@ impl AgentTool {
                 "required": ["request"]
             }),
             structured_input: false,
-            requires_confirmation: false,
             auto_approve_child_tools: false,
         }
     }
@@ -203,10 +201,6 @@ impl Tool for AgentTool {
 
         tracing::info!("AgentTool '{}' delegating: {request}", self.name);
         self.run_child(request).await
-    }
-
-    fn requires_confirmation(&self) -> bool {
-        self.requires_confirmation
     }
 }
 

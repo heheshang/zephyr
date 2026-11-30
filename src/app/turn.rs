@@ -69,13 +69,7 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     loop {
         match result.status {
             AgentStatus::Complete => {
-                let speaker = result
-                    .context
-                    .transfer_history
-                    .last()
-                    .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
-                    .unwrap_or(&app.root.name)
-                    .to_owned();
+                let speaker = current_speaker(&result.context, &app.root);
 
                 if let Some(output) = result.output {
                     let text = match output {
@@ -138,6 +132,19 @@ fn active_agent(
         .and_then(|name| agents.get(name))
         .cloned()
         .unwrap_or_else(|| root.clone())
+}
+
+/// 当前回合的"发言人"名字。
+///
+/// 转移发生后，答案是子 agent 给的——署名应该写子 agent 而不是根助手，
+/// 否则用户看到"assistant>"却不知道实际是谁在答。
+fn current_speaker(context: &ExecutionContext, root: &Agent) -> String {
+    context
+        .transfer_history
+        .last()
+        .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
+        .unwrap_or(&root.name)
+        .to_owned()
 }
 
 /// 逐个询问用户是否批准待执行的工具调用。

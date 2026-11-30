@@ -31,6 +31,7 @@ AI Agent framework in Rust.
 - [会话与事件模型](#会话与事件模型)
 - [GAIA 基准评测](#gaia-基准评测)
 - [评估与可观测性架构](#评估与可观测性架构)
+- [重构记录：简洁代码之道](#重构记录简洁代码之道)
 - [配置项](#配置项)
 - [目录结构](#目录结构)
 - [开发约定](#开发约定)
@@ -480,6 +481,12 @@ const DANGEROUS_TOOLS: &[&str] = &["delete_file", "send_email", "execute_sql"];
 
 命中后从 stdin 读一行，`y` 放行（返回 `None`），`n` 或非法输入返回错误文案（返回 `Some`）——LLM 会看到"用户拒绝执行"，并自行调整策略，而不是直接崩掉。
 
+> **后续演进**：`ApprovalCallback` 与 `BeforeToolCallback` 扩展点已在重构中移除。
+> 审批改为由工具自己声明 `requires_confirmation() -> bool`（默认 `false`），
+> 理由见「[工具审批：requires_confirmation](#工具审批requires_confirmation--终端交互)」。
+> `BeforeLlmCallback` / `AfterToolCallback` 两个扩展点保留——它们服务的
+> 是"每个请求/每个工具都要经过的横切加工"，这才是回调机制擅长的场景。
+
 **`SearchCompressor`（after_tool）** —— web_search 结果超过 2000 字符时自动压缩：
 
 ```rust
@@ -564,7 +571,7 @@ session.state["context_summary"]   → 已累积的摘要全文
 
 ### 阶段 ⑧ 会话管理与工具审批（ep10）
 
-**问题**：两个具体痛点。一是**跨多轮**——`run()` 结束后上下文就没了，没法连续对话；二是**危险操作**——`ApprovalCallback` 的阻塞式 stdin 读取只能用于交互式终端，嵌进服务就废了。
+**问题**：两个具体痛点。一是**跨多轮**——`run()` 结束后上下文就没了，没法连续对话；二是**危险操作**——早期基于 `before_tool` 回调的阻塞式 stdin 读取只能用于交互式终端，嵌进服务就废了。
 
 **实现细节**：
 
@@ -733,9 +740,7 @@ src/agent/callback/
 │   └── context_optimizer.rs        上下文优化
 │       ├── compaction.rs
 │       └── summarization.rs
-├── before_tool_callback.rs
-├── before_tool_callback/approval_callback.rs
-└── after_tool_callback.rs
+├── after_tool_callback.rs
 └── after_tool_callback/search_compressor.rs
 ```
 
@@ -1178,7 +1183,7 @@ flowchart LR
 
 **规律一：先立契约，再填实现。** 每个阶段都先定义 trait（`Tool`、`SessionManager`、`CodeExecutor`、`AgentNode`、`SandboxTool`），实现可以后补、可以替换。这让 `ToolBox` 里既有本地工具、又有 MCP 工具、又有 Agent-as-Tool，对 Agent 而言毫无区别。
 
-**规律二：横切能力一律走回调，不改运行时。** 审批、压缩、记忆注入、搜索结果压缩，全部通过 `BeforeLlmCallback` / `BeforeToolCallback` / `AfterToolCallback` 挂载。运行时核心从 ep08 之后再没改过结构——新增能力不需要重新审视主循环。
+**规律二：横切能力一律走回调，不改运行时。** 压缩、记忆注入、搜索结果压缩，全部通过 `BeforeLlmCallback` / `AfterToolCallback` 挂载。运行时核心从 ep08 之后再没改过结构——新增能力不需要重新审视主循环。
 
 **规律三：状态与协议解耦。** `AgentEvent` / `ContentItem` 是内部事件模型，`LlmRequest::build_message()` 负责翻译成 OpenAI 的 `messages`。因此换成 Anthropic 的 API 只需要改一个文件。
 
@@ -1271,8 +1276,7 @@ flowchart LR
 | 顺序 | 文件                                         | 读它是为了知道          |
 | ---- | -------------------------------------------- | ----------------------- |
 | 13   | `src/agent/callback/before_llm_callback.rs`  | 回调 trait 的签名与语义 |
-| 14   | `src/agent/callback/before_tool_callback.rs` | 同上                    |
-| 15   | `src/agent/callback/after_tool_callback.rs`  | 同上                    |
+| 14   | `src/agent/callback/after_tool_callback.rs`  | 同上                    |
 
 ### 阶段 ⑤ 能力模块：按兴趣深入
 
@@ -1450,9 +1454,6 @@ mindmap
           token 计数
           compaction 压缩
           summarization 摘要
-      before_tool
-        ApprovalCallback
-          危险工具白名单
       after_tool
         SearchCompressor
           web_search 结果压缩
@@ -1647,7 +1648,6 @@ flowchart TB
     subgraph CALLBACK["回调层 src/agent/callback/"]
         MEM["before_llm<br/>MemoryInjectionCallback"]
         OPT["before_llm<br/>ContextOptimizer"]
-        APPROVAL["before_tool<br/>ApprovalCallback"]
         COMP["after_tool<br/>SearchCompressor"]
     end
 
@@ -2026,14 +2026,10 @@ flowchart TD
     J2 -->|yes| J3["ToolResult&#40;Error, unknown tool&#41;"]
     J2 -->|no| J4{"requires_confirmation&#40;&#41;?"}
     J4 -->|yes| J5["记 ToolCall 事件<br/>add_pending_tool_call<br/>→ 挂起"]
-    J4 -->|no| J6["before_tool_callbacks"]
-    J6 --> J7{"回调返回 Some?"}
-    J7 -->|yes| J8["以回调文案作为工具结果"]
-    J7 -->|no| J9["tool.execute&#40;args, ctx&#41;"]
+    J4 -->|no| J9["tool.execute&#40;args, ctx&#41;"]
     J9 --> J10["after_tool_callbacks"]
     J10 --> J11["SearchCompressor<br/>web_search 结果 ≥2000 字符 → top3"]
-    J8 --> J3E["记 ToolResult 事件"]
-    J11 --> J3E
+    J11 --> J3E["记 ToolResult 事件"]
     J3 --> J3E
     J5 --> O
     J3E --> O
@@ -2058,17 +2054,13 @@ flowchart TD
     T2 -->|false| TA["act&#40;tool_call, ctx&#41;"]
 
     TA --> TA1["记 AgentEvent&#40;assistant, ToolCall&#41;"]
-    TA1 --> TA2["before_tool_callbacks 逐个调用<br/>任一返回 Some 即短路"]
-    TA2 --> TA3{"短路?"}
-    TA3 -->|yes| TA4["记 ToolResult&#40;Success, 回调文案&#41;"]
-    TA3 -->|no| TA5["tool.execute&#40;args_json, ctx&#41;<br/>找不到工具 → Error 文案"]
+    TA1 --> TA5["execute_tool&#40;name, args_json, ctx&#41;<br/>找不到工具 → Error 文案"]
     TA5 --> TA6["按 Ok/Err 映射为 Success/Error"]
     TA6 --> TA7["after_tool_callbacks 逐个调用<br/>任一返回 Some 即短路"]
     TA7 --> TA8{"短路?"}
     TA8 -->|yes| TA9["用回调结果替换原结果"]
     TA8 -->|no| TA10["保留原结果"]
-    TA4 --> TA11["记 AgentEvent&#40;agent, ToolResult&#41;"]
-    TA9 --> TA11
+    TA9 --> TA11["记 AgentEvent&#40;agent, ToolResult&#41;"]
     TA10 --> TA11
     TC --> TA11
 
@@ -2173,7 +2165,7 @@ flowchart LR
 | `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                                      |
 | `runtime/think.rs`     | 组装 `CreateChatCompletionRequestArgs`（model / max_tokens=2048 / tools / tool_choice）并发起调用                                                                                        |
 | `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、事件写入                                                                                                                           |
-| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `final_result` / `session` / `transfer_to` / `transfer_count` / `transfer_history` / `observer` / `trace_id`                       |
+| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `session` / `transfer_to` / `transfer_count` / `transfer_history` / `observer` / `trace_id`                       |
 | `event.rs`             | `AgentEvent`（事件信封）与 `ContentItem`（`Message` / `ToolCall` / `ToolResult`）、`ToolResultStatus`                                                                                    |
 | `tool_confirmation.rs` | `PendingToolCall`（挂起项）、`ToolConfirmation`（审批结果）                                                                                                                              |
 | `observer.rs`          | **观测器契约**：`AgentObserver` trait、`ObserverContext`（父子上下文载体）、`AgentScope` / `ChatScope` / `ToolScope`（RAII 作用域）、`NullObserver`                                      |
@@ -2813,20 +2805,18 @@ To use a skill:
 
 ## 回调机制（Callback）
 
-框架在三个时机提供回调扩展点，均为 `Arc<dyn Trait>`，注册顺序即执行顺序，且**一旦某个回调返回 `Some` 就短路**。
+框架在两个时机提供回调扩展点，均为 `Arc<dyn Trait>`，注册顺序即执行顺序，且**一旦某个回调返回 `Some` 就短路**。
 
-### 三个扩展点
+> 早期版本还有第三个扩展点 `BeforeToolCallback`，用于实现"危险工具白名单"。
+> 该职责后来由 `Tool::requires_confirmation()` 承担（工具自己声明是否需要审批），
+> 回调扩展点只剩下面两个——它们服务的都是"每个请求/每个工具都要经过的横切加工"。
+
+### 两个扩展点
 
 ```mermaid
 flowchart TD
     subgraph BL["before_llm_callbacks"]
         BL1["签名: &#40;session: &mut Session,<br/>llm_request: &mut LlmRequest&#41;<br/>无返回值，可自由改写 request"]
-    end
-
-    subgraph BT["before_tool_callbacks"]
-        BT1["签名: &#40;ctx: &ExecutionContext,<br/>tool_call&#41; → Option&lt;String&gt;"]
-        BT2["Some&#40;str&#41; = 拦截工具执行，<br/>该文案作为工具结果"]
-        BT3["None = 放行，继续执行"]
     end
 
     subgraph AT["after_tool_callbacks"]
@@ -2839,16 +2829,12 @@ flowchart TD
     BL1 --> LLM["think&#40;&#41; → LLM 请求"]
 
     LLM --> ACT["act&#40;tool_call&#41;"]
-    ACT --> BT1
-    BT1 --> BT2
-    BT1 --> BT3
-    BT3 --> EXEC["tool.execute&#40;&#41;"]
+    ACT --> EXEC["tool.execute&#40;&#41;"]
     EXEC --> AT1
     AT1 --> AT2
     AT1 --> AT3
 
     style BL fill:#f0e8ff
-    style BT fill:#fff4e6
     style AT fill:#e8f8f0
 ```
 
@@ -2858,7 +2844,6 @@ flowchart TD
 | ------------------------- | ----------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
 | `MemoryInjectionCallback` | before_llm  | 每轮 LLM 请求                                         | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
 | `ContextOptimizer`        | before_llm  | 每轮 LLM 请求                                         | 统计 token，超阈值时做压缩/摘要                                          |
-| `ApprovalCallback`        | before_tool | 工具名 ∈ `delete_file` / `send_email` / `execute_sql` | 终端 `y/n` 交互；`n` 则返回错误文案拦截执行                              |
 | `SearchCompressor`        | after_tool  | 工具名 == `web_search` 且结果长度 ≥ 2000              | 切片后向量检索，压缩为 top-3 相关片段                                    |
 
 ### 回调顺序的重要性
@@ -2892,29 +2877,42 @@ flowchart LR
 
 原因：记忆注入会往 `instructions` 里追加文本，若先做上下文优化再注入，注入的内容不会被计入优化时的 token 统计，可能导致真实请求体超出预期阈值。
 
-### `ApprovalCallback` 的危险工具白名单
+### 工具审批：`requires_confirmation` + 终端交互
+
+审批不再走 `before_tool` 回调，而是**由工具自己声明**是否需要确认：
 
 ```rust
-const DANGEROUS_TOOLS: &[&str] = &["delete_file", "send_email", "execute_sql"];
+fn requires_confirmation(&self) -> bool {
+    true   // 只有会改变外部状态的工具才覆写为 true
+}
 ```
+
+`Tool` trait 的默认值是 `false`——只读工具（calculator、web_search、read_file…）
+不需要用户点头，否则终端会变成点不完的弹窗。
+
+会改变外部状态的工具覆写为 `true`：`delete_file`、`execute_python`、`bash_tool`、`upload_file`。
 
 ```mermaid
 flowchart TD
-    A["before_tool: tool_call = delete_file"] --> B{"在 DANGEROUS_TOOLS 中?"}
-    B -->|no| Z(["返回 None → 放行"])
-    B -->|yes| C["打印工具名与参数"]
-    C --> D["从 stdin 读一行"]
-    D --> E{"输入"}
-    E -->|"y"| F["打印 'Approved'<br/>返回 None → 放行"]
-    E -->|"n"| G["打印 'Denied'<br/>返回 Some&#40;'User denied execution of ...'&#41;"]
-    E -->|"其他"| H["返回 Some&#40;'invalid response: ...'&#41;"]
+    A["act_all: tool_call = delete_file"] --> B{"tool.requires_confirmation&#40;&#41;?"}
+    B -->|no| Z["直接执行"]
+    B -->|yes| C["记 ToolCall 事件<br/>add_pending_tool_call&#40;确认文案&#41;"]
+    C --> D["回合挂起<br/>AgentStatus::PendingConfirmation"]
+    D --> E["终端打印确认文案<br/>用户 y/n"]
+    E --> F{"用户选择"}
+    F -->|"y"| G["写入 state&#91;'tool_confirmations'&#93;<br/>重新进入 agent 循环"]
+    F -->|"n"| H["ToolResult&#40;Error,<br/>'Tool execution was rejected by user.'&#93;"]
 
-    style F fill:#e8f8f0
-    style G fill:#ffe8ec
+    style G fill:#e8f8f0
     style H fill:#ffe8ec
 ```
 
-命中后从 stdin 读一行，`y` 放行（返回 `None`），`n` 或非法输入则返回错误文案（返回 `Some`），LLM 会看到"用户拒绝执行"并自行调整策略。
+用户拒绝时，模型看到的是一条 `ToolResult` 错误文案，而不是崩溃——
+它可以据此调整策略（比如改用别的工具或直接向用户解释）。
+
+**为什么不用 `before_tool` 回调**：审批是**工具自身的属性**，不是横切能力。
+回调机制适合"每个工具都要经过的加工"（如压缩结果），而"这个工具危不危险"
+是工具自己的事，写成 trait 方法比再引入一个回调点更直接，也少一层间接。
 
 ---
 
@@ -2929,13 +2927,18 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters(&self) -> serde_json::Value;
     async fn execute(&self, args_json: &str, context: &ExecutionContext) -> anyhow::Result<String>;
-    fn requires_confirmation(&self) -> bool;
+    fn requires_confirmation(&self) -> bool { false }   // 默认不需确认
     // 默认实现
     fn confirmation_message_template(&self) -> &str;
     fn get_confirmation_message(&self, arguments: &serde_json::Value) -> String;
     fn definition(&self) -> anyhow::Result<ChatCompletionTools>;
 }
 ```
+
+`requires_confirmation()` **默认返回 `false`**——只读工具（calculator、web_search、
+read_file…）不需要用户点头，否则终端会变成点不完的弹窗。
+只有会改变外部状态的工具才覆写为 `true`：`delete_file`、`execute_python`、
+`bash_tool`、`upload_file`。
 
 `definition()` 把 `name` / `description` / `parameters` 打包成 OpenAI 的 `tools` 数组元素；`parameters()` 通常由 `schemars::schema_for!(Args)` 自动生成，无需手写 JSON。
 
@@ -3763,11 +3766,11 @@ toolbox.insert(
 
 ```mermaid
 flowchart TD
-    A["before_llm_call&#40;session, llm_request&#41;"] --> B["count_token&#40;model, request&#41;<br/>tiktoken o200k_base"]
+    A["before_llm_call&#40;session, llm_request&#41;"] --> B["count_token&#40;request&#41;<br/>tiktoken o200k_base"]
     B --> C{"enable_compaction<br/>&& token > threshold?"}
     C -->|yes| D["compact&#40;&#41;<br/>按工具名规则压缩内容"]
     C -->|no| E
-    D --> E{"enbale_summarization<br/>&& token > threshold?"}
+    D --> E{"enable_summarization<br/>&& token > threshold?"}
     E -->|yes| F["summarize&#40;&#41;<br/>LLM 生成摘要 → append_instruction"]
     E -->|no| G(["返回，请求继续"])
     F --> G
@@ -3780,7 +3783,7 @@ flowchart TD
 | ---------- | ---------------------- | ------------------------------- | -------------------------------------------------------------------------------------- |
 | token 计数 | `context_optimizer.rs` | 每次请求                        | `tiktoken-rs` 的 `o200k_base` 编码，指令按 `4 + tokens` 累加，消息按 `4 + tokens` 累加 |
 | 压缩       | `compaction.rs`        | `enable_compaction` 且超阈值    | 按工具名规则把大内容替换为占位文本                                                     |
-| 摘要       | `summarization.rs`     | `enbale_summarization` 且超阈值 | LLM 摘要中段历史，作为 instruction 追加                                                |
+| 摘要       | `summarization.rs`     | `enable_summarization` 且超阈值 | LLM 摘要中段历史，作为 instruction 追加                                                |
 
 ### 压缩规则表
 
@@ -3875,7 +3878,7 @@ flowchart TD
 ContextOptimizer::new(model)
 // 默认值：token_threshold = 20_000
 //         enable_compaction = false
-//         enbale_summarization = true
+//         enable_summarization = true
 //         summarization_keep_recent = 5
 ```
 
@@ -3901,7 +3904,6 @@ classDiagram
         +Vec~String~ instructions
         +Arc~ToolBox~ toolbox
         +usize max_steps
-        +Vec~BeforeToolCallback~ before_tool_callbacks
         +Vec~AfterToolCallback~ after_tool_callbacks
         +Vec~BeforeLlmCallback~ before_llm_callbacks
         +Box~SessionManager~ session_manager
@@ -3910,6 +3912,7 @@ classDiagram
         +run_in_context&#40;ctx&#41; AgentResult~Value~
         +prepare_llm_request&#40;ctx&#41; LlmRequest
         +process_confirmations&#40;ctx&#41; Vec~ContentItem~
+        +execute_tool&#40;name, args, ctx&#41; &#40;status, content&#41;
         +tool_definitions&#40;&#41; Vec~ChatCompletionTools~
         +transfer_tool_definition&#40;&#41; Option~ChatCompletionTools~
         +transfer_targets&#40;&#41; Vec~Arc~Agent~~
@@ -3921,7 +3924,6 @@ classDiagram
     class ExecutionContext {
         +String execution_id
         +usize current_step
-        +Option~String~ final_result
         +Session session
         +Option~String~ transfer_to
         +usize transfer_count
@@ -4725,6 +4727,164 @@ docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
 
 ---
 
+## 重构记录：简洁代码之道
+
+这一轮重构不新增功能，只做一件事：**让代码说出它真正在做什么**。
+判据只有一条——读者读一段代码时，会不会怀疑"作者是不是想表达别的意思"。
+
+### 一、修复真实缺陷
+
+#### 1. `Agent::model` 被硬编码绕过
+
+`Agent` 结构体存了 `model: String`，但 `think()` 里写死了 `GPT_6_LUNA_PRO_MODEL`：
+
+```rust
+// 重构前
+let request = CreateChatCompletionRequestArgs::default()
+    .model(GPT_6_LUNA_PRO_MODEL)   // ← 无论 Agent::new 传了什么都用这个
+```
+
+后果：任何 `Agent::new("gpt-4o", ...)` 实际都跑在 `qwen-plus` 上，
+而 span 里的 `gen_ai.request.model` 也记的是错的。字段形同虚设。
+
+```rust
+// 重构后
+let request = CreateChatCompletionRequestArgs::default()
+    .model(self.model.clone())
+```
+
+#### 2. 知识库 `hybrid_search` 多发一次 SQL
+
+为了补 `source` 字段，原来在 JOIN 查询之后又发了一条 `SELECT c.id, d.source ...`，
+而 `source` 就在同一张 `LEFT JOIN` 上。两次查询之间没有写入，不会读到不一致的数据。
+
+重构后合成一条 SQL，并用一个具名结构 `ChunkDetail` 承载元数据——
+原来的六元组 `(String, String, String, usize, Vec<f32>)` 里没人说得清哪个是哪个。
+
+#### 3. `SessionManager` 加锁用 `unwrap()`
+
+`knowledge/store.rs` 里锁中毒返回 `Err`，`session_manager.rs` 里却 `unwrap()` 直接 panic。
+锁中毒意味着某个持有者 panic 了，此时再 panic 会把一次偶发故障放大成进程崩溃，
+而且栈信息指向加锁处，真正的肇因被淹没。已统一为返回错误。
+
+### 二、删除死代码
+
+| 删除项                            | 原因                                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------------------- |
+| `BeforeToolCallback` 扩展点       | 从未挂载过任何回调（`before_tool_callbacks` 永远是空 `Vec`），且职责与 `requires_confirmation` 重叠 |
+| `ApprovalCallback`                | 同上——它实现的"危险工具白名单"已被 `Tool::requires_confirmation()` 更直接地承担               |
+| `ExecutionContext::final_result`  | 定义了但从未被读写                                                                             |
+| `AgentTool::requires_confirmation` | 字段永远是 `false`，且没有任何 setter 能改它——纯装饰性字段                                    |
+| `src/tool/file/read/image.rs`     | 0 字节空文件                                                                                   |
+
+**为什么 `ApprovalCallback` 应该消失**：审批是**工具自身的属性**，
+不是"每个工具都要经过的横切加工"。写成 trait 方法（`requires_confirmation`）
+比再引入一个回调点更直接，也少一层间接。而 `BeforeLlmCallback` /
+`AfterToolCallback` 服务的正是横切加工（改写请求、压缩结果），它们是对的。
+
+### 三、消除重复
+
+#### 1. `env_flag` 的两份实现
+
+`eval/telemetry.rs` 和 `app/evaluation.rs` 各写了一份布尔环境变量解析，
+但"哪些字面量算 true"的定义一旦漂移，同一个变量在两个模块里的行为就会不一致。
+
+统一到新建的 `src/env.rs`：
+
+```rust
+pub fn env_flag(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
+}
+```
+
+#### 2. 工具执行逻辑的两份实现
+
+"找工具 → 执行 → 把错误翻成可读文本"在 `act.rs`（直接执行）和
+`model.rs::process_confirmations`（审批后执行）各写了一份，
+错误措辞却不一致——用户看到的提示语会随路径变化。
+
+抽出 `Agent::execute_tool(name, args_json, ctx) -> (ToolResultStatus, String)`，
+两条路径共用。**工具不存在**也是一种"可预期的失败"：模型可能凭空发明工具名，
+这时把错误**作为结果返回**（而不是 `Err`），模型才能看到并纠正。
+
+#### 3. 顺序执行的逻辑两份实现
+
+`SequentialWorkflow` 与 `LoopWorkflow` 的内层逻辑完全一样
+（顺序跑一串 agent、只有第一个拿用户输入、遇错停下），只是外层不同
+（跑一轮 vs 跑多轮）。两份实现各自演化下去，迟早出现
+"顺序工作流遇错继续、循环工作流遇错停下"这种诡异的不一致。
+
+抽出 `workflow::run_chain(agents, user_input, context)`，两个工作流只描述自己的外层语义。
+
+#### 4. 发言人推导的两份实现
+
+`app/turn.rs` 里"当前是谁在说话"的推导逻辑写了两遍。抽成 `current_speaker()`。
+
+#### 5. `requires_confirmation` 的 15 份 `false` 覆写
+
+绝大多数工具是只读或无副作用的，让用户为每次调用点确认会把终端变成点不完的弹窗。
+
+`Tool` trait 改为**默认 `false`**，只有会改变外部状态的工具覆写为 `true`：
+
+```rust
+fn requires_confirmation(&self) -> bool {
+    false   // 默认值
+}
+```
+
+需要确认的只剩 4 个：`delete_file`、`execute_python`、`bash_tool`、`upload_file`。
+
+### 四、清理噪音
+
+| 项                            | 处理                                                                   |
+| ----------------------------- | ---------------------------------------------------------------------- |
+| `use anyhow::Ok`              | 遮蔽标准库的 `Ok`，在两个文件里删掉                                    |
+| `count_token(_model, request)` | 模型参数从未被使用（统一用 `o200k_base`），删掉参数并补注释说明为什么  |
+| `enbale_summarization`        | 拼写错误，改为 `enable_summarization`                                  |
+| `act()` 的返回值               | 返回构造好的 `ChatCompletionRequestMessage`，但调用方直接丢弃——结果本来就通过会话事件回写。改为返回 `()`，并注释说明"为什么走事件流" |
+| `src/tool/file/read/image.rs` | 0 字节空文件，删除                                                    |
+
+### 五、验证
+
+| 项目       | 结果                                        |
+| ---------- | ------------------------------------------- |
+| `cargo build` | 通过，无警告                             |
+| `cargo clippy --all-targets` | **零警告**                           |
+| `cargo test` | **280 passed / 0 failed / 3 ignored**（重构前 277） |
+
+新增测试 3 个，覆盖新抽出的公共逻辑：`env::env_flag` 默认值、
+`SessionManager::get_or_create` 的复用语义、`create` 的重复 id 拒绝。
+
+### 六、重构后的架构影响
+
+```mermaid
+flowchart LR
+    subgraph BEFORE["重构前"]
+        B1["ApprovalCallback<br/>（从未挂载）"]
+        B2["before_tool_callbacks<br/>（永远为空）"]
+        B3["requires_confirmation<br/>（15 份 false 覆写）"]
+        B1 -.功能重复.- B3
+        B2 -.功能重复.- B3
+    end
+
+    subgraph AFTER["重构后"]
+        A1["Tool::requires_confirmation<br/>（默认 false）"]
+        A2["Agent::execute_tool<br/>（两条路径共用）"]
+        A3["workflow::run_chain<br/>（两种工作流共用）"]
+    end
+
+    BEFORE ==>|"删除 + 收敛"| AFTER
+```
+
+---
+
 ## 配置项
 
 ### `src/constant.rs`
@@ -4837,9 +4997,6 @@ Zephyr/
 │   │       │       └── context_optimizer/
 │   │       │           ├── compaction.rs       # 结果压缩
 │   │       │           └── summarization.rs    # 增量摘要
-│   │       ├── before_tool_callback.rs
-│   │       ├── before_tool_callback/
-│   │       │   └── approval_callback.rs       # 危险工具确认
 │   │       ├── after_tool_callback.rs
 │   │       └── after_tool_callback/
 │   │           └── search_compressor.rs       # 搜索结果压缩

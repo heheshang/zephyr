@@ -39,9 +39,6 @@ impl Tool for CreateTasksTool {
             .expect("Failed to serialize planning parameters schema")
     }
 
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
 
     async fn execute(
         &self,
