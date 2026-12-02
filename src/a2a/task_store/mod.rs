@@ -40,8 +40,8 @@
 //! # 存储实现
 //!
 //! - [`InMemoryTaskStore`]：进程内 `HashMap`，重启即丢，适合开发与测试；
-//! - [`SessionTaskStore`]：把任务状态存进 `Session.state`，复用项目已有的
-//!   `SessionManager` 持久化能力（项目里已有 SQLite 实现）。
+//! - [`SessionTaskStore`]：把任务状态存进 `Session.state`，复用 `SessionManager`
+//!   的持久化能力（当前 `SessionManager` 只有内存实现，因此它同样是进程内存储）。
 
 pub mod lifecycle;
 mod memory;

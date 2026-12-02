@@ -94,9 +94,7 @@ impl Agent {
                     // transfer，当前 agent 必须先处理审批，否则 pending 会
                     // 留在错误的 agent 上。
                     if !context.session.pending_tool_calls.is_empty() {
-                        self.session_manager()
-                            .save(context.session.clone())
-                            .await?;
+                        self.session_manager().save(context.session.clone()).await?;
                         return Ok(AgentResult::new(
                             None,
                             context.clone(),
@@ -130,9 +128,11 @@ impl Agent {
                         // 每个 agent 有自己的步数预算；会话/事件则完全共享。
                         context.current_step = 0;
                         context.transfer_count += 1;
-                        context
-                            .transfer_history
-                            .push(format!("{} -> {}", self.name(), next_agent.name()));
+                        context.transfer_history.push(format!(
+                            "{} -> {}",
+                            self.name(),
+                            next_agent.name()
+                        ));
 
                         tracing::info!(
                             "Transferring control: {} -> {} (handoff #{})",
@@ -142,9 +142,7 @@ impl Agent {
                         );
 
                         // 交接前保存一次，避免接手的 agent 中途失败时丢失会话。
-                        self.session_manager()
-                            .save(context.session.clone())
-                            .await?;
+                        self.session_manager().save(context.session.clone()).await?;
 
                         // 转移是一个**子调用**：在当前作用域之下开一个新的
                         // `invoke_agent` 作用域，让 trace 树如实反映调用关系。
@@ -183,9 +181,7 @@ impl Agent {
                     } else {
                         serde_json::Value::String(final_result)
                     };
-                    self.session_manager()
-                        .save(context.session.clone())
-                        .await?;
+                    self.session_manager().save(context.session.clone()).await?;
                     return Ok(AgentResult::new(
                         Some(value),
                         context.clone(),
@@ -209,7 +205,10 @@ impl Agent {
         session_id: &str,
         tool_confirmations: Option<Vec<ToolConfirmation>>,
     ) -> anyhow::Result<AgentResult<T>> {
-        let session = self.session_manager().get_or_create(session_id, None).await?;
+        let session = self
+            .session_manager()
+            .get_or_create(session_id, None)
+            .await?;
         let mut context = ExecutionContext::new(session);
 
         push_user_message(&mut context, user_prompt);

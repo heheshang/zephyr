@@ -134,9 +134,12 @@ fn print_a2a(app: &App) -> anyhow::Result<()> {
             println!("  监听      : {addr}");
             println!("  Agent Card: {addr}{A2A_CARD_PATH}");
             println!("  JSON-RPC  : {addr}/rpc");
+            // 用 `a2a_auth_enabled` 而不是裸的 `features.a2a_auth`——
+            // 服务端没起时说"已启用鉴权"是误导。横幅用的是同一个方法，
+            // 两处说法必须一致。
             println!(
                 "  鉴权      : {}",
-                if app.features.a2a_auth {
+                if app.features.a2a_auth_enabled(app.a2a_addr.as_ref()) {
                     "已启用（Bearer Token）"
                 } else {
                     "未启用"

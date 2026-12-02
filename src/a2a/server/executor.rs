@@ -146,14 +146,10 @@ pub async fn run_agent(
             );
             metadata.insert(
                 "final_agent".to_owned(),
-                serde_json::Value::String(
-                    result
-                        .context
-                        .session
-                        .events
-                        .last()
-                        .map_or_else(|| state.agent.name().to_owned(), |event| event.author.clone()),
-                ),
+                serde_json::Value::String(result.context.session.events.last().map_or_else(
+                    || state.agent.name().to_owned(),
+                    |event| event.author.clone(),
+                )),
             );
             artifact.metadata = Some(metadata);
 

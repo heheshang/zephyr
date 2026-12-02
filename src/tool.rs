@@ -268,11 +268,7 @@ mod tests {
             serde_json::json!({"type": "object", "properties": {}})
         }
 
-        async fn execute(
-            &self,
-            _args: &str,
-            _ctx: &ExecutionContext,
-        ) -> anyhow::Result<String> {
+        async fn execute(&self, _args: &str, _ctx: &ExecutionContext) -> anyhow::Result<String> {
             Ok(String::new())
         }
     }

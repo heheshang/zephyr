@@ -5,7 +5,9 @@ use zephyr::{
     agent::model::Agent,
     constant::GPT_6_LUNA_PRO_MODEL,
     llm::llm_answer::TextAnswer,
-    tool::{build_toolbox, failing_tools::AlwaysFailingWikipediaTool, final_answer::FinalAnswerTool},
+    tool::{
+        build_toolbox, failing_tools::AlwaysFailingWikipediaTool, final_answer::FinalAnswerTool,
+    },
 };
 
 const INSTRUCTIONS: &str = "\

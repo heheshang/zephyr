@@ -264,8 +264,8 @@ impl Agent {
         //
         // 必须**先**取出审批结果再读 `pending_tool_calls`：
         // 前者需要 `&mut session`，后者是共享借用，两者不能同时存在。
-        let confirmations = tool_confirmation::take_tool_confirmations(&mut context.session)
-            .unwrap_or_default();
+        let confirmations =
+            tool_confirmation::take_tool_confirmations(&mut context.session).unwrap_or_default();
         let pending_calls = &context.session.pending_tool_calls;
 
         let confirmation_map: HashMap<String, ToolConfirmation> = confirmations

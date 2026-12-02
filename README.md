@@ -6,7 +6,7 @@ AI Agent framework in Rust.
 
 - crate 名：`zephyr`（edition 2024）
 - LLM 网关：百炼 DashScope 的 OpenAI 兼容接口（`async-openai`）
-- 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep17，共 19 个里程碑 tag，全部指向本项目自己的提交）
+- 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep19 + 2 个重构里程碑，共 24 个 tag，全部指向本项目自己的提交）
 
 ---
 
@@ -46,7 +46,7 @@ AI Agent framework in Rust.
 | ReAct 运行时 | `think → act → observe` 循环，最多 `max_steps` 步                         | `src/agent/runtime/`                                                 |
 | 工具系统     | 统一 `Tool` trait，schema 由 `schemars` 自动生成                          | `src/tool.rs`、`src/tool/`                                           |
 | 工具人工确认 | 危险工具挂起为 `PendingToolCall`，等待外部批准后恢复                      | `src/agent/tool_confirmation.rs`                                     |
-| 会话管理     | `SessionManager` 抽象，默认内存实现，可插拔持久化                         | `src/session/`                                                       |
+| 会话管理     | `SessionManager` 抽象，当前**只有内存实现**（进程重启即丢）               | `src/session/`                                                       |
 | 事件溯源     | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                     | `src/agent/event.rs`                                                 |
 | 长期记忆     | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                    | `src/memory/`                                                        |
 | 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）** | `src/knowledge/`                                                     |
@@ -91,7 +91,7 @@ cp .env.example .env
 | `OPENAI_API_KEY`    | 网关密钥          | 必填                                                                                                                                      |
 | `HF_TOKEN`          | HuggingFace Token | GAIA 数据集与附件下载用                                                                                                                   |
 | `TAVILY_API_KEY`    | Tavily 搜索 Key   | `web_search` 工具用                                                                                                                       |
-| `CODE_EXECUTION`    | 代码执行开关      | `off`（默认）/ `podman`；设为 `podman` 时启用沙箱内的 Python / Bash                                                                       |
+| `CODE_EXECUTION`    | 代码执行开关      | `off`（默认）/ `podman` / `docker`；设为后两者时启用沙箱内的 Python / Bash                                                                |
 | `SANDBOX_WORKSPACE` | 沙箱工作区        | 宿主目录挂载为容器内 `/workspace`，默认 `./workspace`                                                                                     |
 | `UPLOAD_ROOT`       | 上传白名单根目录  | 仅该目录下的文件可被 `upload_file` 上传；不设则不注册上传工具                                                                             |
 | `SKILLS_DIR`        | 技能目录          | 宿主目录只读挂载为 `/skills`，扫描其中的 `SKILL.md`                                                                                       |
@@ -119,6 +119,15 @@ cargo run --example multi_agent -- agent-tool
 
 # 记忆闭环演示（examples/memory_demo.rs）
 cargo run --example memory_demo
+
+# 端到端 RAG 演示（examples/web_rag.rs，搜索 → 切片 → 向量检索 → 压缩）
+cargo run --example web_rag
+
+# 规划式研究助手（examples/planning.rs，演示工具失败后的反思恢复）
+cargo run --example planning
+
+# 沙箱代码执行（examples/sandbox.rs，需 CODE_EXECUTION=podman 或 docker）
+cargo run --example sandbox
 
 # 文档知识库（RAG）演示（examples/knowledge_demo.rs）
 cargo run --example knowledge_demo
@@ -176,6 +185,7 @@ assistant（根，24 步）
 /remember    把当前会话提取为长期记忆
 /knowledge   列出知识库中的文档
 /a2a         查看 A2A 服务端与已接入的远端 agent
+/eval        查看评估采集层状态
 /clear       清屏
 /quit        退出
 ```
@@ -218,34 +228,49 @@ timeline
         ep16 终端分层 : main.rs 只管生命周期
     section 可观测
         ep17 评估采集层 : OTel GenAI span 树 + JSONL 轨迹
+        ep18 评测解耦 : Rust 只采集，Python 只评判
+        ep19 A2A 模块化 : 按概念拆子模块，统一阻塞/流式
+    section 重构
+        简洁化重构 : 修被绕过的字段，删死代码
         核心封装重构 : ToolBox 具名类型 + Agent 字段私有化
 ```
 
 ### 阶段总览
 
-| 阶段           | tag / 提交             | 本项目提交 | 日期       | 规模     | 解决的问题                                     | 沉淀的核心结构                                     |
-| -------------- | ---------------------- | ---------- | ---------- | -------- | ---------------------------------------------- | -------------------------------------------------- |
-| ① LLM 接入     | `ep04`                 | `21a73df`  | 2026-11-16 | 30 文件  | 怎么稳定地跟 LLM 对话、拿到可解析的结构化结果  | `llm/{stream,complete,structured}.rs`、`semaphore` |
-| ② 工具抽象     | `ep05`                 | `9e72149`  | 2026-11-17 | 19 文件  | 怎么让模型"调用能力"，而不是只会说话           | `Tool` trait、`ToolBox`                            |
-| ③ MCP 接入     | `ep06`                 | `11f218f`  | 2026-11-17 | 12 文件  | 怎么复用外部已有工具服务，而不是重复造轮子     | `McpClient`（rmcp 子进程 stdio）                   |
-| ④ Agent 运行时 | `ep07`                 | `1e63970`  | 2026-11-17 | 18 文件  | 怎么把"想→做→看结果"变成可循环的运行时         | `Agent`、`ExecutionContext`、`Event`/`ContentItem` |
-| ⑤ GAIA 评测    | `ep07-gaia`            | `c6a7396`  | 2026-11-17 | 4 文件   | 怎么量化 Agent 到底比裸 LLM 强多少             | 有/无工具对照评测流程                              |
-| ⑥ 回调机制     | `ep08`                 | `5c75496`  | 2026-11-18 | 44 文件  | 怎么在不改动运行时核心的前提下插入横切逻辑     | 三类 callback trait                                |
-| ⑦ 上下文优化   | `ep09`                 | `7c27d67`  | 2026-11-20 | 15 文件  | 怎么让长会话不撑爆上下文                       | `LlmRequest` + `ContextOptimizer`                  |
-| ⑧ 会话与审批   | `ep10`                 | `d66a45f`  | 2026-11-20 | 25 文件  | 怎么跨多轮保留状态，怎么在危险操作前停下来问人 | `SessionManager`、`confirmation.rs`                |
-| ⑨ 长期记忆     | `ep11`                 | `32e99b4`  | 2026-11-22 | 148 文件 | 怎么让经验跨会话沉淀并复用                     | `TaskMemoryManager` + SQLite                       |
-| ⑩ 分层重构     | `ep11-refactored`      | `32e99b4`  | 2026-11-22 | 148 文件 | 怎么让前 9 个阶段的代码摆放得可读              | 目录即职责的模块布局                               |
-| ⑪ 规划与反思   | `ep12`                 | `137f702`  | 2026-11-25 | 3 文件   | 怎么让模型显式管理待办、显式承认走错路         | `create_tasks`、`reflection`                       |
-| ⑫ 代码沙箱     | `ep13`                 | `b1329ef`  | 2026-11-27 | 23 文件  | 怎么让模型安全地执行真实代码                   | `sandbox/`（podman + bridge）                      |
-| ⑬ 多智能体     | `ep14`                 | `2dd43fa`  | 2026-11-27 | 29 文件  | 怎么把单一 Agent 拆成有分工的团队              | `multi_agent/`、`TransferTool`、`AgentTool`        |
-| ⑭ 终端交互     | `interactive-terminal` | `c599d2b`  | 2026-11-28 | 11 文件  | 怎么让框架成为可日常使用的终端产品             | 行式 REPL、Agent 树装配                            |
-| ⑮ 运行时拆分   | `refactor-after-ep10`  | `7c27d67`  | 2026-11-20 | 15 文件  | 怎么让过大的 runtime.rs 职责单一               | `agent/runtime/` 按职责拆分                        |
-| ⑯ 本项目增强   | （持续叠加）           | 多提交     | —          | —        | 上游没有的能力怎么持续长在本项目上             | 技能加载、github_stars、上下文优化增强等           |
-| ⑰ 文档知识库   | `ep15`                 | `022c7cc`  | 2026-11-28 | 20 文件  | 怎么让外部文档变成可检索的向量知识库           | `src/knowledge/`、混合检索、知识库工具             |
-| ⑱ A2A 协议     | `ep16`                 | `041cf33`  | 2026-11-28 | 21 文件  | 怎么让 Agent 跨进程互相调用                    | `src/a2a/`、Agent Card、JSON-RPC、SSE              |
-| ⑲ 终端分层重构 | （同 `ep16`）          | `041cf33`  | 2026-11-28 | 9 文件   | 怎么让 `main.rs` 只管进程生命周期              | `src/app/`、`src/agent/tree.rs`                    |
-| ⑳ 评估采集层   | `ep17`                 | `0174e3b`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`           |
-| ㉑ 核心封装重构 | （本轮）              | 见提交    | 2026-12-02 | 38 文件  | 怎么让"已经写好的意图"真正落到代码里           | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs` |
+| 阶段            | tag / 提交                    | 本项目提交 | 日期       | 规模     | 解决的问题                                     | 沉淀的核心结构                                             |
+| --------------- | ----------------------------- | ---------- | ---------- | -------- | ---------------------------------------------- | ---------------------------------------------------------- |
+| ① LLM 接入      | `ep04`                        | `21a73df`  | 2026-11-16 | 30 文件  | 怎么稳定地跟 LLM 对话、拿到可解析的结构化结果  | `llm/{stream,complete,structured}.rs`、`semaphore`         |
+| ② 工具抽象      | `ep05`                        | `9e72149`  | 2026-11-17 | 19 文件  | 怎么让模型"调用能力"，而不是只会说话           | `Tool` trait、`ToolBox`                                    |
+| ③ MCP 接入      | `ep06`                        | `11f218f`  | 2026-11-17 | 12 文件  | 怎么复用外部已有工具服务，而不是重复造轮子     | `McpClient`（rmcp 子进程 stdio）                           |
+| ④ Agent 运行时  | `ep07`                        | `1e63970`  | 2026-11-17 | 18 文件  | 怎么把"想→做→看结果"变成可循环的运行时         | `Agent`、`ExecutionContext`、`Event`/`ContentItem`         |
+| ⑤ GAIA 评测     | `ep07-gaia`                   | `c6a7396`  | 2026-11-17 | 4 文件   | 怎么量化 Agent 到底比裸 LLM 强多少             | 有/无工具对照评测流程                                      |
+| ⑥ 回调机制      | `ep08`                        | `5c75496`  | 2026-11-18 | 44 文件  | 怎么在不改动运行时核心的前提下插入横切逻辑     | 三类 callback trait                                        |
+| ⑦ 上下文优化    | `ep09`                        | `7c27d67`  | 2026-11-20 | 15 文件  | 怎么让长会话不撑爆上下文                       | `LlmRequest` + `ContextOptimizer`                          |
+| ⑧ 会话与审批    | `ep10`                        | `d66a45f`  | 2026-11-20 | 25 文件  | 怎么跨多轮保留状态，怎么在危险操作前停下来问人 | `SessionManager`、`confirmation.rs`                        |
+| ⑨ 长期记忆      | `ep11`                        | `32e99b4`  | 2026-11-22 | 148 文件 | 怎么让经验跨会话沉淀并复用                     | `TaskMemoryManager` + SQLite                               |
+| ⑩ 分层重构      | `ep11-refactored`             | `32e99b4`  | 2026-11-22 | 148 文件 | 怎么让前 9 个阶段的代码摆放得可读              | 目录即职责的模块布局                                       |
+| ⑪ 规划与反思    | `ep12`                        | `137f702`  | 2026-11-25 | 3 文件   | 怎么让模型显式管理待办、显式承认走错路         | `create_tasks`、`reflection`                               |
+| ⑫ 代码沙箱      | `ep13`                        | `b1329ef`  | 2026-11-27 | 23 文件  | 怎么让模型安全地执行真实代码                   | `sandbox/`（podman + bridge）                              |
+| ⑬ 多智能体      | `ep14`                        | `2dd43fa`  | 2026-11-27 | 29 文件  | 怎么把单一 Agent 拆成有分工的团队              | `multi_agent/`、`TransferTool`、`AgentTool`                |
+| ⑭ 终端交互      | `interactive-terminal`        | `c599d2b`  | 2026-11-28 | 11 文件  | 怎么让框架成为可日常使用的终端产品             | 行式 REPL、Agent 树装配                                    |
+| ⑮ 运行时拆分    | `refactor-after-ep10`         | `7c27d67`  | 2026-11-20 | 15 文件  | 怎么让过大的 runtime.rs 职责单一               | `agent/runtime/` 按职责拆分                                |
+| ⑯ 本项目增强    | （持续叠加）                  | 多提交     | —          | —        | 上游没有的能力怎么持续长在本项目上             | 技能加载、github_stars、上下文优化增强等                   |
+| ⑰ 文档知识库    | `ep15`                        | `022c7cc`  | 2026-11-28 | 20 文件  | 怎么让外部文档变成可检索的向量知识库           | `src/knowledge/`、混合检索、知识库工具                     |
+| ⑱ A2A 协议      | `ep16`                        | `dc4d564`  | 2026-11-28 | 21 文件  | 怎么让 Agent 跨进程互相调用                    | `src/a2a/`、Agent Card、JSON-RPC、SSE                      |
+| ⑲ 终端分层重构  | （同 `ep16`）                 | `041cf33`  | 2026-11-28 | 9 文件   | 怎么让 `main.rs` 只管进程生命周期              | `src/app/`、`src/agent/tree.rs`                            |
+| ⑳ 评估采集层    | `ep17`                        | `4398bd7`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`                   |
+| ㉑ 评测解耦     | `ep18`                        | `ccb358b`  | 2026-11-29 | —        | 怎么让评测代码与 agent 运行时彻底解耦          | `src/eval/` 只采集，`eval/` 只评判                         |
+| ㉒ A2A 模块化   | `ep19`                        | `254f1bc`  | 2026-11-29 | —        | 怎么让 A2A 层按职责拆分、统一阻塞/流式处理     | `src/a2a/{card,client,server,task_store}/`                 |
+| ㉓ 简洁化重构   | `refactor-simplify-core`      | `120efee`  | 2026-11-30 | —        | 怎么修复被绕过的字段、删死代码、消重复         | `Agent::model` 修复、锁中毒不 panic                        |
+| ㉔ 核心封装重构 | `refactor-core-encapsulation` | `8401bac`  | 2026-12-02 | 38 文件  | 怎么让"已经写好的意图"真正落到代码里           | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs` |
+
+> **tag 与提交的对应关系说明**：
+>
+> - 里程碑 tag（`ep04`~`ep19`）**指向本项目自己的提交**，而非 upstream 同名 tag；
+> - 部分 tag 指向的是该阶段的**最后一个提交**（因此含 docs 回填），
+>   而阶段总览表里给出的 `041cf33` / `0174e3b` 是该阶段的**特性提交**——
+>   两者都在历史里，只是角色不同；
+> - `refactor-*` 两个 tag 是本项目独有的重构里程碑，不对应 upstream 阶段。
 
 ---
 
@@ -337,6 +362,10 @@ fn parameters(&self) -> Value {
 目录结构上，每个工具拆成 `xxx.rs`（trait 实现）+ `xxx/definition.rs`（schema）+ `xxx/execute.rs`（业务），是典型的 Rust 模块化惯用法。
 
 **沉淀**：`Tool` trait、`ToolBox = HashMap<String, Box<dyn Tool>>`（按名索引，O(1) 查找）、`definition()` 默认实现。这三样东西到今天的 `src/tool.rs` 里只改了签名（`execute` 多了 `context` 参数、多了 `requires_confirmation`），骨架完全保留。
+
+> **后续演进**：`ToolBox` 在阶段 ㉔ 从类型别名升为**具名 `struct`**，
+> 收进了"插入时键取自 `tool.name()`""`names()` 内建排序"
+> "远端工具名不覆盖本地工具"三条规则。详见[阶段 ㉔](#阶段-㉔-核心封装重构把已经写好的意图落到代码里)。
 
 ---
 
@@ -538,12 +567,17 @@ flowchart TD
 
 ```rust
 TOOLRESULT_COMPACTION_RULES = {
-    "read_file"    => "File content from {file_path}. Re-read if needed.",
-    "tavily_search"=> "Search results processed. Query: {query}. Re-search if needed.",
+    "read_file"  => "File content from {file_path}. Re-read if needed.",
+    "web_search" => "Search results processed. Query: {query}. Re-search if needed.",
 }
 ```
 
 `{file_path}` / `{query}` 从对应的 `ToolCall.arguments` 里提取。压缩后模型仍知道"这里有内容、需要时可以重新读"，但 token 降了三个数量级。
+
+> 规则表的**键必须与 `Tool::name()` 完全一致**，否则规则永不命中。
+> 这条不变量现在由 `compaction_rule_keys_match_real_tool_names` 测试锁定
+> （历史上表里写的是 `tavily_search` / `create_file`——都不是真实工具名，
+> 压缩因此从未真正发生过）。
 
 **Summarization（增量摘要）** —— 关键是不每次重做，而是靠 session state 里的两个键做增量：
 
@@ -590,7 +624,7 @@ pub struct Session {
 }
 ```
 
-`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，默认实现是内存版，后续可插拔 SQLite / Redis。
+`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，当前**只有内存实现**（`InMemorySessionManager`），持久化后端（SQLite / Redis）尚未实现——trait 的存在正是为了让后端可替换。
 
 **两阶段审批协议** —— 这是本项目"人工介入"的核心机制，跨越两次 `run()` 调用：
 
@@ -617,10 +651,10 @@ sequenceDiagram
 
 两个设计细节值得强调：
 
-1. **审批结果放在 `session.state` 里跨调用传递**，而不是靠内存传递——所以这个机制天然支持"进程重启后仍可恢复审批"。
+1. **审批结果放在 `session.state` 里跨调用传递**，而不是靠内存传递——因此"挂起 → 外部批准 → 恢复"这三步可以发生在**不同的 `run()` 调用**之间。> 注意：当前 `SessionManager` 只有内存实现，所以"进程重启后仍可恢复"是 trait 预留的能力，尚未落地。
 2. **`ToolConfirmation.modified_arguments`** 允许审批者在批准的同时**改写工具参数**。例如批准 `delete_file` 但把路径换成别的目录，这比简单的 yes/no 实用得多。
 
-同时，这个阶段把 `runtime.rs` 按职责拆开（`refactor-after-ep10`），并引入 `src/agent/tool_exec.rs` 承接工具执行逻辑。
+同时，这个阶段把 `runtime.rs` 按职责拆开（`refactor-after-ep10`），工具执行逻辑独立到 `src/agent/runtime/act.rs`（当时叫 `tool_exec.rs`，后随运行时拆分一并改名）。
 
 **沉淀**：`SessionManager` 抽象、`state` 扩展字典、两阶段审批协议。这三样到今天仍是同一套语义。
 
@@ -800,7 +834,7 @@ flowchart TD
         A["Agent"] --> T["execute_python / bash_tool"]
         T --> EX["CodeExecutor trait<br/>run_python / run_bash / write_file"]
         subgraph P["PodmanSandbox"]
-            P1["podman run<br/>--network=none<br/>--read-only<br/>--memory=512m<br/>--pids-limit=256"]
+            P1["podman/docker run<br/>--network=none<br/>--read-only<br/>--memory=512m<br/>--pids-limit=256"]
         end
         EX --> P
         P <-->|"stdio JSON 协议"| BR["runner.py<br/>沙箱内常驻进程"]
@@ -808,10 +842,11 @@ flowchart TD
     end
 ```
 
-安全策略写在 `PodmanConfig` 的默认值里：
+安全策略写在 `PodmanConfig` 的默认值里（`binary` 决定用 Podman 还是 Docker）：
 
 ```rust
 PodmanConfig {
+    binary: "podman",                  // 或 "docker"
     memory: "512m",
     cpus: 1.0,
     pids_limit: 256,
@@ -819,7 +854,7 @@ PodmanConfig {
     read_only_rootfs: true,             // 根文件系统只读
     lifetime: Duration::from_secs(300),// 会话最长 5 分钟
     exec_timeout: Duration::from_secs(30),
-    ..Default::default()
+    ..PodmanConfig::new(workspace)
 }
 ```
 
@@ -844,7 +879,7 @@ pub fn python_stub(tool: &dyn SandboxTool) -> String {
 **配置开关**（`.env`）：
 
 ```
-CODE_EXECUTION=off|podman     # off = 禁用
+CODE_EXECUTION=off|podman|docker  # off = 禁用
 SANDBOX_WORKSPACE=./workspace # 挂载为 /workspace
 UPLOAD_ROOT=                  # 上传白名单根目录
 SKILLS_DIR=                   # 只读挂载为 /skills
@@ -941,7 +976,7 @@ if let Some(target_name) = context.transfer_to.take() {
 ```mermaid
 flowchart TD
     A["stdin 读一行"] --> B{"以 / 开头?"}
-    B -->|是| C["handle_command<br/>/help /new /status /agents /tools /history /remember /clear /quit"]
+    B -->|是| C["handle_command<br/>/help /new /status /agents /tools /history<br/>/remember /knowledge /a2a /eval /clear /quit"]
     B -->|否| D["run_turn"]
     D --> E["run_in_context(root)"]
     E --> F{"AgentStatus"}
@@ -1067,18 +1102,18 @@ pub struct SkillInfo {
 
 **实现细节**：新增 `src/a2a/` 模块，实现 [A2A 协议](https://a2a-protocol.org) 的 **JSON-RPC over HTTP** 绑定：
 
-| 文件                            | 职责                                                          |
-| ------------------------------- | ------------------------------------------------------------- |
-| `src/a2a/types.rs` + `types/`   | 数据模型：`Task` / `Message` / `Part` / `Artifact` / 流式事件 |
-| `src/a2a/jsonrpc.rs`            | JSON-RPC 2.0 信封 + 方法名常量 + HTTP 头服务参数解析          |
-| `src/a2a/error.rs`              | 9 个 A2A 错误 → JSON-RPC 错误码的完整映射                     |
-| `src/a2a/card.rs` + `card/`     | Agent Card（自描述清单）+ Skill / Interface / 鉴权方案声明    |
-| `src/a2a/auth.rs`               | HTTP Bearer Token 鉴权（常量时间比较）                        |
-| `src/a2a/server.rs` + `server/` | 服务端：Agent Card + `POST /rpc` + 方法分派 + SSE             |
-| `src/a2a/client.rs`             | 客户端：发现 + 发消息 + 查任务                                |
-| `src/a2a/client_tool.rs`        | 把远端 A2A agent 包装成本地 `Tool`                            |
-| `src/a2a/task_store.rs` + `/`   | 任务存储（内存实现 + Session 桥接）+ 任务状态机               |
-| `src/a2a/sse.rs`                | SSE 流解析（服务端与客户端共用同一套规则）                    |
+| 文件                          | 职责                                                          |
+| ----------------------------- | ------------------------------------------------------------- |
+| `src/a2a/types.rs` + `types/` | 数据模型：`Task` / `Message` / `Part` / `Artifact` / 流式事件 |
+| `src/a2a/jsonrpc.rs`          | JSON-RPC 2.0 信封 + 方法名常量 + HTTP 头服务参数解析          |
+| `src/a2a/error.rs`            | 9 个 A2A 错误 → JSON-RPC 错误码的完整映射                     |
+| `src/a2a/card.rs` + `card/`   | Agent Card（自描述清单）+ Skill / Interface / 鉴权方案声明    |
+| `src/a2a/auth.rs`             | HTTP Bearer Token 鉴权（常量时间比较）                        |
+| `src/a2a/server/`             | 服务端：Agent Card + `POST /rpc` + 方法分派 + SSE             |
+| `src/a2a/client/`             | 客户端：发现 + 发消息 + 查任务                                |
+| `src/a2a/client_tool.rs`      | 把远端 A2A agent 包装成本地 `Tool`                            |
+| `src/a2a/task_store/`         | 任务存储（内存实现 + Session 桥接）+ 任务状态机               |
+| `src/a2a/sse.rs`              | SSE 流解析（服务端与客户端共用同一套规则）                    |
 
 关键设计：
 
@@ -1103,8 +1138,10 @@ src/app/
 ├── builder.rs    ── 组装工具箱、agent 树、可选能力
 ├── prompts.rs    ── 各 agent 的系统提示词
 ├── a2a.rs        ── A2A 配置、服务端启动、远端 peer 发现
+├── input.rs      ── 终端输入读取（REPL 的一行输入）
 ├── turn.rs       ── 执行一个用户回合（含工具审批）
 ├── commands.rs   ── 斜杠命令处理
+├── evaluation.rs ── 采集层组装 + 回合收尾（Transcript / Outcome）
 ├── render.rs     ── 终端渲染（颜色 / Markdown / 横幅）
 └── help.rs       ── 帮助文本
 ```
@@ -1179,7 +1216,87 @@ flowchart LR
 
 ---
 
-### 阶段 ㉑ 核心封装重构：把"已经写好的意图"落到代码里
+### 阶段 ㉑ 评测与运行时解耦（ep18）
+
+**问题**：ep17 把评估采集层塞进了 `src/eval/`，但它同时承担了两类职责：
+
+- **采集**：把运行时事件变成 span 树与 JSONL 行；
+- **评判**：判断"这次运行好不好"。
+
+第二类职责本来就不该在 Rust 进程里——评分标准会随业务经验频繁调整，
+而 Agent 运行时的正确性不应该跟着一起抖。更具体的问题是：
+Python 侧的评测脚本（DeepEval / Langfuse Judge）与 Rust 侧的运行时**互相引用**，
+形成一条双向依赖——Rust 里 `require` Python 脚本，Python 里 `import` Rust 的输出格式。
+
+**实现细节**：把采集层与评判层**沿数据流**切开，边界落在 JSONL 行上：
+
+```text
+  src/eval/          ── 只采集：Transcript + Outcome → JSONL
+       │  （同一份事实的两种投影）
+       ├── OTLP span 树 ──▶ Langfuse：线上 Judge / Badcase 固化
+       └── JSONL 行    ──▶ eval/*.py：CI 确定性门禁 / pass^k
+```
+
+| 改动              | 做法                                               |
+| ----------------- | -------------------------------------------------- |
+| 评判逻辑移出 Rust | `src/eval/` 只保留采集；判定交给 `eval/`（Python） |
+| 双向依赖改成单向  | Python 侧只读 JSONL，不再被 Rust 侧调用            |
+| 新增数据契约测试  | `eval/test_contracts.py` 保护两侧的字段契约        |
+| 设计决策独立成文  | `docs/design/eval-decoupling.md`                   |
+
+**为什么这个边界重要**：契约一旦破掉，CI 门禁会**静默地永远通过**——
+这是最危险的故障：门禁看起来在工作，实际上什么都没检查。
+所以 `test_contracts.py` 只用标准库、不装 pytest 也能跑，且放在 CI 的第一步。
+
+**验证**：`python3 eval/test_contracts.py` 通过；CI 门禁在零 LLM 调用下可运行。
+
+---
+
+### 阶段 ㉒ A2A 模块化（ep19）
+
+**问题**：`src/a2a/` 在 ep16 一次性铺开后，单文件迅速膨胀：
+`card.rs` / `types.rs` / `client.rs` / `server.rs` 各自都混着
+"数据模型"与"行为"两类关注点。而 A2A 规范本身把这两者分得很清楚
+（Agent Card 是自描述清单，Task/Message 是协议数据模型）。
+
+同时暴露出一处**行为不一致**：阻塞发送与流式发送是两条独立实现的路径，
+它们对"任务没完成时怎么办"的处理并不一致——同一个请求，
+走 `/rpc` 和走 SSE 会得到不同的任务状态语义。
+
+**实现细节**：
+
+| 改动                  | 做法                                                            |
+| --------------------- | --------------------------------------------------------------- |
+| 按概念拆子模块        | `card/` `types/` `client/` `server/` `task_store/`              |
+| 数据模型与行为分离    | `types/` 只放协议类型，`client/` `server/` 只放行为             |
+| 统一阻塞/流式任务处理 | 两条路径共用同一套任务生命周期函数（`task_store/lifecycle.rs`） |
+
+**沉淀**：`src/a2a/` 的目录结构本身就是规范结构的映射——
+读 `card/` 知道"我是什么"，读 `types/` 知道"协议长什么样"，
+读 `server/` 知道"怎么被调用"。
+
+---
+
+### 阶段 ㉓ 简洁代码之道（refactor-simplify-core）
+
+**问题**：通读代码后发现的不是"结构不对"，而是**同一份事实存在多个副本**，
+以及**某些字段被绕过**。这类缺陷的特征是：编译通过、测试通过、运行时静默出错。
+
+**实现细节**：一次纯「减法」式改造，详见[重构记录](#重构记录简洁代码之道)。要点：
+
+| 缺陷                             | 修正                               |
+| -------------------------------- | ---------------------------------- |
+| `Agent::model` 字段被绕过        | `think()` 改用 `self.model()`      |
+| `SessionManager` 锁用 `unwrap()` | 锁中毒返回 `Err`，不放大成进程崩溃 |
+| 六元组返回                       | 抽成具名结构                       |
+| 死代码 / 重复实现                | 删除                               |
+
+**验证**：新增 3 个测试（`env::env_flag` 默认值、`get_or_create` 复用语义、
+`create` 拒绝重复 id），覆盖新抽出的公共逻辑。
+
+---
+
+### 阶段 ㉔ 核心封装重构：把"已经写好的意图"落到代码里
 
 **问题**：前 20 个阶段把功能做到了"能用"，但通读代码后发现一类**结构性问题**：很多设计意图只写在文档和注释里，代码本身并没有强制它们。典型的是三处：
 
@@ -1191,15 +1308,15 @@ flowchart LR
 
 **实现细节**：这是一次「减法」式改造，不新增抽象层。
 
-| 改动                             | 做法                                                                             |
-| -------------------------------- | -------------------------------------------------------------------------------- |
-| `Agent` 字段私有化               | 全部字段转私有，提供 `name()` / `toolbox()` / `observer()` 等只读访问器            |
-| `ToolBox` 变成具名类型          | `type` 别名 → `struct`，提供 `insert` / `insert_if_absent` / `remove` / `names`   |
-| 会话状态键集中管理               | `TOOL_CONFIRMATIONS_KEY` + `set_tool_confirmations` / `take_tool_confirmations`     |
-| `Features` 去掉重复状态         | 只留 `App` 里推不出来的四项，其余按需从 `App` 推导                                 |
-| 演示工具移出生产工具箱           | `AlwaysFailingWikipediaTool` 从 `build_basic_toolbox()` 删除，示例显式插入        |
-| 修正 callback 顺序               | `MemoryInjectionCallback` 改到 `ContextOptimizer` **之前**注册                    |
-| 库层不打印                       | 删除 `Agent::run` 的 `println!`；`read_input` 移到 `src/app/input.rs`              |
+| 改动                    | 做法                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| `Agent` 字段私有化      | 全部字段转私有，提供 `name()` / `toolbox()` / `observer()` 等只读访问器         |
+| `ToolBox` 变成具名类型  | `type` 别名 → `struct`，提供 `insert` / `insert_if_absent` / `remove` / `names` |
+| 会话状态键集中管理      | `TOOL_CONFIRMATIONS_KEY` + `set_tool_confirmations` / `take_tool_confirmations` |
+| `Features` 去掉重复状态 | 只留 `App` 里推不出来的四项，其余按需从 `App` 推导                              |
+| 演示工具移出生产工具箱  | `AlwaysFailingWikipediaTool` 从 `build_basic_toolbox()` 删除，示例显式插入      |
+| 修正 callback 顺序      | `MemoryInjectionCallback` 改到 `ContextOptimizer` **之前**注册                  |
+| 库层不打印              | 删除 `Agent::run` 的 `println!`；`read_input` 移到 `src/app/input.rs`           |
 
 关键设计：
 
@@ -1233,7 +1350,7 @@ flowchart TD
 
 ### 演进规律总结
 
-把 21 个阶段串起来看，有八条贯穿始终的技术规律：
+把 24 个阶段串起来看，有八条贯穿始终的技术规律：
 
 **规律一：先立契约，再填实现。** 每个阶段都先定义 trait（`Tool`、`SessionManager`、`CodeExecutor`、`AgentNode`、`SandboxTool`），实现可以后补、可以替换。这让 `ToolBox` 里既有本地工具、又有 MCP 工具、又有 Agent-as-Tool，对 Agent 而言毫无区别。
 
@@ -1249,7 +1366,12 @@ flowchart TD
 
 **规律七：运行时只记录，评判权外置。** ep17 之后，Rust 侧不再承担"好不好"的判断——它只产出 Transcript 与 Outcome，语义评分交给 Langfuse 的 Judge，确定性断言交给 DeepEval。这条规律的实质是**把易变的策略从稳定的内核里剥离出去**：评分标准会随业务经验频繁调整，而 Agent 运行时的正确性不应该跟着一起抖。
 
-**规律八：意图要落到类型里，不能只写在文档里。** 阶段 ㉑ 之前，"observer 必须在构造 agent 树之前注入""远端工具名不能覆盖本地工具""记忆注入必须先于上下文压缩"这三条都只存在于注释和口头约定中——任何一次顺手重构都可能翻转它们，而**编译和测试都不会报错**。阶段 ㉑ 把它们分别收进了 `Agent` 的私有字段、`ToolBox::insert_if_absent`、以及一条顺序断言测试。判断一条约定是否值得写进类型，标准很简单：**它被违反时会不会留下痕迹**。会留下静默痕迹的（如上三条），就该由类型或测试兜底；会立刻 panic 或编译失败的（如函数签名），反而不需要额外保护。
+**规律八：意图要落到类型里，不能只写在文档里。** 阶段 ㉔ 之前，"observer 必须在构造 agent 树之前注入""远端工具名不能覆盖本地工具""记忆注入必须先于上下文压缩"这三条都只存在于注释和口头约定中——任何一次顺手重构都可能翻转它们，而**编译和测试都不会报错**。阶段 ㉔ 把它们分别收进了 `Agent` 的私有字段、`ToolBox::insert_if_absent`、以及一条顺序断言测试。判断一条约定是否值得写进类型，标准很简单：**它被违反时会不会留下痕迹**。会留下静默痕迹的（如上三条），就该由类型或测试兜底；会立刻 panic 或编译失败的（如函数签名），反而不需要额外保护。
+
+> 这条规律在更小的地方同样成立：上下文压缩的规则表曾写着 `tavily_search`、
+> `search_web`、`create_file`——**三个都不是真实工具名**，于是压缩从未真正发生过，
+> 而且没有任何报错。现在规则表的键与真实工具名的一致性由
+> `compaction_rule_keys_match_real_tool_names` 测试锁住。
 
 ### 技术选型速查
 
@@ -1340,7 +1462,7 @@ flowchart LR
 | -------- | ------------------------------------------------------------- | ---------------------------------------- |
 | 记忆     | `src/memory/memory_manager.rs`                                | 提取 → embedding → 查重 → 存储的完整链路 |
 | 上下文   | `src/agent/callback/before_llm_callback/context_optimizer.rs` | token 预算管理三种手段                   |
-| 检索     | `src/search/vector_search.rs`                                 | RAG 管线的实现                           |
+| 检索     | `src/knowledge/knowledge_base.rs`                             | 向量 + BM25 混合检索与 RRF 融合          |
 | 评测     | `src/gaia/`                                                   | 有/无工具对照实验                        |
 | MCP      | `src/tool/mcp/client.rs`                                      | 子进程 stdio 协议                        |
 | 沙箱     | `src/sandbox/podman.rs` + `bridge.rs`                         | 容器隔离 + 宿主工具回调                  |
@@ -1350,14 +1472,18 @@ flowchart LR
 | 终端组装 | `src/app/builder.rs` + `src/agent/tree.rs`                    | 依赖装配顺序 + Agent 树的组树校验        |
 | 可观测   | `src/eval/{genai,transcript,telemetry}.rs`                    | span 树构造 + 事件流重建 + 幂等关闭      |
 
+> `src/search/vector_search.rs` 是**无索引的暴力检索**（全量算余弦），
+> 用于演示 RAG 管线；知识库走的是 `src/knowledge/` 的 sqlite-vec 近似最近邻。
+
 ### 阶段 ⑥ 评估采集层：理解"运行时只记录"的边界
 
-| 顺序 | 文件                     | 读它是为了知道                             |
-| ---- | ------------------------ | ------------------------------------------ |
-| 16   | `src/eval/mod.rs`        | 采集层的对外接口：`Evaluator` 暴露了什么   |
-| 17   | `src/eval/transcript.rs` | Transcript 怎么从 `AgentEvent` 重建        |
-| 18   | `src/eval/genai.rs`      | GenAI 语义约定的属性名与 span 层级约束     |
-| 19   | `src/eval/telemetry.rs`  | OTLP exporter 怎么装配、为什么关闭必须幂等 |
+| 顺序 | 文件                        | 读它是为了知道                             |
+| ---- | --------------------------- | ------------------------------------------ |
+| 16   | `src/eval/mod.rs`           | 采集层的对外接口：`Evaluator` 暴露了什么   |
+| 17   | `src/eval/transcript.rs`    | Transcript 怎么从 `AgentEvent` 重建        |
+| 18   | `src/eval/genai.rs`         | GenAI 语义约定的属性名与 span 层级约束     |
+| 19   | `src/eval/telemetry.rs`     | OTLP exporter 怎么装配、为什么关闭必须幂等 |
+| 20   | `src/eval/observer/otel.rs` | `AgentObserver` 契约怎么落到 OTel span 树  |
 
 > 读完这 4 个文件，就应该能画出"一次运行如何变成 span 树与 JSONL 行"的流程图，
 > 并说清楚为什么内容回填发生在回合结束之后。
@@ -1366,7 +1492,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    P1["① Agent.model 字段<br/>实际未被 think&#40;&#41; 使用<br/>模型常量是硬编码的"]
+    P1["① 压缩规则表的键<br/>必须等于真实 Tool.name&#40;&#41;<br/>写错则规则永不命中"]
     P2["② 审批结果跨调用传递<br/>run&#40;&#41; 需显式传 confirmations<br/>或直接写 session.state"]
     P3["③ transfer 走动态工具<br/>think&#40;&#41; 必须用 request.tools<br/>不能重新取 tool_definitions"]
 
@@ -1377,8 +1503,8 @@ flowchart TD
 
 补充说明：
 
-- **①** `src/agent/runtime/think.rs` 里 `.model(GPT_6_LUNA_PRO_MODEL)` 是写死的，`Agent.model` 字段目前只作记录用。
-- **②** `prepare_llm_request` 检测的是 `session.pending_tool_calls` + `session.state["tool_confirmations"]` 的组合。通过 `Agent::run(prompt, id, Some(confirmations))` 走标准入口，或像 `src/main.rs` 那样直接写 `state` 再调 `run_in_context` 都可以。
+- **①** `ContextOptimizer` 的压缩规则表以**工具名**为键。历史上表里写的是 `tavily_search` / `search_web` / `create_file`——都不是真实工具名（真实的是 `web_search`），于是**压缩从未真正发生过**，而且没有任何报错。现在由 `compaction_rule_keys_match_real_tool_names` 测试锁住这条不变量。
+- **②** `prepare_llm_request` 检测的是 `session.pending_tool_calls` + `session.state["tool_confirmations"]` 的组合。通过 `Agent::run(prompt, id, Some(confirmations))` 走标准入口，或像 `src/app/turn.rs` 那样用 `set_tool_confirmations()` 写入状态再调 `run_in_context` 都可以。**不要写裸字符串** `"tool_confirmations"`——键名与读写封装集中在 `src/agent/tool_confirmation.rs`。
 - **③** `think()` 必须用 `llm_request.tools` 而不是 `self.tool_definitions()`，否则动态生成的 `transfer_to_agent` 会被丢掉。
 
 ---
@@ -1389,7 +1515,7 @@ flowchart TD
 
 | #   | 图                            | 所在小节                                  | 类型            | 回答什么问题                        |
 | --- | ----------------------------- | ----------------------------------------- | --------------- | ----------------------------------- |
-| 1   | 演进主线时间线                | [技术演进流程](#技术演进流程)             | timeline        | 20 个阶段怎么走过来的？             |
+| 1   | 演进主线时间线                | [技术演进流程](#技术演进流程)             | timeline        | 24 个阶段怎么走过来的？             |
 | 2   | 项目全景脑图                  | [项目全景脑图](#项目全景脑图)             | mindmap         | 这个项目有哪些部分？                |
 | 3   | 模块依赖关系图                | [分层架构图](#分层架构图)                 | flowchart       | 模块之间怎么依赖？                  |
 | 4   | 层级职责速览                  | [分层架构图](#分层架构图)                 | flowchart       | 七层职责怎么划？                    |
@@ -1531,7 +1657,7 @@ mindmap
         read_media
         create_tasks
         reflection
-        final_answer
+        final_answer 需显式插入
         recall_memory
         github_stars
       沙箱工具
@@ -1643,7 +1769,7 @@ mindmap
     基础设施
       constant.rs
         模型名 / 工具名
-        SYSTEM_INSTRUCTION
+        SYSTEM_INSTRUCTION（仅示例用）
       LLM 网关
         DashScope 兼容模式
       SQLite 文件
@@ -1709,7 +1835,7 @@ flowchart TB
 
     subgraph TOOLS["工具层 src/tool/"]
         TOOL["tool.rs<br/>Tool trait + build_toolbox"]
-        BUILTIN["calculator / web_search<br/>file/* / final_answer<br/>recall_memory / planning<br/>reflection / github_stars"]
+        BUILTIN["calculator / web_search<br/>file/* / recall_memory / planning<br/>reflection / github_stars"]
         KTOOL["knowledge_tool.rs<br/>search_knowledge / add_knowledge"]
         CODET["code/<br/>execute_python / bash / upload"]
         AGTT["agent_tool.rs<br/>Agent-as-Tool"]
@@ -2705,6 +2831,17 @@ sequenceDiagram
 
 `CODE_EXECUTION` 未开启时 `register_code_tools` 直接返回空，工具也不注册，沙箱是完全可选的能力。
 
+`CODE_EXECUTION` 的取值同时决定「是否启用」与「用哪个容器运行时」：
+
+| 值                          | 行为                                                           |
+| --------------------------- | -------------------------------------------------------------- |
+| 未设置 / `off` / `disabled` | 禁用沙箱                                                       |
+| `podman`                    | 用 Podman 跑容器（默认推荐）                                   |
+| `docker`                    | 用 Docker 跑容器；`--timeout` 这类 Podman 专属 flag 会自动跳过 |
+
+运行时名字大小写不敏感，且允许首尾空白。解析规则集中在
+`src/sandbox/config.rs` 的 `ContainerRuntime::parse`。
+
 ---
 
 ### `src/multi_agent/` — 多智能体编排
@@ -2846,16 +2983,18 @@ To use a skill:
 
 ### `src/app/` — 终端组装层
 
-| 文件          | 职责                                                                                         |
-| ------------- | -------------------------------------------------------------------------------------------- |
-| `mod.rs`      | `App`（运行时状态）、`Features`（能力探测结果）、模块入口                                    |
-| `builder.rs`  | 组装工具箱、agent 树、三个回调、可选能力、A2A 两端                                           |
-| `prompts.rs`  | `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` / `CODER_INSTRUCTIONS` |
-| `a2a.rs`      | `A2AConfig::from_env`、`start_server`、`discover_peers`、`attach_peers`                      |
-| `turn.rs`     | `run_turn`：回合状态机、工具审批询问与恢复、答案渲染                                         |
-| `commands.rs` | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
-| `render.rs`   | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
-| `help.rs`     | `HELP` 常量：`/help` 与 `--help` 的内容                                                      |
+| 文件            | 职责                                                                                         |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `mod.rs`        | `App`（运行时状态）、`Features`（能力探测结果）、模块入口                                    |
+| `builder.rs`    | 组装工具箱、agent 树、三个回调、可选能力、A2A 两端                                           |
+| `prompts.rs`    | `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` / `CODER_INSTRUCTIONS` |
+| `a2a.rs`        | `A2AConfig::from_env`、`start_server`、`discover_peers`、`attach_peers`                      |
+| `input.rs`      | `read_input`：读一行终端输入（`\` 结尾可续行）                                               |
+| `turn.rs`       | `run_turn`：回合状态机、工具审批询问与恢复、答案渲染                                         |
+| `commands.rs`   | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
+| `evaluation.rs` | `Evaluator`：组装采集层 + 回合收尾（Transcript / Outcome → JSONL）                           |
+| `render.rs`     | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
+| `help.rs`       | `HELP` 常量：`/help` 与 `--help` 的内容                                                      |
 
 ---
 
@@ -3020,27 +3159,27 @@ flowchart LR
 
 ### 内置工具清单
 
-| 工具名              | 类型 | 说明                                                           |
-| ------------------- | ---- | -------------------------------------------------------------- |
-| `calculator`        | 内置 | 表达式求值                                                     |
-| `web_search`        | 内置 | Tavily 联网搜索，返回原始文本                                  |
-| `read_file`         | 内置 | 读取文件，自动识别 txt / csv / spreadsheet / image             |
-| `list_files`        | 内置 | 列目录                                                         |
-| `delete_file`       | 内置 | 删除文件（`requires_confirmation() == true`，走挂起-审批协议） |
-| `unzip_file`        | 内置 | 解压 zip                                                       |
-| `read_media`        | 内置 | 读取 PDF / 图片 / 音频                                         |
-| `create_tasks`      | 内置 | 维护任务清单（规划）                                           |
-| `reflection`        | 内置 | 写下问题分析并声明是否需要重新规划                             |
-| `recall_memory`     | 内置 | 工具式记忆检索（与自动注入互补）                               |
-| `search_knowledge`  | 可选 | 文档知识库语义检索，返回带来源的原文片段                       |
-| `add_knowledge`     | 可选 | 把文档写入知识库（切片 + 向量 + 落库）                         |
-| `final_answer`      | 内置 | 输出最终答案；存在时 `tool_choice` 强制 `Required`             |
-| `github_stars`      | 内置 | 精确查询 GitHub 仓库 Star 数                                   |
-| `execute_python`    | 可选 | 沙箱内执行 Python（需 `CODE_EXECUTION=podman`）                |
-| `bash_tool`         | 可选 | 沙箱内执行 Shell 命令                                          |
-| `upload_file`       | 可选 | 上传文件到沙箱（需 `UPLOAD_ROOT`）                             |
-| `transfer_to_agent` | 动态 | 请求把控制权交给其他 Agent（按 Agent 树每步生成）              |
-| `<MCP 工具>`        | 动态 | 由 MCP Server `list_tools()` 动态注册                          |
+| 工具名              | 类型   | 说明                                                                                                 |
+| ------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
+| `calculator`        | 内置   | 表达式求值                                                                                           |
+| `web_search`        | 内置   | Tavily 联网搜索，返回原始文本                                                                        |
+| `read_file`         | 内置   | 读取文件，自动识别 txt / csv / spreadsheet / image                                                   |
+| `list_files`        | 内置   | 列目录                                                                                               |
+| `delete_file`       | 内置   | 删除文件（`requires_confirmation() == true`，走挂起-审批协议）                                       |
+| `unzip_file`        | 内置   | 解压 zip                                                                                             |
+| `read_media`        | 内置   | 读取 PDF / 图片 / 音频                                                                               |
+| `create_tasks`      | 内置   | 维护任务清单（规划）                                                                                 |
+| `reflection`        | 内置   | 写下问题分析并声明是否需要重新规划                                                                   |
+| `recall_memory`     | 内置   | 工具式记忆检索（与自动注入互补）                                                                     |
+| `search_knowledge`  | 可选   | 文档知识库语义检索，返回带来源的原文片段                                                             |
+| `add_knowledge`     | 可选   | 把文档写入知识库（切片 + 向量 + 落库）                                                               |
+| `final_answer`      | 需显式 | 输出结构化答案（`FinalAnswerTool<T>`）；存在时 `tool_choice` 强制 `Required`。**终端助手不装此工具** |
+| `github_stars`      | 内置   | 精确查询 GitHub 仓库 Star 数                                                                         |
+| `execute_python`    | 可选   | 沙箱内执行 Python（需 `CODE_EXECUTION=podman` 或 `docker`）                                          |
+| `bash_tool`         | 可选   | 沙箱内执行 Shell 命令                                                                                |
+| `upload_file`       | 可选   | 上传文件到沙箱（需 `UPLOAD_ROOT`）                                                                   |
+| `transfer_to_agent` | 动态   | 请求把控制权交给其他 Agent（按 Agent 树每步生成）                                                    |
+| `<MCP 工具>`        | 动态   | 由 MCP Server `list_tools()` 动态注册                                                                |
 
 工具按来源分三类，**对 Agent 完全一致**——都只有 name / description / parameters / execute：
 
@@ -3052,7 +3191,7 @@ flowchart LR
         S3["MCP 工具<br/>src/tool/mcp/"]
         S4["Agent 工具<br/>src/tool/agent_tool.rs"]
     end
-    SRC --> BOX["ToolBox<br/>HashMap&lt;String, Box&lt;dyn Tool&gt;&gt;"]
+    SRC --> BOX["ToolBox<br/>具名类型（HashMap 内建）"]
     BOX --> LLM["tools 数组 → LLM"]
 ```
 
@@ -3063,6 +3202,16 @@ flowchart LR
 - 工具箱中存在它 → `tool_choice = Required`，模型**必须**调用某个工具（不能直接输出文本）
 - 一旦 `final_answer` 工具执行成功 → `final_answer_output()` 倒序扫描事件找到它 → `StepResult::Final`
 - 有该工具时，最终输出按 JSON 解析为 `T`（如 `TextAnswer { text }` 或 `GaiaOutput`）；否则纯文本包装为 `String`
+
+> **它不在 `build_basic_toolbox()` 里**。`FinalAnswerTool<T>` 是**泛型**的：
+> `T` 决定 schema 与解析目标，`T: Serialize + DeserializeOwned + JsonSchema`。
+> 框架无法替调用方猜一个 `T`，因此由使用者显式插入——
+> `src/bin/gaia.rs` 插 `FinalAnswerTool::<GaiaOutput>`，
+> 示例插 `FinalAnswerTool::<TextAnswer>`。
+>
+> **终端助手刻意不插**：终端要的是自然语言 Markdown 回答，
+> 而 `final_answer` 会强制模型把答案包成 `{"text": "..."}`。
+> 不插它，`tool_choice` 就是 `Auto`，模型可以直接输出文本。
 
 ```mermaid
 flowchart TD
@@ -3093,7 +3242,7 @@ flowchart TD
     C --> C1["cargo run --quiet --bin wikipedia_mcp_server<br/>&#40;stdin/stdout 子进程&#41;"]
     C1 --> C2["mcp_client.list_tools&#40;&#41;"]
     C2 --> C3["每个 Tool 包成 McpTool"]
-    C3 --> D["按 name&#40;&#41; 收进<br/>HashMap&lt;String, Box&lt;dyn Tool&gt;&gt; → ToolBox"]
+    C3 --> D["按 name&#40;&#41; 收进 ToolBox<br/>（具名类型，键取自 tool.name&#40;&#41;）"]
     B1 --> D
 
     style C fill:#f0e8ff
@@ -3102,9 +3251,21 @@ flowchart TD
 
 `build_basic_toolbox()` 只装本地工具，**不依赖 MCP**——`src/main.rs` 在 MCP 启动失败时回退到它，保证对话能力不受影响。
 
-沙箱工具走另一条路：`register_code_tools(&mut toolbox)` 在 `CODE_EXECUTION=podman` 时启动容器并插入 `execute_python` / `bash_tool` / `upload_file`，同时返回一段描述沙箱能力的系统提示文本。
+沙箱工具走另一条路：`register_code_tools(&mut toolbox)` 在 `CODE_EXECUTION=podman` 或 `docker` 时启动容器并插入 `execute_python` / `bash_tool` / `upload_file`，同时返回一段描述沙箱能力的系统提示文本。
 
-`main.rs` 在 `build_toolbox()` 之后额外插入 `final_answer` 与 `recall_memory`（它们依赖 `Arc<TaskMemoryManager>`，不放进通用工厂）。
+`src/app/builder.rs` 在 `build_toolbox()` 之后按 Agent 角色挂载依赖外部状态的工具：
+
+| 工具               | 挂载位置               | 依赖                        |
+| ------------------ | ---------------------- | --------------------------- |
+| `recall_memory`    | 全部 4 个 agent        | `Arc<TaskMemoryManager>`    |
+| `search_knowledge` | assistant + researcher | `Arc<KnowledgeBaseManager>` |
+| `add_knowledge`    | 仅 assistant           | `Arc<KnowledgeBaseManager>` |
+
+> **`final_answer` 不在终端工具箱里**。它是**结构化输出**工具
+> （`FinalAnswerTool<T>`，泛型参数是答案类型），主要用于 GAIA 评测
+> （`GaiaOutput`）与示例（`TextAnswer`）。终端助手的答案直接取模型的
+> `content` 文本，因此终端走的是 `tool_choice = Auto` 而非 `Required`——
+> 这正是终端能自然输出 Markdown 回答、而不是被迫包一层 JSON 的原因。
 
 知识库工具同理，依赖 `Arc<KnowledgeBaseManager>`，由 `add_knowledge_tools()` 按 Agent 角色分别挂载：
 
@@ -3386,16 +3547,18 @@ cargo run --example a2a_auth
 
 具体逻辑按职责拆进 `src/app/`：
 
-| 文件          | 职责                                  |
-| ------------- | ------------------------------------- |
-| `mod.rs`      | `App` / `Features` 数据结构，模块入口 |
-| `builder.rs`  | 组装工具箱、agent 树、可选能力        |
-| `prompts.rs`  | 各 agent 的系统提示词                 |
-| `a2a.rs`      | A2A 配置、服务端启动、远端 peer 发现  |
-| `turn.rs`     | 执行一个用户回合（含工具审批）        |
-| `commands.rs` | 斜杠命令处理                          |
-| `render.rs`   | 终端渲染（颜色 / Markdown / 横幅）    |
-| `help.rs`     | 帮助文本                              |
+| 文件            | 职责                                        |
+| --------------- | ------------------------------------------- |
+| `mod.rs`        | `App` / `Features` 数据结构，模块入口       |
+| `builder.rs`    | 组装工具箱、agent 树、可选能力              |
+| `prompts.rs`    | 各 agent 的系统提示词                       |
+| `a2a.rs`        | A2A 配置、服务端启动、远端 peer 发现        |
+| `input.rs`      | 终端输入读取                                |
+| `turn.rs`       | 执行一个用户回合（含工具审批）              |
+| `commands.rs`   | 斜杠命令处理                                |
+| `evaluation.rs` | 采集层组装 + 回合收尾（Transcript/Outcome） |
+| `render.rs`     | 终端渲染（颜色 / Markdown / 横幅）          |
+| `help.rs`       | 帮助文本                                    |
 
 ### 组装顺序（顺序不可随意调换）
 
@@ -3404,9 +3567,14 @@ cargo run --example a2a_auth
   2. 可选能力       ── 记忆库 / 知识库（失败只 warning）
   3. 工具再分配     ── calculator → math，web_search → researcher
   4. A2A peer 发现  ── 必须早于 agent 构造（工具箱建好就固定了）
-  5. agent 树       ── researcher / math / coder → assistant
-  6. A2A 服务端     ── 一次性模式跳过
+  5. 采集层         ── 必须早于 agent 构造（观测器建好就固定了）
+  6. agent 树       ── researcher / math / coder → assistant
+  7. A2A 服务端     ── 一次性模式跳过
 ```
+
+> **第 4、5 步的顺序不是随意的**：agent 的工具箱与观测器都是**构造时固定**的字段。
+> 晚一步注入，工具会凭空消失（远端 peer 工具）、span 会全部消失（`NullObserver`），
+> 而且**编译与测试都不会报错**。
 
 ### 失败策略
 
@@ -3820,6 +3988,9 @@ toolbox.insert(
 
 ### 四种手段总览
 
+> 「四种」= **token 计数 + 压缩 + 摘要 + 阈值判定**。下面的表把计数与判定
+> 单独列出，方便对照实现。
+
 ```mermaid
 flowchart TD
     A["before_llm_call&#40;session, llm_request&#41;"] --> B["count_token&#40;request&#41;<br/>tiktoken o200k_base"]
@@ -3845,15 +4016,23 @@ flowchart TD
 
 ```rust
 // ToolCall 参数压缩
-TOOLCALL_COMPACTION_RULES = { "create_file" → "[Content saved to file]" }
+// 当前为空表：本项目没有"参数里带大块正文"的工具。
+// 历史遗留的 "create_file" 从来不是真实工具名，规则一直是死代码，已删除。
+TOOLCALL_COMPACTION_RULES = {}
 
 // ToolResult 内容压缩
+// 键必须与 Tool::name() 完全一致，否则规则永不命中。
 TOOLRESULT_COMPACTION_RULES = {
-    "read_file"    → "File content from {file_path}. Re-read if needed.",
-    "search_web"   → "Search results processed. Query: {query}. Re-search if needed.",
-    "tavily_search"→ "Search results processed. Query: {query}. Re-search if needed.",
+    "read_file"  → "File content from {file_path}. Re-read if needed.",
+    "web_search" → "Search results processed. Query: {query}. Re-search if needed.",
 }
 ```
+
+> **这条规则表曾经全是死代码**：`search_web` / `tavily_search` / `create_file`
+> 三个键都不是本项目的真实工具名（真实的是 `web_search`，且项目里没有
+> `create_file`），所以压缩**从未真正发生过**——而且没有任何报错，
+> 只是内容悄悄没被压缩。现已修正，并加了
+> `compaction_rule_keys_match_real_tool_names` 测试锁住这条不变量。
 
 `{file_path}` / `{query}` 会从对应的 `ToolCall.arguments` 中提取（`file_path` 或 `path` / `query`），替换成占位说明，大幅削减 token。
 
@@ -3954,20 +4133,30 @@ ContextOptimizer::new(GPT_6_LUNA_PRO_MODEL)
 ```mermaid
 classDiagram
     class Agent {
-        +String name
-        +String description
-        +String model
-        +Vec~String~ instructions
-        +Arc~ToolBox~ toolbox
-        +usize max_steps
-        +Vec~AfterToolCallback~ after_tool_callbacks
-        +Vec~BeforeLlmCallback~ before_llm_callbacks
-        +Box~SessionManager~ session_manager
-        +bool disallow_transfer_to_peers
+        -String name
+        -String description
+        -String model
+        -Vec~String~ instructions
+        -Arc~ToolBox~ toolbox
+        -usize max_steps
+        -Vec~AfterToolCallback~ after_tool_callbacks
+        -Vec~BeforeLlmCallback~ before_llm_callbacks
+        -Arc~SessionManager~ session_manager
+        -SharedObserver observer
+        -bool disallow_transfer_to_peers
+        +name&#40;&#41; &str
+        +description&#40;&#41; &str
+        +model&#40;&#41; &str
+        +instructions&#40;&#41; &amp;\[String\]
+        +toolbox&#40;&#41; &amp;ToolBox
+        +max_steps&#40;&#41; usize
+        +before_llm_callbacks&#40;&#41; &amp;\[Arc~BeforeLlmCallback~\]
+        +after_tool_callbacks&#40;&#41; &amp;\[Arc~AfterToolCallback~\]
+        +session_manager&#40;&#41; &amp;Arc~SessionManager~
+        +observer&#40;&#41; &amp;SharedObserver
         +run&#40;T&#41;&#40;prompt, session_id, confirmations&#41; AgentResult~T~
         +run_in_context&#40;ctx&#41; AgentResult~Value~
         +prepare_llm_request&#40;ctx&#41; LlmRequest
-        +process_confirmations&#40;ctx&#41; Vec~ContentItem~
         +execute_tool&#40;name, args, ctx&#41; &#40;status, content&#41;
         +tool_definitions&#40;&#41; Vec~ChatCompletionTools~
         +transfer_tool_definition&#40;&#41; Option~ChatCompletionTools~
@@ -3976,6 +4165,13 @@ classDiagram
         +set_sub_agents&#40;subs&#41; Result
         +has_final_answer_tool&#40;&#41; bool
     }
+```
+
+> **字段私有化**（阶段 ㉔）：`Agent` 的字段全部私有，只提供只读访问器。
+> builder（`with_name` / `with_observer` / …）承载着若干不变量，
+> 公开字段会让这些不变量可以被一句话无声打破——
+> 例如 `agent.observer = Arc::new(NullObserver::new())` 会让整棵 agent 树的
+> span 全部消失，且**编译与测试都不会报错**。
 
     class ExecutionContext {
         +String execution_id
@@ -4096,7 +4292,8 @@ classDiagram
     Agent --> Tool : 通过 ToolBox
     Agent --> "Arc~Agent~" : sub_agents 强引用 / parent 弱引用
     Agent --> AgentNode : 可作为节点执行
-```
+
+````
 
 ### Agent 树的引用关系
 
@@ -4109,7 +4306,7 @@ flowchart TD
     A -.->|"parent: OnceLock&lt;Weak&lt;Agent&gt;&gt;"| ROOT
     B -.->|"parent: Weak"| ROOT
     A -.->|"parent: Weak"| B2["sibling 可见"]
-```
+````
 
 因为 Rust 必须先有 `Arc<Self>` 才能创建 `Weak<Self>`，树的组装被拆成两步：
 
@@ -4791,6 +4988,7 @@ eval/                        外部评估层（Python）
 ├── test_deepeval_native.py  DeepEval 原生 assert_test
 ├── badcase_to_regression.py Badcase 回流脚本
 ├── observe.py               指标观测报告（从 ClickHouse 聚合）
+├── show_trace.py            按 trace id 渲染 Langfuse 里的 span 树
 ├── test_contracts.py        采集层 ↔ 评判层的数据契约测试
 ├── requirements.txt         Python 依赖（可选）
 └── cases/                   回归用例
@@ -4969,13 +5167,29 @@ flowchart LR
 
 所有易漂移配置集中在常量模块，业务代码不硬编码字符串：
 
-| 常量                           | 当前值              | 说明                                          |
-| ------------------------------ | ------------------- | --------------------------------------------- |
-| `GPT_6_LUNA_PRO_MODEL`         | `qwen-plus`         | 主对话模型                                    |
-| `TEXT_EMBEDDING_3_SMALL_MODEL` | `text-embedding-v3` | embedding 模型                                |
-| `AGENT_NAME`                   | `zephyr`            | Agent 名称                                    |
-| `FINAL_ANSWER_TOOL_NAME`       | `final_answer`      | 终局工具名                                    |
-| `SYSTEM_INSTRUCTION`           | 长文本              | 面向儿童的学习助手系统提示词（11 节教学原则） |
+| 常量                           | 当前值              | 说明                                                          |
+| ------------------------------ | ------------------- | ------------------------------------------------------------- |
+| `GPT_6_LUNA_PRO_MODEL`         | `qwen-plus`         | 主对话模型                                                    |
+| `TEXT_EMBEDDING_3_SMALL_MODEL` | `text-embedding-v3` | embedding 模型                                                |
+| `AGENT_NAME`                   | `zephyr`            | Agent 名称                                                    |
+| `FINAL_ANSWER_TOOL_NAME`       | `final_answer`      | 终局工具名（**需显式插入**，不在基础工具箱）                  |
+| `TRANSFER_TOOL_NAME`           | `transfer_to_agent` | 转移工具名                                                    |
+| `OPENAI_BASE_URL`              | `OPENAI_BASE_URL`   | 网关地址的环境变量名                                          |
+| `OPENAI_API_KEY`               | `OPENAI_API_KEY`    | 网关密钥的环境变量名                                          |
+| `HUGGING_FACE_TOKEN_NAME`      | `HF_TOKEN`          | GAIA 数据集下载用的环境变量名                                 |
+| `TAVILY_API_KEY_NAME`          | `TAVILY_API_KEY`    | `web_search` 用的环境变量名                                   |
+| `SYSTEM_INSTRUCTION`           | 长文本              | 面向儿童的学习助手系统提示词（11 节教学原则）；**仅示例在用** |
+
+> **`SYSTEM_INSTRUCTION` 实际是"半死常量"**：项目运行路径里没有任何模块引用它——
+> 终端助手的提示词来自 `src/app/prompts.rs` 的
+> `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` /
+> `CODER_INSTRUCTIONS`。唯一的引用点是示例 `examples/memory_demo.rs`，
+> 用它演示"记忆闭环"时给 agent 一份像样的系统提示词。
+>
+> 这份儿童教学提示词来自项目更早的定位（"面向中国儿童的学习助手"），
+> 与现在的"通用终端助手"不一致。要么接入（作为某个 agent 的提示词），
+> 要么把它降级到示例内部——留在 `constant.rs` 最危险：
+> 它看起来像生效了，实际生产路径不用它。
 
 A2A 相关的配置常量（环境变量名、默认端口、发现路径）同样集中在这里：
 
@@ -5053,8 +5267,10 @@ Zephyr/
 │   │   ├── builder.rs                  # 组装工具箱 / agent 树 / 可选能力
 │   │   ├── prompts.rs                  # 各 agent 的系统提示词
 │   │   ├── a2a.rs                      # A2A 配置 / 服务端启动 / peer 发现
+│   │   ├── input.rs                    # 终端输入读取（REPL 的一行输入）
 │   │   ├── turn.rs                     # 执行一个用户回合（含工具审批）
 │   │   ├── commands.rs                 # 斜杠命令处理
+│   │   ├── evaluation.rs               # 采集层组装 + 回合收尾（Transcript/Outcome）
 │   │   ├── render.rs                   # 终端渲染（颜色 / Markdown / 横幅）
 │   │   └── help.rs                     # 帮助文本
 │   │
@@ -5140,7 +5356,7 @@ Zephyr/
 │   │   │   ├── task.rs                  # Task / TaskStatus / TaskState
 │   │   │   └── stream.rs                # 流式事件类型
 │   │   ├── error.rs                     # A2A 错误 → JSON-RPC 错误码映射
-│   │   ├── jsonrpc.rs                   # JSON-RPC 2.0 信封 + 方法名常量 + 请求校验 + 请求校验
+│   │   ├── jsonrpc.rs                   # JSON-RPC 2.0 信封 + 方法名常量 + 请求校验
 │   │   ├── card.rs                      # Agent Card（自描述清单）
 │   │   ├── card/                        # 卡片周边类型
 │   │   │   ├── interface.rs             # AgentInterface / Capabilities / Provider
@@ -5148,8 +5364,8 @@ Zephyr/
 │   │   │   └── build.rs                 # 从项目 Agent 生成 skill 的映射
 │   │   ├── task_store/                  # 任务存储与状态机
 │   │   │   ├── mod.rs                   # TaskStore trait + 公开导出
-│   │   │   ├── memory.rs                # InMemoryTaskStore
-│   │   │   ├── session.rs               # SessionTaskStore（SQLite 持久化）
+│   │   │   ├── memory.rs                # InMemoryTaskStore（进程内 HashMap）
+│   │   │   ├── session.rs               # SessionTaskStore（任务状态存进 Session.state）
 │   │   │   └── lifecycle.rs             # 状态机 + 历史裁剪 + 产物拼接（纯函数）
 │   │   ├── server/                      # 服务端
 │   │   │   ├── mod.rs                   # A2AServer / A2AServerState + 路由
@@ -5176,7 +5392,8 @@ Zephyr/
 │   ├── sandbox/                         # ── 代码沙箱 ──
 │   │   ├── config.rs                    # 环境变量开关
 │   │   ├── podman.rs                    # Podman 容器执行器
-│   │   ├── runner.rs                    # runner.py 内嵌
+│   │   ├── runner.rs                    # runner.py 内嵌（include_str!）
+│   │   ├── runner.py                   # 沙箱内常驻进程（stdio JSON 协议）
 │   │   ├── bridge.rs                    # 宿主工具 ↔ 沙箱回调协议
 │   │   └── workspace.rs                 # 工作区路径校验
 │   │
@@ -5200,7 +5417,10 @@ Zephyr/
 │   │   ├── transcript.rs                # Transcript / TranscriptMessage / TranscriptPart
 │   │   ├── outcome.rs                   # OutcomeSnapshot / OutcomeSource
 │   │   ├── jsonl.rs                     # TraceRecord / JsonlTraceWriter
-│   │   └── telemetry.rs                 # Telemetry / TelemetryConfig（OTLP HTTP 导出）
+│   │   ├── telemetry.rs                 # Telemetry / TelemetryConfig（OTLP HTTP 导出）
+│   │   └── observer/                    # ── AgentObserver 的后端实现 ──
+│   │       ├── mod.rs                   # OTel 观测器的公开导出
+│   │       └── otel.rs                  # 唯一认识 opentelemetry 的地方
 │   │
 │   └── bin/
 │       ├── gaia.rs                      # GAIA 评测入口
@@ -5216,9 +5436,8 @@ eval/                                    # ── 外部评估层（Python）─
 ├── pass_k.py                            # Wilson 置信区间 + pass^k + McNemar
 ├── test_deepeval_gate.py                # CI 门禁 CLI
 ├── test_deepeval_native.py              # DeepEval 原生 assert_test
-├── test_contracts.py                    # 数据契约测试（零依赖自检）
-├── observe.py                           # ClickHouse 观测聚合（延迟 / 失败率 / token）
-├── trace_case.py                        # 单条轨迹打印，人工确认采集层是否工作
+├── observe.py                           # 指标观测报告（从 ClickHouse 聚合）
+├── show_trace.py                        # 按 trace id 渲染 Langfuse 里的 span 树
 ├── badcase_to_regression.py             # Badcase 回流脚本
 ├── requirements.txt                     # Python 依赖（可选）
 └── cases/                               # 回归用例
@@ -5268,25 +5487,32 @@ cargo run --bin gaia               # GAIA 评测
 
 ## 已知限制与改进方向
 
-| 现状                                                          | 改进方向                                |
-| ------------------------------------------------------------- | --------------------------------------- |
-| `think()` 硬编码模型常量，未使用 `Agent.model`                | 改为使用 `self.model`                   |
-| 向量检索全表扫描 + 内存算余弦                                 | 引入 HNSW / sqlite-vec 等向量索引       |
-| 知识库检索只有向量召回，没有 BM25 关键词召回                  | 引入 FTS5 做混合检索后融合排序          |
-| 知识库同 id 重复入库会覆盖文档元信息，但旧切片残留            | 入库前按 `document_id` 清旧切片         |
-| `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭 | 按场景开启                              |
-| 危险工具确认是阻塞式终端 `stdin` 读取                         | 抽象为异步确认接口，适配 GUI / Web      |
-| `AgentEvent` 无持久化，`InMemorySessionManager` 进程重启即丢  | 增加 SQLite / Redis SessionManager      |
-| 沙箱仅支持 Podman，Docker 需去掉 Podman 专属 flag             | 抽象容器运行时接口                      |
-| `MAX_TRANSFERS = 8` 为固定常量                                | 改为可配置项                            |
-| 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                | 引入可持久化工作区卷                    |
-| A2A 任务存储默认 `InMemoryTaskStore`，进程重启即丢            | 换成 `SessionTaskStore` 或持久化后端    |
-| A2A 服务端默认绑定 `127.0.0.1`，无 TLS                        | 对外暴露时加反向代理终结 TLS            |
-| A2A 鉴权仅支持 Bearer Token 一种方案                          | 扩展 `Authenticator` 支持 OAuth2 / mTLS |
-| A2A 推送通知（`PushNotificationConfig`）未实现                | 按规范补齐 webhook 回调                 |
-| 采集层不内置评分，Judge 与门禁均需外部中间件在线              | 提供轻量本地降级（规则评分）供离线开发  |
-| JSONL 轨迹只落本地文件，无跨进程汇聚                          | 增加可选的 HTTP 上报端点                |
-| OTLP 导出失败仅告警，不阻断主流程                             | 增加采样率与失败率指标上报              |
+| 现状                                                                   | 改进方向                                                          |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭          | 按场景开启                                                        |
+| 危险工具确认是阻塞式终端 `stdin` 读取                                  | 抽象为异步确认接口，适配 GUI / Web                                |
+| `AgentEvent` 无持久化，`InMemorySessionManager` 进程重启即丢           | 增加 SQLite / Redis SessionManager                                |
+| 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
+| `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
+| 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                         | 引入可持久化工作区卷                                              |
+| A2A 任务存储默认 `InMemoryTaskStore`，进程重启即丢                     | 换成 `SessionTaskStore` 或持久化后端                              |
+| A2A 服务端默认绑定 `127.0.0.1`，无 TLS                                 | 对外暴露时加反向代理终结 TLS                                      |
+| A2A 鉴权仅支持 Bearer Token 一种方案                                   | 扩展 `Authenticator` 支持 OAuth2 / mTLS                           |
+| A2A 推送通知（`PushNotificationConfig`）未实现                         | 按规范补齐 webhook 回调                                           |
+| 采集层不内置评分，Judge 与门禁均需外部中间件在线                       | 提供轻量本地降级（规则评分）供离线开发                            |
+| JSONL 轨迹只落本地文件，无跨进程汇聚                                   | 增加可选的 HTTP 上报端点                                          |
+| OTLP 导出失败仅告警，不阻断主流程                                      | 增加采样率与失败率指标上报                                        |
+| `src/constant.rs` 的 `SYSTEM_INSTRUCTION` 只被示例使用，生产路径不用它 | 让终端提示词也走 `src/app/prompts.rs`，或把该常量降级到示例内     |
+
+> **已解决的历史限制**（此前版本的 README 曾列为待办，现已落地）：
+>
+> | 历史限制                                 | 现状                                              |
+> | ---------------------------------------- | ------------------------------------------------- |
+> | `think()` 硬编码模型常量                 | 已改为 `self.model()`                             |
+> | 向量检索全表扫描 + 内存算余弦            | 知识库走 sqlite-vec `vec0` 近似最近邻（O(log N)） |
+> | 知识库只有向量召回，无关键词召回         | 已补 FTS5 + BM25，两路 RRF 融合排序               |
+> | 同 id 重复入库旧切片残留                 | `replace_chunks()` 先删旧切片再写新切片，入库幂等 |
+> | `ToolBox` 为裸 `HashMap`，规则散落调用点 | 升为具名 `struct`，规则收进类型                   |
 
 ---
 

@@ -312,7 +312,8 @@ impl Callbacks {
             agent = agent.with_before_llm_callbacks(callback.clone());
         }
         // 后注册上下文压缩 → 它后跑。
-        agent.with_before_llm_callbacks(self.optimizer.clone())
+        agent
+            .with_before_llm_callbacks(self.optimizer.clone())
             .with_after_tool_callbacks(self.search_compressor.clone())
     }
 }
@@ -409,19 +410,15 @@ mod tests {
     async fn before_llm_callbacks_run_in_registration_order() {
         // 回调按注册顺序执行——这是 `with_before_llm_callbacks` 的语义契约。
         let log = Arc::new(Mutex::new(Vec::new()));
-        let agent = Agent::new(
-            "test-model".to_owned(),
-            vec![],
-            Arc::new(ToolBox::new()),
-        )
-        .with_before_llm_callbacks(Arc::new(RecordingCallback {
-            tag: "first",
-            log: log.clone(),
-        }))
-        .with_before_llm_callbacks(Arc::new(RecordingCallback {
-            tag: "second",
-            log: log.clone(),
-        }));
+        let agent = Agent::new("test-model".to_owned(), vec![], Arc::new(ToolBox::new()))
+            .with_before_llm_callbacks(Arc::new(RecordingCallback {
+                tag: "first",
+                log: log.clone(),
+            }))
+            .with_before_llm_callbacks(Arc::new(RecordingCallback {
+                tag: "second",
+                log: log.clone(),
+            }));
 
         run_before_llm_callbacks(&agent, &log).await;
 
@@ -437,11 +434,7 @@ mod tests {
         // 断言的是**注册顺序**，也就是实际执行顺序。
         let log = Arc::new(Mutex::new(Vec::new()));
 
-        let mut agent = Agent::new(
-            "test-model".to_owned(),
-            vec![],
-            Arc::new(ToolBox::new()),
-        );
+        let mut agent = Agent::new("test-model".to_owned(), vec![], Arc::new(ToolBox::new()));
         // 复刻 `Callbacks::decorate` 的顺序：先记忆注入，后上下文压缩。
         agent = agent.with_before_llm_callbacks(Arc::new(RecordingCallback {
             tag: "memory_injection",

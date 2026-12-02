@@ -9,10 +9,7 @@ use zephyr::{
         event::{AgentEvent, ContentItem, Message},
         model::Agent,
     },
-    constant::{
-        GPT_6_LUNA_PRO_MODEL, SYSTEM_INSTRUCTION,
-        TEXT_EMBEDDING_3_SMALL_MODEL,
-    },
+    constant::{GPT_6_LUNA_PRO_MODEL, SYSTEM_INSTRUCTION, TEXT_EMBEDDING_3_SMALL_MODEL},
     llm::llm_answer::TextAnswer,
     memory::memory_manager::TaskMemoryManager,
     tool::{build_toolbox, final_answer::FinalAnswerTool, memory_tool::RecallMemoryTool},

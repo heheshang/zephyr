@@ -14,6 +14,7 @@
 //!   ├── input.rs      ── 终端输入读取
 //!   ├── turn.rs       ── 执行一个用户回合（含工具审批）
 //!   ├── commands.rs   ── 斜杠命令处理
+//!   ├── evaluation.rs ── 采集层组装 + 回合收尾（Transcript / Outcome）
 //!   ├── render.rs     ── 终端渲染（颜色 / Markdown / 横幅）
 //!   └── help.rs       ── 帮助文本
 //! ```
@@ -101,14 +102,18 @@ pub struct Features {
 }
 
 impl Features {
-    /// A2A 服务端是否已启动。
-    pub fn a2a_server_enabled(&self, a2a_addr: Option<&String>) -> bool {
-        a2a_addr.is_some()
-    }
-
     /// A2A 鉴权是否**真的生效**。
     ///
     /// 服务端没起时说"已启用鉴权"是误导——没有服务端就没有鉴权可言。
+    ///
+    /// # 为什么保留这个组合判断
+    ///
+    /// `a2a_auth` 是"用户配置了 Token"，`a2a_addr.is_some()` 是"服务端真的在跑"。
+    /// 两者**同时成立**才是"鉴权生效"——这正是需要收进类型的那种组合判断。
+    /// 单独看任一个字段都不足以回答这个问题。
+    ///
+    /// 至于"A2A 服务端有没有启动"，直接用 `App::a2a_addr.is_some()` 即可，
+    /// 不需要额外的方法——那只是 `is_some()` 的别名。
     pub fn a2a_auth_enabled(&self, a2a_addr: Option<&String>) -> bool {
         self.a2a_auth && a2a_addr.is_some()
     }

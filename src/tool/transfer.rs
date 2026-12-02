@@ -46,7 +46,10 @@ impl TransferTool {
     /// `targets` 为空时不应该调用本函数；调用方应先检查，
     /// 因为没有目标时不需要向 LLM 暴露转移工具。
     pub fn new(targets: Vec<Arc<Agent>>) -> Self {
-        let target_names: Vec<String> = targets.iter().map(|agent| agent.name().to_owned()).collect();
+        let target_names: Vec<String> = targets
+            .iter()
+            .map(|agent| agent.name().to_owned())
+            .collect();
 
         let mut agent_lines = Vec::with_capacity(targets.len());
         for agent in &targets {

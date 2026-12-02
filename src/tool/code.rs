@@ -33,9 +33,11 @@ pub async fn register_code_tools(toolbox: &mut ToolBox) -> anyhow::Result<String
         workspace,
         upload_root,
         skills_dir,
+        runtime,
     } = settings;
     let tools = sandbox_tool_set();
     let mut cfg = PodmanConfig::new(workspace);
+    cfg.binary = runtime.binary().to_owned();
     cfg.skills_dir = skills_dir.clone();
     let sandbox: Arc<dyn CodeExecutor> =
         Arc::new(PodmanSandbox::start_with_tools(cfg, tools.clone()).await?);
