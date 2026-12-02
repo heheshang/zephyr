@@ -137,15 +137,30 @@ pub const LANGFUSE_ENV_OTLP_TRACES_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_TRACES_E
 /// Langfuse OTLP 请求头的环境变量名。
 pub const LANGFUSE_ENV_OTLP_HEADERS: &str = "OTEL_EXPORTER_OTLP_HEADERS";
 
+/// 本地 Langfuse 部署的配置文件（相对工作目录）。
+///
+/// 仓库自带一套可直接运行的 Langfuse（见 `docker/langfuse/`），
+/// 它的密钥在 `docker/langfuse/.env` 里。该文件**不入 git**。
+///
+/// 遥测默认开启后，如果进程环境里没有 `LANGFUSE_PUBLIC_KEY` /
+/// `LANGFUSE_SECRET_KEY`，会回退到这里读取——这样"默认开启"才
+/// 真的开得了，而不是每次都要手工 export 一串变量。
+pub const LANGFUSE_LOCAL_ENV_FILE: &str = "docker/langfuse/.env";
+
 /// JSONL 轨迹文件的输出目录。
 ///
 /// 相对工作目录，进程退出后仍可被 CI 门禁读取。
 pub const EVAL_TRACE_DIR: &str = ".zephyr/traces";
 
-/// 启用 OTel 导出的环境变量名。设为 `1` / `true` 才开启。
+/// 启用 OTel 导出的环境变量名。
+///
+/// **默认开启**：遥测是"装了就能用"的能力，不该要求使用者记得加
+/// 环境变量才开始记录。设为 `0` / `false` 才关闭。
 pub const ZEPHYR_OTEL_ENABLED_ENV: &str = "ZEPHYR_OTEL_ENABLED";
 
-/// 启用 JSONL 轨迹落盘的环境变量名。设为 `1` / `true` 才开启。
+/// 启用 JSONL 轨迹落盘的环境变量名。
+///
+/// **默认开启**。设为 `0` / `false` 才关闭。
 pub const ZEPHYR_EVAL_TRACE_ENABLED_ENV: &str = "ZEPHYR_EVAL_TRACE_ENABLED";
 
 /// 记录 `gen_ai.input.messages` / `gen_ai.output.messages` 的开关环境变量。

@@ -45,9 +45,13 @@ pub const HELP: &str = "\
 ## 评估采集层环境变量
 
 采集层只产出 Transcript 与 Outcome，不做评分；评分与门禁由外部框架负责。
+**默认开启**——下面这些变量都是用来*关闭*它的：
 
-- `ZEPHYR_OTEL_ENABLED`：开启 OTLP 导出到 Langfuse
-- `ZEPHYR_EVAL_TRACE_ENABLED`：开启 JSONL 轨迹落盘（DeepEval 的输入）
-- `ZEPHYR_OTEL_RECORD_CONTENT`：设为 `0` 可关闭输入/输出内容录制
+- `ZEPHYR_OTEL_ENABLED=0`：关闭 OTLP 导出到 Langfuse
+- `ZEPHYR_EVAL_TRACE_ENABLED=0`：关闭 JSONL 轨迹落盘（DeepEval 的输入）
+- `ZEPHYR_OTEL_RECORD_CONTENT=0`：关闭输入/输出内容录制
 - `LANGFUSE_HOST` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`：Langfuse 接入
+
+凭据缺失时采集层会**静默降级**为「不记录」（只在终端打一条 warning），
+不会影响正常对话。默认会回退读取 `docker/langfuse/.env` 里的本地部署凭据。
 ";

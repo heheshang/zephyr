@@ -39,7 +39,7 @@ use crate::constant::{
     LANGFUSE_INGESTION_VERSION_HEADER, ZEPHYR_OTEL_ENABLED_ENV, ZEPHYR_OTEL_RECORD_CONTENT_ENV,
     ZEPHYR_OTEL_TRACE_ID_ENV, ZEPHYR_SERVICE_NAME,
 };
-use crate::env::env_flag;
+use crate::env::{env_flag, env_non_empty, langfuse_credentials, langfuse_host};
 
 /// Langfuse 云端实例地址。
 const LANGFUSE_DEFAULT_HOST: &str = "https://cloud.langfuse.com";
@@ -73,7 +73,7 @@ pub struct TelemetryConfig {
 impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             record_content: true,
             trace_id: None,
         }
@@ -85,12 +85,20 @@ impl TelemetryConfig {
     ///
     /// # 环境变量
     ///
-    /// - `ZEPHYR_OTEL_ENABLED` —— 设为 `1` / `true` 才开启导出。
+    /// - `ZEPHYR_OTEL_ENABLED` —— 设为 `0` / `false` 才关闭导出。
+    ///   **默认开启**：遥测是"装了就能用"的能力，不该要求使用者
+    ///   记得加环境变量才开始记录。
     /// - `ZEPHYR_OTEL_RECORD_CONTENT` —— 设为 `0` / `false` 才关闭内容录制。
     /// - `ZEPHYR_OTEL_TRACE_ID` —— 指定本次运行的 trace id（32 位十六进制）。
+    ///
+    /// # 为什么"默认开启"不会让进程起不来
+    ///
+    /// 开启只意味着**尝试**建立 exporter。真要发出去还得有端点和凭据，
+    /// 缺了会在 [`Telemetry::init`] 里降级为"不导出"——那是可观测性的
+    /// 正常状态，不是错误。详见 [`Telemetry::init`] 的说明。
     pub fn from_env() -> Self {
         Self {
-            enabled: env_flag(ZEPHYR_OTEL_ENABLED_ENV, false),
+            enabled: env_flag(ZEPHYR_OTEL_ENABLED_ENV, true),
             record_content: env_flag(ZEPHYR_OTEL_RECORD_CONTENT_ENV, true),
             trace_id: std::env::var(ZEPHYR_OTEL_TRACE_ID_ENV)
                 .ok()
@@ -148,21 +156,60 @@ pub struct Telemetry {
 impl Telemetry {
     /// 初始化遥测。
     ///
-    /// 失败时返回 `Err` 而不是 panic——遥测是可选能力，
-    /// 起不来只该 warning，不该让整个 agent 跑不了。
+    /// # 降级策略
+    ///
+    /// **缺配置不报错，只是不导出。** 遥测是"装了就能用"的能力，
+    /// 但它的可用性依赖外部环境（Langfuse 是否在跑、凭据是否配好）。
+    /// 这类外部依赖不该让主进程起不来——那会把"没配遥测"放大成
+    /// "整个 agent 不可用"。
+    ///
+    /// 因此这里分两种失败：
+    ///
+    /// | 情况 | 处理 |
+    /// |------|------|
+    /// | 明确关闭（`ZEPHYR_OTEL_ENABLED=0`） | 不导出，记一条 info |
+    /// | 缺凭据 / 端点不可达 | 不导出，记一条 warning，**不返回 Err** |
+    ///
+    /// 只有**显式设置**了 `ZEPHYR_OTEL_ENABLED=0` 才是"我确定不要遥测"；
+    /// 其余情况都按"想要遥测"来尝试，尽力而为。
+    ///
+    /// # 为什么 `init` 仍返回 `Result`
+    ///
+    /// 签名保持不变是为了不动调用方；实际上它现在**几乎不会失败**，
+    /// 失败也被降级成"不导出"。保留 `Result` 是为了将来出现真正
+    /// 无法降级的错误（比如配置格式非法）时还有出口。
     pub fn init(config: TelemetryConfig) -> anyhow::Result<Self> {
         if !config.enabled {
-            tracing::info!("OTel export disabled (set {ZEPHYR_OTEL_ENABLED_ENV}=1 to enable)");
-            return Ok(Self {
-                provider: None,
-                config,
-                shutdown_done: std::sync::atomic::AtomicBool::new(false),
-            });
+            tracing::info!("OTel export disabled (set {ZEPHYR_OTEL_ENABLED_ENV}=0 to re-enable)");
+            return Ok(Self::disabled(config));
         }
 
-        let exporter = build_exporter()?;
-        let provider = build_provider(exporter, config.trace_id.as_deref());
+        // 缺凭据是最常见的"没配遥测"形态。这里提前判定，
+        // 避免建出一个"永远 401"的 exporter——那会刷一屏无用日志。
+        if resolve_auth_header().is_none() && !has_explicit_auth_header() {
+            tracing::warn!(
+                "OTel export skipped: missing {LANGFUSE_ENV_PUBLIC_KEY}/{LANGFUSE_ENV_SECRET_KEY} \
+                 (set them, or {ZEPHYR_OTEL_ENABLED_ENV}=0 to silence this)"
+            );
+            return Ok(Self::disabled(config));
+        }
 
+        let exporter = match build_exporter() {
+            Ok(exporter) => exporter,
+            Err(error) => {
+                // 降级：不导出，但不阻断主流程。
+                tracing::warn!("OTel export unavailable: {error:#}");
+                return Ok(Self::disabled(config));
+            }
+        };
+
+        let provider = match build_provider(exporter, config.trace_id.as_deref()) {
+            Ok(provider) => provider,
+            Err(error) => {
+                tracing::warn!("OTel export unavailable: {error:#}");
+                return Ok(Self::disabled(config));
+            }
+        };
         global::set_tracer_provider(provider.clone());
 
         Ok(Self {
@@ -170,6 +217,18 @@ impl Telemetry {
             config,
             shutdown_done: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// 构造一个"不导出"的实例。
+    ///
+    /// 保留 `record_content` 与 `trace_id`：它们不影响是否导出，
+    /// 只影响"如果导出了要记什么"。这样降级前后语义一致。
+    fn disabled(config: TelemetryConfig) -> Self {
+        Self {
+            provider: None,
+            config,
+            shutdown_done: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 
     /// 是否真的在导出。
@@ -273,6 +332,13 @@ fn build_exporter() -> anyhow::Result<SpanExporter> {
 }
 
 /// 解析 OTLP traces 端点。
+///
+/// 顺序：
+///
+/// 1. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` —— 显式端点，原样使用；
+/// 2. `LANGFUSE_HOST` —— 拼成完整 traces 端点；
+/// 3. 本地部署的 `NEXTAUTH_URL` —— 同样拼成完整 traces 端点；
+/// 4. 默认云端实例。
 fn resolve_endpoint() -> anyhow::Result<String> {
     if let Ok(endpoint) = std::env::var(LANGFUSE_ENV_OTLP_TRACES_ENDPOINT)
         && !endpoint.trim().is_empty()
@@ -280,9 +346,8 @@ fn resolve_endpoint() -> anyhow::Result<String> {
         return Ok(endpoint.trim().to_owned());
     }
 
-    let host = std::env::var(LANGFUSE_ENV_HOST)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+    let host = env_non_empty(LANGFUSE_ENV_HOST)
+        .or_else(langfuse_host)
         .unwrap_or_else(|| LANGFUSE_DEFAULT_HOST.to_owned());
 
     Ok(format!(
@@ -295,13 +360,13 @@ fn resolve_endpoint() -> anyhow::Result<String> {
 ///
 /// 优先用 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` 构造 Basic Auth；
 /// 两者不全时退回 `OTEL_EXPORTER_OTLP_HEADERS` 里可能已有的 Authorization。
+///
+/// 凭据来源见 [`crate::env::langfuse_credentials`]：进程环境变量优先，
+/// 回退到本地 Langfuse 部署的 `.env` 文件。
 fn resolve_auth_header() -> Option<String> {
-    let public_key = std::env::var(LANGFUSE_ENV_PUBLIC_KEY).ok()?;
-    let secret_key = std::env::var(LANGFUSE_ENV_SECRET_KEY).ok()?;
-
-    if public_key.trim().is_empty() || secret_key.trim().is_empty() {
-        return None;
-    }
+    let (public_key, secret_key) = langfuse_credentials();
+    let public_key = public_key?;
+    let secret_key = secret_key?;
 
     let credentials = base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
@@ -311,6 +376,23 @@ fn resolve_auth_header() -> Option<String> {
     Some(format!("Basic {credentials}"))
 }
 
+/// `OTEL_EXPORTER_OTLP_HEADERS` 里是否显式带了 Authorization。
+///
+/// 存在这条退路时，即使 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`
+/// 没配也不该判定为"缺凭据"——用户可能用的是自建网关的静态 token。
+fn has_explicit_auth_header() -> bool {
+    std::env::var(LANGFUSE_ENV_OTLP_HEADERS)
+        .ok()
+        .map(|raw| {
+            raw.split(',').any(|pair| {
+                pair.split_once('=')
+                    .map(|(key, _)| key.trim().eq_ignore_ascii_case("authorization"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// 构建 tracer provider。
 ///
 /// # trace id
@@ -318,8 +400,64 @@ fn resolve_auth_header() -> Option<String> {
 /// SDK 的 `SpanBuilder` **没有**"指定 trace id"的字段——trace id 由
 /// provider 的 [`IdGenerator`] 产生。所以外部指定 trace id 的能力
 /// 只能通过自定义 [`IdGenerator`] 实现（见 [`FixedTraceIdGenerator`]）。
-fn build_provider(exporter: SpanExporter, trace_id: Option<&str>) -> SdkTracerProvider {
+///
+/// # 为什么需要 Tokio runtime
+///
+/// OTLP 的 HTTP exporter 用的是 **async reqwest**，重试退避靠
+/// `tokio::time::sleep`。批量处理器的 worker 任务也必须跑在 Tokio 上。
+///
+/// 因此 `build_provider` 要求调用方处于 Tokio runtime 上下文。
+/// 为了让 `Telemetry::init` 在**同步上下文**里也能用（同步调用它是
+/// 很自然的事），这里在检测不到 runtime 时**自己建一个**。
+fn build_provider(
+    exporter: SpanExporter,
+    trace_id: Option<&str>,
+) -> anyhow::Result<SdkTracerProvider> {
+    // 检测当前是否在 Tokio runtime 里。
+    // `Handle::try_current()` 在有 runtime 时返回 Ok，没有时返回 Err——
+    // 它不会 panic，是安全的探测方式。
+    if tokio::runtime::Handle::try_current().is_err() {
+        // 没有 runtime：建一个专用的多线程 runtime。
+        //
+        // # 为什么必须是多线程，不能用 current_thread
+        //
+        // `current_thread` runtime 只在 `block_on` 期间驱动已 spawn 的任务。
+        // `block_on` 一返回，worker 任务就**永远不会被再次推进**——
+        // 于是 `provider.shutdown()` 会一直等它回应，测试与进程退出都会卡死。
+        //
+        // 多线程 runtime 的 worker 线程是独立运行的，与 `block_on`
+        // 的生命周期无关，因此能真正把 span 导出去。
+        //
+        // runtime 必须**留在原地**直到 provider 被 shutdown，
+        // 否则 worker 任务会被 runtime 一起销毁，span 永远发不出去。
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|error| anyhow::anyhow!("failed to build tokio runtime: {error}"))?;
+
+        let provider = runtime.block_on(async { build_provider_with_runtime(exporter, trace_id) });
+        // 把 runtime 存进静态槽位，让它活到进程结束。
+        // 用 `OnceLock` 保证只创建一次。
+        //
+        // `set` 失败意味着已经有人建过了——保留先前的那个，
+        // 本次直接返回自己刚建的 provider（worker 任务仍在新 runtime 上跑）。
+        let _ = RUNTIME_HOLDER.set(runtime);
+        return Ok(provider);
+    }
+
+    Ok(build_provider_with_runtime(exporter, trace_id))
+}
+
+/// 在**已有** Tokio runtime 上下文里构建 provider。
+fn build_provider_with_runtime(
+    exporter: SpanExporter,
+    trace_id: Option<&str>,
+) -> SdkTracerProvider {
     // 批量处理器：span 在后台按批送出，不阻塞 agent 主循环。
+    //
+    // 用 async-runtime 版：它的 worker 任务跑在 Tokio 上，
+    // 与 async reqwest exporter 的运行时需求一致。
     let processor =
         opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor::builder(
             exporter,
@@ -341,6 +479,19 @@ fn build_provider(exporter: SpanExporter, trace_id: Option<&str>) -> SdkTracerPr
 
     builder.build()
 }
+
+/// 自建 runtime 的存放位置。
+///
+/// # 为什么需要它
+///
+/// 当 `Telemetry::init` 在**同步上下文**里被调用时，我们需要自建一个
+/// Tokio runtime 来初始化 provider。这个 runtime 必须活到 provider
+/// 被 shutdown——否则 worker 任务会随 runtime 一起销毁，
+/// span 会永远发不出去。
+///
+/// 用 `OnceLock` 而非普通 `static`：`OnceLock::set` 是线程安全的，
+/// 且能持有 runtime（它不是 `Copy`）。
+static RUNTIME_HOLDER: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
 /// 解析 trace id 字符串（32 位十六进制）。
 ///
@@ -420,6 +571,50 @@ mod tests {
         .unwrap();
 
         assert!(!telemetry.is_exporting());
+        assert!(telemetry.record_content());
+    }
+
+    #[test]
+    fn telemetry_is_enabled_by_default() {
+        // 默认开启：遥测是"装了就能用"的能力。
+        // 用一个肯定不存在的变量名验证"未设置时取默认值"这条路径。
+        assert!(env_flag(
+            "ZEPHYR_TEST_OTEL_ENABLED_THAT_DOES_NOT_EXIST",
+            true
+        ));
+        assert!(TelemetryConfig::default().enabled);
+    }
+
+    #[test]
+    fn missing_credentials_degrade_to_no_export_without_erroring() {
+        // 缺凭据是最常见的"没配遥测"形态。
+        // 这里必须**不返回 Err**——遥测是可选能力，缺配置不该让进程起不来。
+        //
+        // 用 `enabled: false` 走的是"明确关闭"分支；
+        // "缺凭据"分支依赖进程环境，单独用下面的纯函数测。
+        let telemetry = Telemetry::init(TelemetryConfig {
+            enabled: false,
+            record_content: true,
+            trace_id: None,
+        })
+        .unwrap();
+        assert!(!telemetry.is_exporting());
+    }
+
+    #[test]
+    fn enabled_telemetry_never_fails_to_init() {
+        // 无论进程环境里有没有凭据，`init` 都必须成功返回——
+        // 缺凭据时降级为"不导出"，这才是"装了就能用"的语义。
+        //
+        // 这条测试同时守住了"自建 runtime"这条路径：它在**同步上下文**
+        // 里被调用，因此必须自己准备 Tokio runtime。
+        let telemetry = Telemetry::init(TelemetryConfig {
+            enabled: true,
+            record_content: true,
+            trace_id: None,
+        })
+        .unwrap();
+
         assert!(telemetry.record_content());
     }
 

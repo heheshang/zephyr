@@ -73,16 +73,27 @@ impl Evaluator {
     ///
     /// # 开关
     ///
-    /// - `ZEPHYR_OTEL_ENABLED=1` —— 开启 OTLP 导出到 Langfuse；
-    /// - `ZEPHYR_EVAL_TRACE_ENABLED=1` —— 开启 JSONL 轨迹落盘。
+    /// - `ZEPHYR_OTEL_ENABLED=0` —— 关闭 OTLP 导出到 Langfuse；
+    /// - `ZEPHYR_EVAL_TRACE_ENABLED=0` —— 关闭 JSONL 轨迹落盘。
     ///
-    /// 两者都是**可选能力**：没开就什么都不做，不影响正常对话。
+    /// 两者都**默认开启**：采集层是"装了就能用"的能力。
+    /// 关闭它们需要显式设成 `0`，而不是"不设就等于关"。
+    ///
+    /// # 缺配置不报错
+    ///
+    /// 遥测依赖外部环境（Langfuse 是否在跑、目录是否可写）。
+    /// 这类外部依赖不该让主进程起不来——那会把"没配采集层"
+    /// 放大成"整个 agent 不可用"。因此这里的失败一律降级：
+    /// 打一条 warning，采集层退化成"什么都不记"，对话照常。
     pub fn init(memory_db: Option<&str>, knowledge_db: Option<&str>) -> anyhow::Result<Self> {
         // 配置来源统一在 `TelemetryConfig::from_env()`：三个开关
         // （导出开关 / 内容录制 / 指定 trace id）都在那里读，
         // 避免同一个环境变量在两处各读一遍、各自解析一遍。
         let telemetry_config = TelemetryConfig::from_env();
 
+        // `Telemetry::init` 内部已经会把"缺配置/端点不可达"降级成
+        // "不导出"，这里的 `Err` 分支只是兜底——真出错了也不该
+        // 让整个 agent 起不来。
         let telemetry = match Telemetry::init(telemetry_config) {
             Ok(telemetry) => telemetry,
             Err(error) => {
@@ -102,13 +113,14 @@ impl Evaluator {
         // 它捕获的是全局 tracer 的快照，顺序反了会拿到 no-op tracer。
         let observer: SharedObserver = Arc::new(OtelObserver::from_telemetry(&telemetry));
 
-        let writer = if env_flag(ZEPHYR_EVAL_TRACE_ENABLED_ENV, false) {
+        let writer = if env_flag(ZEPHYR_EVAL_TRACE_ENABLED_ENV, true) {
             match JsonlTraceWriter::new(EVAL_TRACE_DIR) {
                 Ok(writer) => {
                     tracing::info!("JSONL trace writer: {}", writer.path().display());
                     Some(writer)
                 }
                 Err(error) => {
+                    // 目录不可写等原因不该阻断启动：轨迹落盘是附加能力。
                     eprintln!(
                         "{} JSONL 轨迹落盘未启用: {error:#}",
                         crate::app::render::styled("!", "1;33")
