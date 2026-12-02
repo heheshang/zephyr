@@ -218,6 +218,7 @@ timeline
         ep16 终端分层 : main.rs 只管生命周期
     section 可观测
         ep17 评估采集层 : OTel GenAI span 树 + JSONL 轨迹
+        核心封装重构 : ToolBox 具名类型 + Agent 字段私有化
 ```
 
 ### 阶段总览
@@ -244,6 +245,7 @@ timeline
 | ⑱ A2A 协议     | `ep16`                 | `041cf33`  | 2026-11-28 | 21 文件  | 怎么让 Agent 跨进程互相调用                    | `src/a2a/`、Agent Card、JSON-RPC、SSE              |
 | ⑲ 终端分层重构 | （同 `ep16`）          | `041cf33`  | 2026-11-28 | 9 文件   | 怎么让 `main.rs` 只管进程生命周期              | `src/app/`、`src/agent/tree.rs`                    |
 | ⑳ 评估采集层   | `ep17`                 | `0174e3b`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`           |
+| ㉑ 核心封装重构 | （本轮）              | 见提交    | 2026-12-02 | 38 文件  | 怎么让"已经写好的意图"真正落到代码里           | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs` |
 
 ---
 
@@ -780,7 +782,7 @@ pub struct ReflectionArgs {
 
 它的作用不是"让模型再想一遍"，而是**制造一个显式的决策点**：模型必须写下问题出在哪，并明确声明是否需要重新规划。`need_replan` 为真时，配合 `create_tasks` 就能触发一次计划重排。
 
-同阶段还加了 `AlwaysFailingWikipediaTool`——一个**故意失败**的工具，用来演示模型在工具报错后的恢复行为（今天仍在 `build_basic_toolbox` 里，交互模式会把它删掉）。
+同阶段还加了 `AlwaysFailingWikipediaTool`——一个**故意失败**的工具，用来演示模型在工具报错后的恢复行为。今天它**不在 `build_basic_toolbox` 里**（生产路径不该带上一个必然失败的工具），需要它的示例显式插入即可，见 `examples/planning.rs`。
 
 **沉淀**：`planning/` 模块、`create_tasks` 工具、`reflection` 工具。
 
@@ -1177,9 +1179,61 @@ flowchart LR
 
 ---
 
+### 阶段 ㉑ 核心封装重构：把"已经写好的意图"落到代码里
+
+**问题**：前 20 个阶段把功能做到了"能用"，但通读代码后发现一类**结构性问题**：很多设计意图只写在文档和注释里，代码本身并没有强制它们。典型的是三处：
+
+1. `Agent` 提供了完整的 builder（`with_name` / `with_observer` / …），但字段同时也是 `pub`——任何不变量都能被一句话无声打破。
+2. `ToolBox` 是裸 `HashMap<String, Box<dyn Tool>>`，工具名是散落各处的裸字符串，每个调用点各写一遍 `to_owned()` 和 `sort()`。
+3. `Features` 里存着 `memory` / `knowledge` / `a2a_server` / `a2a_peers` 四个布尔/计数，与 `App` 的字段**重复**——两份状态可能不一致，而不一致不会报错。
+
+这类问题的共同特征是：**编译通过、测试通过、运行时静默失效**。比如 `agent.observer = Arc::new(NullObserver::new())` 会让整棵 agent 树的 span 全部消失，不会有任何报错。
+
+**实现细节**：这是一次「减法」式改造，不新增抽象层。
+
+| 改动                             | 做法                                                                             |
+| -------------------------------- | -------------------------------------------------------------------------------- |
+| `Agent` 字段私有化               | 全部字段转私有，提供 `name()` / `toolbox()` / `observer()` 等只读访问器            |
+| `ToolBox` 变成具名类型          | `type` 别名 → `struct`，提供 `insert` / `insert_if_absent` / `remove` / `names`   |
+| 会话状态键集中管理               | `TOOL_CONFIRMATIONS_KEY` + `set_tool_confirmations` / `take_tool_confirmations`     |
+| `Features` 去掉重复状态         | 只留 `App` 里推不出来的四项，其余按需从 `App` 推导                                 |
+| 演示工具移出生产工具箱           | `AlwaysFailingWikipediaTool` 从 `build_basic_toolbox()` 删除，示例显式插入        |
+| 修正 callback 顺序               | `MemoryInjectionCallback` 改到 `ContextOptimizer` **之前**注册                    |
+| 库层不打印                       | 删除 `Agent::run` 的 `println!`；`read_input` 移到 `src/app/input.rs`              |
+
+关键设计：
+
+1. **`ToolBox::names()` 内建排序**。工具箱底层是 `HashMap`，遍历顺序随机；`/tools` 输出和 Agent Card 生成都依赖稳定顺序。此前每个调用点各写一遍 `sort()`——既冗余又容易漏。收进类型后，调用点只剩一行 `toolbox.names()`。
+2. **`insert_if_absent` 把规则收进类型**。远端 A2A agent 的工具名可能撞上本地工具名（如 `calculator`）。此前这条规则写在 `app/a2a.rs` 的手写 `if` 里；现在由工具箱自己的语义保证——**远端工具名永远不覆盖本地工具**。
+3. **`take_tool_confirmations` 消灭 panic 路径**。原先 `model.rs` 里是 `contains_key` → `get().unwrap()` → `remove` 三步，最后那个 `unwrap()` 在状态被并发改动的极端情况下会 panic。封装成"取出即清除"后，panic 路径消失，且"取出即清除"的一次性语义被显式表达出来。
+4. **callback 顺序必须用测试锁住**。记忆注入排在上下文压缩**之前**，因为刚注入的记忆也是上下文的一部分——先压缩再注入会让注入内容绕过 token 阈值，阈值形同虚设。这条顺序是**语义**而非实现细节，一次"整理 builder 代码"的无心改动就会悄悄翻转它。
+
+```mermaid
+flowchart TD
+    subgraph 改造前
+        A1["Agent { pub name, pub observer, ... }"] --> A2["调用点直接改字段<br/>编译通过 / 静默失效"]
+        A3["ToolBox = HashMap&lt;String, Box&lt;dyn Tool&gt;&gt;"] --> A4["每个调用点手写 to_owned / sort"]
+        A5["Features { memory, knowledge, ... }"] --> A6["与 App 字段重复<br/>可能不一致"]
+    end
+    subgraph 改造后
+        B1["Agent { 私有字段 }"] --> B2["只读访问器<br/>不变量无法被绕过"]
+        B3["struct ToolBox"] --> B4["insert_if_absent / names()<br/>规则收进类型"]
+        B5["Features { mcp, code, skills, a2a_auth }"] --> B6["其余从 App 推导<br/>唯一事实来源"]
+    end
+    A1 -.-> B1
+    A3 -.-> B3
+    A5 -.-> B5
+```
+
+**验证**：`cargo clippy --all-targets` 零警告；`cargo test` 从 284 增至 **295 passed / 0 failed**（新增 11 条断言，覆盖工具箱语义、审批结果往返、callback 顺序）；REPL 冒烟测试确认 `/status` `/agents` `/tools` 输出正确且工具列表顺序稳定。
+
+设计决策与取舍详见 [`docs/design/core-refactor.md`](docs/design/core-refactor.md)。
+
+---
+
 ### 演进规律总结
 
-把 20 个阶段串起来看，有七条贯穿始终的技术规律：
+把 21 个阶段串起来看，有八条贯穿始终的技术规律：
 
 **规律一：先立契约，再填实现。** 每个阶段都先定义 trait（`Tool`、`SessionManager`、`CodeExecutor`、`AgentNode`、`SandboxTool`），实现可以后补、可以替换。这让 `ToolBox` 里既有本地工具、又有 MCP 工具、又有 Agent-as-Tool，对 Agent 而言毫无区别。
 
@@ -1194,6 +1248,8 @@ flowchart LR
 **规律六：能力先声明，再执行。** MCP 的工具靠 JSON Schema 自描述；A2A 的能力靠 Agent Card 的 `capabilities` 自描述——未声明 `streaming` 就返回 `-32004`，而不是"试试看"。声明与执行分离，是跨进程协作不产生误解的前提。
 
 **规律七：运行时只记录，评判权外置。** ep17 之后，Rust 侧不再承担"好不好"的判断——它只产出 Transcript 与 Outcome，语义评分交给 Langfuse 的 Judge，确定性断言交给 DeepEval。这条规律的实质是**把易变的策略从稳定的内核里剥离出去**：评分标准会随业务经验频繁调整，而 Agent 运行时的正确性不应该跟着一起抖。
+
+**规律八：意图要落到类型里，不能只写在文档里。** 阶段 ㉑ 之前，"observer 必须在构造 agent 树之前注入""远端工具名不能覆盖本地工具""记忆注入必须先于上下文压缩"这三条都只存在于注释和口头约定中——任何一次顺手重构都可能翻转它们，而**编译和测试都不会报错**。阶段 ㉑ 把它们分别收进了 `Agent` 的私有字段、`ToolBox::insert_if_absent`、以及一条顺序断言测试。判断一条约定是否值得写进类型，标准很简单：**它被违反时会不会留下痕迹**。会留下静默痕迹的（如上三条），就该由类型或测试兜底；会立刻 panic 或编译失败的（如函数签名），反而不需要额外保护。
 
 ### 技术选型速查
 
@@ -1273,10 +1329,10 @@ flowchart LR
 
 ### 阶段 ④ 扩展点：理解框架的"可插拔"设计
 
-| 顺序 | 文件                                         | 读它是为了知道          |
-| ---- | -------------------------------------------- | ----------------------- |
-| 13   | `src/agent/callback/before_llm_callback.rs`  | 回调 trait 的签名与语义 |
-| 14   | `src/agent/callback/after_tool_callback.rs`  | 同上                    |
+| 顺序 | 文件                                        | 读它是为了知道          |
+| ---- | ------------------------------------------- | ----------------------- |
+| 13   | `src/agent/callback/before_llm_callback.rs` | 回调 trait 的签名与语义 |
+| 14   | `src/agent/callback/after_tool_callback.rs` | 同上                    |
 
 ### 阶段 ⑤ 能力模块：按兴趣深入
 
@@ -2165,7 +2221,7 @@ flowchart LR
 | `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                                      |
 | `runtime/think.rs`     | 组装 `CreateChatCompletionRequestArgs`（model / max_tokens=2048 / tools / tool_choice）并发起调用                                                                                        |
 | `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、事件写入                                                                                                                           |
-| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `session` / `transfer_to` / `transfer_count` / `transfer_history` / `observer` / `trace_id`                       |
+| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `session` / `transfer_to` / `transfer_count` / `transfer_history` / `observer` / `trace_id`                                        |
 | `event.rs`             | `AgentEvent`（事件信封）与 `ContentItem`（`Message` / `ToolCall` / `ToolResult`）、`ToolResultStatus`                                                                                    |
 | `tool_confirmation.rs` | `PendingToolCall`（挂起项）、`ToolConfirmation`（审批结果）                                                                                                                              |
 | `observer.rs`          | **观测器契约**：`AgentObserver` trait、`ObserverContext`（父子上下文载体）、`AgentScope` / `ChatScope` / `ToolScope`（RAII 作用域）、`NullObserver`                                      |
@@ -2775,18 +2831,18 @@ To use a skill:
 
 详细说明见 [A2A 协议（Agent2Agent）](#a2a-协议agent2agent)，这里只列文件职责：
 
-| 文件                    | 职责                                                                                      |
-| ----------------------- | ----------------------------------------------------------------------------------------- |
-| `types.rs` + `types/`   | `Task` / `TaskStatus` / `TaskState` / `Message` / `Part` / `Role` / `Artifact` / 流式事件 |
-| `error.rs`              | `A2AError`（13 个变体）↔ JSON-RPC 错误码双向映射、`from_rpc` 还原语义                     |
-| `jsonrpc.rs`            | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、服务参数解析与请求校验                  |
-| `card.rs` + `card/`     | `AgentCard`、从 `Agent` 自动生成、`securitySchemes` 声明                                  |
-| `auth.rs`               | `Authenticator` trait、`BearerTokenAuthenticator`（常量时间比较）                         |
-| `task_store/`           | `TaskStore` trait、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle`               |
-| `server/`               | `A2AServer` / `A2AServerState` 路由装配、HTTP 端点、任务准备、方法分派、协议↔runtime 桥、SSE |
-| `client/`               | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`     |
-| `client_tool.rs`        | `A2ATool`：把远端 agent 包装成本地 `Tool`（schema 来自对方 Agent Card）                   |
-| `sse.rs`                | SSE 帧解析，服务端与客户端共用同一套规则                                                  |
+| 文件                  | 职责                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| `types.rs` + `types/` | `Task` / `TaskStatus` / `TaskState` / `Message` / `Part` / `Role` / `Artifact` / 流式事件    |
+| `error.rs`            | `A2AError`（13 个变体）↔ JSON-RPC 错误码双向映射、`from_rpc` 还原语义                        |
+| `jsonrpc.rs`          | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、服务参数解析与请求校验                     |
+| `card.rs` + `card/`   | `AgentCard`、从 `Agent` 自动生成、`securitySchemes` 声明                                     |
+| `auth.rs`             | `Authenticator` trait、`BearerTokenAuthenticator`（常量时间比较）                            |
+| `task_store/`         | `TaskStore` trait、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle`                  |
+| `server/`             | `A2AServer` / `A2AServerState` 路由装配、HTTP 端点、任务准备、方法分派、协议↔runtime 桥、SSE |
+| `client/`             | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`        |
+| `client_tool.rs`      | `A2ATool`：把远端 agent 包装成本地 `Tool`（schema 来自对方 Agent Card）                      |
+| `sse.rs`              | SSE 帧解析，服务端与客户端共用同一套规则                                                     |
 
 ### `src/app/` — 终端组装层
 
@@ -2840,11 +2896,11 @@ flowchart TD
 
 ### 内置回调一览
 
-| 回调                      | 类型        | 触发条件                                              | 行为                                                                     |
-| ------------------------- | ----------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `MemoryInjectionCallback` | before_llm  | 每轮 LLM 请求                                         | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
-| `ContextOptimizer`        | before_llm  | 每轮 LLM 请求                                         | 统计 token，超阈值时做压缩/摘要                                          |
-| `SearchCompressor`        | after_tool  | 工具名 == `web_search` 且结果长度 ≥ 2000              | 切片后向量检索，压缩为 top-3 相关片段                                    |
+| 回调                      | 类型       | 触发条件                                 | 行为                                                                     |
+| ------------------------- | ---------- | ---------------------------------------- | ------------------------------------------------------------------------ |
+| `MemoryInjectionCallback` | before_llm | 每轮 LLM 请求                            | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
+| `ContextOptimizer`        | before_llm | 每轮 LLM 请求                            | 统计 token，超阈值时做压缩/摘要                                          |
+| `SearchCompressor`        | after_tool | 工具名 == `web_search` 且结果长度 ≥ 2000 | 切片后向量检索，压缩为 top-3 相关片段                                    |
 
 ### 回调顺序的重要性
 
@@ -3234,15 +3290,15 @@ src/a2a/
 
 ### 支持的 JSON-RPC 方法
 
-| 方法                   | 说明                                  | 流式 |
-| ---------------------- | ------------------------------------- | ---- |
-| `SendMessage`          | 发消息，阻塞执行 agent 或立即返回任务 | 否   |
-| `SendStreamingMessage` | 发消息并以 SSE 推送状态与产物         | 是   |
-| `GetTask`              | 按任务 id 查询状态与产物              | 否   |
-| `ListTasks`            | 按 `contextId` / 状态列出任务         | 否   |
-| `CancelTask`           | 取消尚未进入终态的任务                | 否   |
+| 方法                   | 说明                                              | 流式 |
+| ---------------------- | ------------------------------------------------- | ---- |
+| `SendMessage`          | 发消息，阻塞执行 agent 或立即返回任务             | 否   |
+| `SendStreamingMessage` | 发消息并以 SSE 推送状态与产物                     | 是   |
+| `GetTask`              | 按任务 id 查询状态与产物                          | 否   |
+| `ListTasks`            | 按 `contextId` / 状态列出任务                     | 否   |
+| `CancelTask`           | 取消尚未进入终态的任务                            | 否   |
 | `SubscribeToTask`      | 订阅已有任务的流式更新（暂未实现，返回 `-32004`） | 否   |
-| `GetExtendedAgentCard` | 返回扩展版 Agent Card                 | 否   |
+| `GetExtendedAgentCard` | 返回扩展版 Agent Card                             | 否   |
 
 方法名用 **PascalCase**（JSON-RPC 绑定规范的要求），不是 REST 风格的 `send-message`。
 
@@ -4514,13 +4570,14 @@ Rust 采集的完整 Transcript 在 Badcase 归因时的用途是定位失败发
 
 ### 采集层开关
 
-采集层是**可选能力**，没开就什么都不做，不影响正常对话：
+采集层**默认开启**——它是"装了就能用"的能力，不该要求使用者记得加
+环境变量才开始记录。下面的变量都是用来**关闭**它的：
 
-| 环境变量                     | 默认 | 说明                                                    |
-| ---------------------------- | ---- | ------------------------------------------------------- |
-| `ZEPHYR_OTEL_ENABLED`        | `0`  | 开启 OTLP 导出到 Langfuse                               |
-| `ZEPHYR_OTEL_RECORD_CONTENT` | `1`  | 录制 `gen_ai.input.messages` / `gen_ai.output.messages` |
-| `ZEPHYR_EVAL_TRACE_ENABLED`  | `0`  | 开启 JSONL 轨迹落盘到 `.zephyr/traces/`                 |
+| 环境变量                     | 默认 | 说明                                              |
+| ---------------------------- | ---- | ------------------------------------------------- |
+| `ZEPHYR_OTEL_ENABLED`        | `1`  | 设为 `0` 关闭 OTLP 导出到 Langfuse                |
+| `ZEPHYR_OTEL_RECORD_CONTENT` | `1`  | 设为 `0` 关闭 `gen_ai.input/output.messages` 录制 |
+| `ZEPHYR_EVAL_TRACE_ENABLED`  | `1`  | 设为 `0` 关闭 JSONL 轨迹落盘到 `.zephyr/traces/`  |
 
 Langfuse 凭据：
 
@@ -4530,9 +4587,23 @@ Langfuse 凭据：
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Basic Auth 凭据                               |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`          | 显式 traces 端点（优先于 `LANGFUSE_HOST`）    |
 
+**凭据缺失时静默降级**：采集层依赖外部环境（Langfuse 是否在跑、目录是否可写）。
+这类外部依赖不该让主进程起不来——那会把"没配采集层"放大成"整个 agent 不可用"。
+
+因此缺凭据时只会打一条 warning，采集层退化成"什么都不记"，对话照常：
+
+```text
+WARN OTel export skipped: missing LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY
+     (set them, or ZEPHYR_OTEL_ENABLED=0 to silence this)
+```
+
+**本地部署的凭据会自动回退读取**：项目自带一套可直接运行的 Langfuse
+（见下节），密钥在 `docker/langfuse/.env` 里。进程环境变量优先，
+没有就回退读这个文件——所以 `cargo run` 裸跑也能把 span 送到本地 Langfuse。
+
 ```bash
-# 开启完整采集：OTLP 到 Langfuse + JSONL 落盘
-ZEPHYR_OTEL_ENABLED=1 ZEPHYR_EVAL_TRACE_ENABLED=1 cargo run
+# 关闭完整采集
+ZEPHYR_OTEL_ENABLED=0 ZEPHYR_EVAL_TRACE_ENABLED=0 cargo run
 ```
 
 ### 本地部署 Langfuse（第 2 层的落地面）
@@ -4591,12 +4662,19 @@ open http://localhost:3100
 
 #### 与 Zephyr 对接
 
+本地部署起来后，**不需要任何环境变量**——Zephyr 会自动回退读取
+`docker/langfuse/.env` 里的凭据与地址：
+
+```bash
+cargo run
+```
+
+显式指定（用云端实例或别的实例时）：
+
 ```bash
 export LANGFUSE_HOST=http://localhost:3100
 export LANGFUSE_PUBLIC_KEY=<项目 Public Key>      # 见 .env
 export LANGFUSE_SECRET_KEY=<项目 Secret Key>
-export ZEPHYR_OTEL_ENABLED=1
-export ZEPHYR_EVAL_TRACE_ENABLED=1
 cargo run
 ```
 
@@ -4769,13 +4847,13 @@ let request = CreateChatCompletionRequestArgs::default()
 
 ### 二、删除死代码
 
-| 删除项                            | 原因                                                                                         |
-| --------------------------------- | -------------------------------------------------------------------------------------------- |
-| `BeforeToolCallback` 扩展点       | 从未挂载过任何回调（`before_tool_callbacks` 永远是空 `Vec`），且职责与 `requires_confirmation` 重叠 |
-| `ApprovalCallback`                | 同上——它实现的"危险工具白名单"已被 `Tool::requires_confirmation()` 更直接地承担               |
-| `ExecutionContext::final_result`  | 定义了但从未被读写                                                                             |
-| `AgentTool::requires_confirmation` | 字段永远是 `false`，且没有任何 setter 能改它——纯装饰性字段                                    |
-| `src/tool/file/read/image.rs`     | 0 字节空文件                                                                                   |
+| 删除项                             | 原因                                                                                                |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `BeforeToolCallback` 扩展点        | 从未挂载过任何回调（`before_tool_callbacks` 永远是空 `Vec`），且职责与 `requires_confirmation` 重叠 |
+| `ApprovalCallback`                 | 同上——它实现的"危险工具白名单"已被 `Tool::requires_confirmation()` 更直接地承担                     |
+| `ExecutionContext::final_result`   | 定义了但从未被读写                                                                                  |
+| `AgentTool::requires_confirmation` | 字段永远是 `false`，且没有任何 setter 能改它——纯装饰性字段                                          |
+| `src/tool/file/read/image.rs`      | 0 字节空文件                                                                                        |
 
 **为什么 `ApprovalCallback` 应该消失**：审批是**工具自身的属性**，
 不是"每个工具都要经过的横切加工"。写成 trait 方法（`requires_confirmation`）
@@ -4843,21 +4921,21 @@ fn requires_confirmation(&self) -> bool {
 
 ### 四、清理噪音
 
-| 项                            | 处理                                                                   |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `use anyhow::Ok`              | 遮蔽标准库的 `Ok`，在两个文件里删掉                                    |
-| `count_token(_model, request)` | 模型参数从未被使用（统一用 `o200k_base`），删掉参数并补注释说明为什么  |
-| `enbale_summarization`        | 拼写错误，改为 `enable_summarization`                                  |
+| 项                             | 处理                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `use anyhow::Ok`               | 遮蔽标准库的 `Ok`，在两个文件里删掉                                                                                                  |
+| `count_token(_model, request)` | 模型参数从未被使用（统一用 `o200k_base`），删掉参数并补注释说明为什么                                                                |
+| `enbale_summarization`         | 拼写错误，改为 `enable_summarization`                                                                                                |
 | `act()` 的返回值               | 返回构造好的 `ChatCompletionRequestMessage`，但调用方直接丢弃——结果本来就通过会话事件回写。改为返回 `()`，并注释说明"为什么走事件流" |
-| `src/tool/file/read/image.rs` | 0 字节空文件，删除                                                    |
+| `src/tool/file/read/image.rs`  | 0 字节空文件，删除                                                                                                                   |
 
 ### 五、验证
 
-| 项目       | 结果                                        |
-| ---------- | ------------------------------------------- |
-| `cargo build` | 通过，无警告                             |
-| `cargo clippy --all-targets` | **零警告**                           |
-| `cargo test` | **280 passed / 0 failed / 3 ignored**（重构前 277） |
+| 项目                         | 结果                                                |
+| ---------------------------- | --------------------------------------------------- |
+| `cargo build`                | 通过，无警告                                        |
+| `cargo clippy --all-targets` | **零警告**                                          |
+| `cargo test`                 | **280 passed / 0 failed / 3 ignored**（重构前 277） |
 
 新增测试 3 个，覆盖新抽出的公共逻辑：`env::env_flag` 默认值、
 `SessionManager::get_or_create` 的复用语义、`create` 的重复 id 拒绝。
@@ -4891,13 +4969,13 @@ flowchart LR
 
 所有易漂移配置集中在常量模块，业务代码不硬编码字符串：
 
-| 常量                              | 当前值              | 说明                                          |
-| --------------------------------- | ------------------- | --------------------------------------------- |
-| `GPT_6_LUNA_PRO_MODEL`            | `qwen-plus`         | 主对话模型                                    |
-| `TEXT_EMBEDDING_3_SMALL_MODEL`    | `text-embedding-v3` | embedding 模型                                |
-| `AGENT_NAME`                      | `zephyr`            | Agent 名称                                    |
-| `FINAL_ANSWER_TOOL_NAME`          | `final_answer`      | 终局工具名                                    |
-| `SYSTEM_INSTRUCTION`              | 长文本              | 面向儿童的学习助手系统提示词（11 节教学原则） |
+| 常量                           | 当前值              | 说明                                          |
+| ------------------------------ | ------------------- | --------------------------------------------- |
+| `GPT_6_LUNA_PRO_MODEL`         | `qwen-plus`         | 主对话模型                                    |
+| `TEXT_EMBEDDING_3_SMALL_MODEL` | `text-embedding-v3` | embedding 模型                                |
+| `AGENT_NAME`                   | `zephyr`            | Agent 名称                                    |
+| `FINAL_ANSWER_TOOL_NAME`       | `final_answer`      | 终局工具名                                    |
+| `SYSTEM_INSTRUCTION`           | 长文本              | 面向儿童的学习助手系统提示词（11 节教学原则） |
 
 A2A 相关的配置常量（环境变量名、默认端口、发现路径）同样集中在这里：
 
@@ -4913,21 +4991,22 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 
 可观测性 / 评估采集层的常量同样集中在这里：
 
-| 常量                                       | 当前值                         | 说明                                 |
-| ------------------------------------------ | ------------------------------ | ------------------------------------ |
-| `GEN_AI_OPERATION_INVOKE_AGENT`            | `invoke_agent`                 | agent 根 span 的操作名               |
-| `GEN_AI_OPERATION_CHAT`                    | `chat`                         | 模型推理 span 的操作名               |
-| `GEN_AI_OPERATION_EXECUTE_TOOL`            | `execute_tool`                 | 工具执行 span 的操作名               |
-| `GEN_AI_CONVERSATION_ID`                   | `gen_ai.conversation.id`       | 会话标识（Langfuse 聚合 run 的依据） |
-| `GEN_AI_INPUT_MESSAGES` / `..._OUTPUT_...` | `gen_ai.input.messages` 等     | 内容录制（Judge 评分的前提）         |
-| `GEN_AI_TOOL_CALL_ID`                      | `gen_ai.tool.call.id`          | 工具调用-响应对账标识                |
-| `ERROR_TYPE`                               | `error.type`                   | 失败 span 的错误类型                 |
-| `LANGFUSE_INGESTION_VERSION_HEADER`        | `x-langfuse-ingestion-version` | Langfuse 实时摄入头（**必须携带**）  |
-| `LANGFUSE_INGESTION_VERSION`               | `4`                            | 实时摄入版本值                       |
-| `EVAL_TRACE_DIR`                           | `.zephyr/traces`               | JSONL 轨迹输出目录                   |
-| `ZEPHYR_OTEL_ENABLED_ENV`                  | `ZEPHYR_OTEL_ENABLED`          | 开启 OTLP 导出的环境变量名           |
-| `ZEPHYR_EVAL_TRACE_ENABLED_ENV`            | `ZEPHYR_EVAL_TRACE_ENABLED`    | 开启 JSONL 落盘的环境变量名          |
-| `ZEPHYR_OTEL_RECORD_CONTENT_ENV`           | `ZEPHYR_OTEL_RECORD_CONTENT`   | 内容录制开关（默认开）               |
+| 常量                                       | 当前值                         | 说明                                  |
+| ------------------------------------------ | ------------------------------ | ------------------------------------- |
+| `GEN_AI_OPERATION_INVOKE_AGENT`            | `invoke_agent`                 | agent 根 span 的操作名                |
+| `GEN_AI_OPERATION_CHAT`                    | `chat`                         | 模型推理 span 的操作名                |
+| `GEN_AI_OPERATION_EXECUTE_TOOL`            | `execute_tool`                 | 工具执行 span 的操作名                |
+| `GEN_AI_CONVERSATION_ID`                   | `gen_ai.conversation.id`       | 会话标识（Langfuse 聚合 run 的依据）  |
+| `GEN_AI_INPUT_MESSAGES` / `..._OUTPUT_...` | `gen_ai.input.messages` 等     | 内容录制（Judge 评分的前提）          |
+| `GEN_AI_TOOL_CALL_ID`                      | `gen_ai.tool.call.id`          | 工具调用-响应对账标识                 |
+| `ERROR_TYPE`                               | `error.type`                   | 失败 span 的错误类型                  |
+| `LANGFUSE_INGESTION_VERSION_HEADER`        | `x-langfuse-ingestion-version` | Langfuse 实时摄入头（**必须携带**）   |
+| `LANGFUSE_INGESTION_VERSION`               | `4`                            | 实时摄入版本值                        |
+| `EVAL_TRACE_DIR`                           | `.zephyr/traces`               | JSONL 轨迹输出目录                    |
+| `ZEPHYR_OTEL_ENABLED_ENV`                  | `ZEPHYR_OTEL_ENABLED`          | OTLP 导出开关（默认开，设 `0` 关闭）  |
+| `ZEPHYR_EVAL_TRACE_ENABLED_ENV`            | `ZEPHYR_EVAL_TRACE_ENABLED`    | JSONL 落盘开关（默认开，设 `0` 关闭） |
+| `ZEPHYR_OTEL_RECORD_CONTENT_ENV`           | `ZEPHYR_OTEL_RECORD_CONTENT`   | 内容录制开关（默认开）                |
+| `LANGFUSE_LOCAL_ENV_FILE`                  | `docker/langfuse/.env`         | 本地 Langfuse 凭据回退来源            |
 
 > **命名说明**：常量名沿用了"角色代号"风格（`GPT_6_LUNA_PRO` 等），但实际值是百炼网关的 Qwen 系列。修改时注意 `TaskMemoryManager` 的 embedding 模型也引用了 `TEXT_EMBEDDING_3_SMALL_MODEL`，改动需同步调用点。
 

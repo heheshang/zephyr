@@ -50,16 +50,16 @@ impl Agent {
     /// 会直接影响按名称转移和 `Arc` 的生命周期。
     pub fn set_sub_agents(self: &Arc<Self>, sub_agents: Vec<Arc<Agent>>) -> anyhow::Result<()> {
         if self.sub_agents.get().is_some() {
-            anyhow::bail!("agent '{}' already has sub-agents", self.name);
+            anyhow::bail!("agent '{}' already has sub-agents", self.name());
         }
 
         let mut direct_names = HashSet::new();
         for sub in &sub_agents {
-            if !direct_names.insert(sub.name.clone()) {
-                anyhow::bail!("duplicate sub-agent name: '{}'", sub.name);
+            if !direct_names.insert(sub.name().to_owned()) {
+                anyhow::bail!("duplicate sub-agent name: '{}'", sub.name());
             }
             if Arc::ptr_eq(sub, self) {
-                anyhow::bail!("agent '{}' cannot be its own sub-agent", self.name);
+                anyhow::bail!("agent '{}' cannot be its own sub-agent", self.name());
             }
         }
 
@@ -69,7 +69,7 @@ impl Agent {
             if sub.parent.get().is_some() {
                 anyhow::bail!(
                     "agent '{}' already has a parent; an agent can only appear once in the tree",
-                    sub.name
+                    sub.name()
                 );
             }
         }
@@ -85,8 +85,8 @@ impl Agent {
             if sub.contains_agent(Arc::as_ptr(self)) {
                 anyhow::bail!(
                     "cannot attach '{}' under '{}': it would create a cycle",
-                    sub.name,
-                    self.name
+                    sub.name(),
+                    self.name()
                 );
             }
             sub.collect_names(&mut names)?;
@@ -94,7 +94,7 @@ impl Agent {
 
         self.sub_agents
             .set(sub_agents.clone())
-            .map_err(|_| anyhow::anyhow!("agent '{}' already has sub-agents", self.name))?;
+            .map_err(|_| anyhow::anyhow!("agent '{}' already has sub-agents", self.name()))?;
 
         let parent = Arc::downgrade(self);
         for sub in sub_agents {
@@ -124,7 +124,7 @@ impl Agent {
         if let Some(parent) = self.parent() {
             targets.push(parent.clone());
 
-            if !self.disallow_transfer_to_peers {
+            if !self.disallow_transfer_to_peers() {
                 for sibling in parent.sub_agents() {
                     if !std::ptr::eq(sibling.as_ref(), self) {
                         targets.push(sibling.clone());
@@ -136,7 +136,7 @@ impl Agent {
         // 理论上树结构已经保证不会重复；这里仍按名称去重，
         // 保证生成的 enum 中不会出现重复值。
         let mut seen = HashSet::new();
-        targets.retain(|agent| seen.insert(agent.name.clone()));
+        targets.retain(|agent| seen.insert(agent.name().to_owned()));
         targets
     }
 
@@ -147,22 +147,22 @@ impl Agent {
     pub fn find_transfer_target(&self, name: &str) -> Option<Arc<Agent>> {
         self.transfer_targets()
             .into_iter()
-            .find(|agent| agent.name == name)
+            .find(|agent| agent.name() == name)
     }
 
     /// 递归收集这棵子树里的所有 agent 名字。
     fn collect_names(&self, names: &mut HashMap<String, usize>) -> anyhow::Result<()> {
         let ptr = self as *const Agent as usize;
-        if let Some(existing) = names.get(&self.name) {
+        if let Some(existing) = names.get(self.name()) {
             if *existing == ptr {
                 anyhow::bail!(
                     "agent '{}' appears more than once in the agent tree",
-                    self.name
+                    self.name()
                 );
             }
-            anyhow::bail!("duplicate agent name '{}' in agent tree", self.name);
+            anyhow::bail!("duplicate agent name '{}' in agent tree", self.name());
         }
-        names.insert(self.name.clone(), ptr);
+        names.insert(self.name().to_owned(), ptr);
 
         for sub in self.sub_agents() {
             sub.collect_names(names)?;
@@ -199,7 +199,7 @@ mod tests {
     }
 
     fn names(agents: &[Arc<Agent>]) -> Vec<String> {
-        agents.iter().map(|agent| agent.name.clone()).collect()
+        agents.iter().map(|agent| agent.name().to_owned()).collect()
     }
 
     #[test]

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 use zephyr::{
     agent::model::Agent,
-    constant::{FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL},
+    constant::GPT_6_LUNA_PRO_MODEL,
     llm::llm_answer::TextAnswer,
-    tool::{build_toolbox, final_answer::FinalAnswerTool},
+    tool::{build_toolbox, failing_tools::AlwaysFailingWikipediaTool, final_answer::FinalAnswerTool},
 };
 
 const INSTRUCTIONS: &str = "\
@@ -30,12 +30,12 @@ async fn main() -> anyhow::Result<()> {
 
     let mut toolbox = build_toolbox().await?;
 
-    toolbox.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<TextAnswer>::new()),
-    );
+    toolbox.insert(Box::new(FinalAnswerTool::<TextAnswer>::new()));
+    // 这个示例要演示"工具失败后如何反思"，所以**显式**插入那个必然失败的
+    // 工具。它不在 `build_basic_toolbox` 里——生产路径不该带上它。
+    toolbox.insert(Box::new(AlwaysFailingWikipediaTool));
 
-    tracing::info!("tools: {:?}", toolbox.keys().collect::<Vec<_>>());
+    tracing::info!("tools: {:?}", toolbox.names());
 
     let agent = Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),

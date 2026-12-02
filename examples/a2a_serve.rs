@@ -93,6 +93,27 @@ async fn main() -> anyhow::Result<()> {
     let (host, port, token) = parse_args()?;
 
     // ============================================================
+    // STEP 0: 采集层（可选能力，失败只降级不报错）
+    // ============================================================
+    //
+    // 观测器必须在 agent 树构造**之前**拿到——它是 agent 的一个字段，
+    // agent 一旦建好就固定了。晚一步注入，agent 会带上默认的
+    // `NullObserver`，所有 span 都会消失。
+    //
+    // 采集层默认开启；缺 Langfuse 凭据时它会静默降级为"不记录"，
+    // 不影响本示例的 A2A 协议流程。
+    let evaluator = zephyr::app::evaluation::Evaluator::init(None, None)?;
+    let observer = evaluator.observer();
+    println!(
+        "采集层: OTLP 导出 {}",
+        if evaluator.is_exporting() {
+            "已开启（span → Langfuse）"
+        } else {
+            "未开启（凭据缺失或已关闭）"
+        }
+    );
+
+    // ============================================================
     // STEP 1: 装配 agent 树（与 src/main.rs 保持一致的结构）
     // ============================================================
     println!("\n========== STEP 1: 装配 agent 树 ==========\n");
@@ -105,24 +126,22 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let mut available_tools = available_tools;
-    // 这个工具是镜像里故意失败的演示工具，对外服务不需要。
-    available_tools.remove("get_wikipedia_page");
 
-    // 工具按专长拆分到各子 agent。
+    // 工具按专长拆分到各子 agent（把工具**搬**进专家箱，不复制）。
     let mut math_tools = ToolBox::new();
     if let Some(calculator) = available_tools.remove("calculator") {
-        math_tools.insert("calculator".to_owned(), calculator);
+        math_tools.insert(calculator);
     }
 
     let mut researcher_tools = ToolBox::new();
     if let Some(web_search) = available_tools.remove("web_search") {
-        researcher_tools.insert("web_search".to_owned(), web_search);
+        researcher_tools.insert(web_search);
     }
-    researcher_tools.insert("github_stars".to_owned(), Box::new(GithubStarsTool));
+    researcher_tools.insert(Box::new(GithubStarsTool));
 
     let mut coder_tools = ToolBox::new();
-    coder_tools.insert("read_file".to_owned(), Box::new(ReadFileTool));
-    coder_tools.insert("list_file".to_owned(), Box::new(ListFileTool));
+    coder_tools.insert(Box::new(ReadFileTool));
+    coder_tools.insert(Box::new(ListFileTool));
 
     let optimizer = Arc::new(ContextOptimizer::new(GPT_6_LUNA_PRO_MODEL));
     let search_compressor = Arc::new(SearchCompressor);
@@ -135,6 +154,7 @@ async fn main() -> anyhow::Result<()> {
             RESEARCHER_INSTRUCTIONS,
             researcher_tools,
             12,
+            observer.clone(),
         )
         .with_before_llm_callbacks(optimizer.clone())
         .with_after_tool_callbacks(search_compressor.clone()),
@@ -142,9 +162,16 @@ async fn main() -> anyhow::Result<()> {
 
     // math：数学计算专家
     let math = Arc::new(
-        make_agent("math", "数学计算专家", MATH_INSTRUCTIONS, math_tools, 6)
-            .with_before_llm_callbacks(optimizer.clone())
-            .with_after_tool_callbacks(search_compressor.clone()),
+        make_agent(
+            "math",
+            "数学计算专家",
+            MATH_INSTRUCTIONS,
+            math_tools,
+            6,
+            observer.clone(),
+        )
+        .with_before_llm_callbacks(optimizer.clone())
+        .with_after_tool_callbacks(search_compressor.clone()),
     );
 
     // coder：代码与沙箱专家
@@ -155,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
             CODER_INSTRUCTIONS,
             coder_tools,
             12,
+            observer.clone(),
         )
         .with_before_llm_callbacks(optimizer.clone())
         .with_after_tool_callbacks(search_compressor.clone()),
@@ -168,6 +196,7 @@ async fn main() -> anyhow::Result<()> {
             ROOT_INSTRUCTIONS,
             available_tools,
             24,
+            observer.clone(),
         )
         .with_before_llm_callbacks(optimizer)
         .with_after_tool_callbacks(search_compressor),
@@ -227,7 +256,7 @@ async fn main() -> anyhow::Result<()> {
         root.clone(),
         card.clone(),
         Arc::new(zephyr::a2a::task_store::InMemoryTaskStore::new()),
-        root.session_manager.clone(),
+        root.session_manager().clone(),
     );
 
     if !token.is_empty() {
@@ -254,6 +283,10 @@ async fn main() -> anyhow::Result<()> {
 
     // 服务端会一直运行，直到进程被终止。
     server.serve(addr).await?;
+
+    // 进程退出前冲刷未导出的 span——批量处理器有自己的调度延迟，
+    // 不 flush 的话最后几个 span 会随进程一起消失。
+    evaluator.shutdown();
 
     Ok(())
 }
@@ -307,6 +340,7 @@ fn make_agent(
     instructions: &str,
     toolbox: ToolBox,
     max_steps: usize,
+    observer: zephyr::agent::observer::SharedObserver,
 ) -> Agent {
     Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),
@@ -316,6 +350,9 @@ fn make_agent(
     .with_name(name.to_owned())
     .with_description(description.to_owned())
     .with_max_steps(max_steps)
+    // 观测器必须在 agent 建好之前注入——它是 agent 的一个字段，
+    // 建好之后就固定了。漏挂会让所有 span 消失（走默认的 NullObserver）。
+    .with_observer(observer)
 }
 
 const ROOT_INSTRUCTIONS: &str = "\

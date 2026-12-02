@@ -152,7 +152,7 @@ pub async fn run_agent(
                         .session
                         .events
                         .last()
-                        .map_or_else(|| state.agent.name.clone(), |event| event.author.clone()),
+                        .map_or_else(|| state.agent.name().to_owned(), |event| event.author.clone()),
                 ),
             );
             artifact.metadata = Some(metadata);

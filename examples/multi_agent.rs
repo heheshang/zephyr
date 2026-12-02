@@ -50,7 +50,7 @@ use zephyr::{
         context::ExecutionContext,
         model::{Agent, AgentResult, AgentStatus},
     },
-    constant::{FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL},
+    constant::GPT_6_LUNA_PRO_MODEL,
     multi_agent::{
         node::AgentNode,
         workflow::{
@@ -79,7 +79,7 @@ fn make_agent(name: &str, instructions: &str, toolbox: ToolBox, max_steps: usize
 async fn new_root_context(agent: &Agent) -> anyhow::Result<ExecutionContext> {
     let session_id = Uuid::new_v4().to_string();
     let session = agent
-        .session_manager
+        .session_manager()
         .get_or_create(&session_id, None)
         .await?;
     Ok(ExecutionContext::new(session))
@@ -142,10 +142,7 @@ async fn run_sequential_demo(prompt: Option<String>) -> anyhow::Result<()> {
 
     // Only the researcher gets real tools (search etc.).
     let researcher_tools = build_toolbox().await?;
-    tracing::info!(
-        "researcher tools: {:?}",
-        researcher_tools.keys().collect::<Vec<_>>()
-    );
+    tracing::info!("researcher tools: {:?}", researcher_tools.names());
 
     let researcher = make_agent("researcher", RESEARCHER_INSTRUCTIONS, researcher_tools, 8);
     let writer = make_agent("writer", WRITER_INSTRUCTIONS, ToolBox::new(), 3);
@@ -242,10 +239,7 @@ async fn run_loop_demo(prompt: Option<String>) -> anyhow::Result<()> {
     let writer = make_agent("writer", LOOP_WRITER_INSTRUCTIONS, ToolBox::new(), 3);
 
     let mut reviewer_tools = ToolBox::new();
-    reviewer_tools.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<Review>::new()),
-    );
+    reviewer_tools.insert(Box::new(FinalAnswerTool::<Review>::new()));
     let reviewer = make_agent("reviewer", LOOP_REVIEWER_INSTRUCTIONS, reviewer_tools, 3);
 
     let context = new_root_context(&writer).await?;
@@ -328,10 +322,7 @@ async fn run_composite_demo(prompt: Option<String>) -> anyhow::Result<()> {
     // Stage 3: write / review loop.
     let writer = make_agent("writer", REPORT_WRITER_INSTRUCTIONS, ToolBox::new(), 3);
     let mut reviewer_tools = ToolBox::new();
-    reviewer_tools.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<Review>::new()),
-    );
+    reviewer_tools.insert(Box::new(FinalAnswerTool::<Review>::new()));
     let reviewer = make_agent("reviewer", REPORT_REVIEWER_INSTRUCTIONS, reviewer_tools, 3);
     let revision = LoopWorkflow::new(
         vec![Arc::new(writer) as Arc<dyn AgentNode>, Arc::new(reviewer)],
@@ -408,8 +399,8 @@ async fn run_agent_tool_demo(prompt: Option<String>) -> anyhow::Result<()> {
 
     // 1) 研究专员:github_stars 精确取数,web_search 只补充背景。
     let mut researcher_tools = ToolBox::new();
-    researcher_tools.insert("github_stars".to_owned(), Box::new(GithubStarsTool));
-    researcher_tools.insert("web_search".to_owned(), Box::new(WebSearchTool));
+    researcher_tools.insert(Box::new(GithubStarsTool));
+    researcher_tools.insert(Box::new(WebSearchTool));
     let researcher = Arc::new(
         make_agent(
             "researcher",
@@ -442,14 +433,11 @@ async fn run_agent_tool_demo(prompt: Option<String>) -> anyhow::Result<()> {
     // 3) 协调员:普通 toolbox,只是把两个 Agent 包装成 Tool。
     //    子代理内部需要确认的工具(如 execute_python)由 AgentTool 自动批准。
     let mut orchestrator_tools = ToolBox::new();
-    orchestrator_tools.insert(
-        "researcher".to_owned(),
-        Box::new(AgentTool::new(researcher)),
-    );
-    orchestrator_tools.insert(
-        "coder".to_owned(),
-        Box::new(AgentTool::new(coder).with_auto_approve_child_tools(true)),
-    );
+    // 工具名取自被包装 agent 的名字（`AgentTool::name` 返回 agent 名）。
+    orchestrator_tools.insert(Box::new(AgentTool::new(researcher)));
+    orchestrator_tools.insert(Box::new(
+        AgentTool::new(coder).with_auto_approve_child_tools(true),
+    ));
 
     let orchestrator = make_agent(
         "coordinator",
@@ -514,7 +502,7 @@ async fn run_transfer_demo(prompt: Option<String>) -> anyhow::Result<()> {
 
     // 数学专家：只带 calculator。
     let mut math_tools = ToolBox::new();
-    math_tools.insert("calculator".to_owned(), Box::new(CalculatorTool));
+    math_tools.insert(Box::new(CalculatorTool));
     let math = Arc::new(
         make_agent("math", TRANSFER_MATH_INSTRUCTIONS, math_tools, 5)
             .with_description("数学计算专家。适合算术、单位换算、数据分析等需要精确计算的请求。"),
@@ -522,7 +510,7 @@ async fn run_transfer_demo(prompt: Option<String>) -> anyhow::Result<()> {
 
     // 检索专家：只带 web_search。
     let mut search_tools = ToolBox::new();
-    search_tools.insert("web_search".to_owned(), Box::new(WebSearchTool));
+    search_tools.insert(Box::new(WebSearchTool));
     let search = Arc::new(
         make_agent("search", TRANSFER_SEARCH_INSTRUCTIONS, search_tools, 5)
             .with_description("资料检索专家。适合需要最新事实、新闻、来源或联网查证的请求。"),

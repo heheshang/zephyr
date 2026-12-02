@@ -27,14 +27,14 @@ impl Agent {
                         continue;
                     }
 
-                    if let Some(tool) = self.toolbox.get(&tool_call.function.name)
+                    if let Some(tool) = self.toolbox().get(&tool_call.function.name)
                         && tool.requires_confirmation()
                     {
                         let arguments = serde_json::from_str(&tool_call.function.arguments)
                             .unwrap_or(serde_json::Value::Null);
                         context.session.add_event(AgentEvent::new(
                             context.execution_id.clone(),
-                            self.name.clone(),
+                            self.name().to_owned(),
                             vec![ContentItem::ToolCall(ToolCall::new(
                                 tool_call.id.clone(),
                                 tool_call.function.name.clone(),
@@ -53,7 +53,7 @@ impl Agent {
                     tracing::info!("Custom tool call not implemented");
                     context.session.add_event(AgentEvent::new(
                         context.execution_id.clone(),
-                        self.name.clone(),
+                        self.name().to_owned(),
                         vec![ContentItem::ToolResult(ToolResult::new(
                             custom_tool_call.id.clone(),
                             custom_tool_call.custom_tool.name.clone(),
@@ -84,7 +84,7 @@ impl Agent {
 
         context.session.add_event(AgentEvent::new(
             context.execution_id.clone(),
-            self.name.clone(),
+            self.name().to_owned(),
             vec![ContentItem::ToolCall(ToolCall::new(
                 tool_call_id.clone(),
                 TRANSFER_TOOL_NAME.to_owned(),
@@ -94,7 +94,7 @@ impl Agent {
 
         tracing::info!(
             "Transfer request ({tool_call_id}) from {}: {args_json}",
-            self.name
+            self.name()
         );
 
         // 每次调用都根据当前 agent 树生成工具，确保 parent/sibling 关系
@@ -110,10 +110,14 @@ impl Agent {
                         ToolResultStatus::Success,
                     )
                 } else {
-                    tracing::info!("Transfer accepted: {} -> {}", self.name, target.name);
-                    context.transfer_to = Some(target.name.clone());
+                    tracing::info!(
+                        "Transfer accepted: {} -> {}",
+                        self.name(),
+                        target.name()
+                    );
+                    context.transfer_to = Some(target.name().to_owned());
                     (
-                        format!("Transferring to {}...", target.name),
+                        format!("Transferring to {}...", target.name()),
                         ToolResultStatus::Success,
                     )
                 }
@@ -123,7 +127,7 @@ impl Agent {
 
         context.session.add_event(AgentEvent::new(
             context.execution_id.clone(),
-            self.name.clone(),
+            self.name().to_owned(),
             vec![ContentItem::ToolResult(ToolResult::new(
                 tool_call_id,
                 TRANSFER_TOOL_NAME.to_owned(),
@@ -155,7 +159,7 @@ impl Agent {
 
         context.session.add_event(AgentEvent::new(
             context.execution_id.clone(),
-            self.name.clone(),
+            self.name().to_owned(),
             vec![ContentItem::ToolCall(ToolCall::new(
                 tool_call_id.clone(),
                 tool_name.clone(),
@@ -176,9 +180,9 @@ impl Agent {
         //
         // 作用域对象在 Drop 时自动结束 span，因此下面两条分支
         // （before-callback 短路 / 正常执行）都不必显式收尾。
-        let mut scope =
-            self.observer
-                .start_tool(&context.observer, &tool_call_id, &tool_name, &arguments);
+        let mut scope = self
+            .observer()
+            .start_tool(&context.observer, &tool_call_id, &tool_name, &arguments);
 
         // 工具执行：与"审批后执行"共用同一份逻辑，
         // 保证两条路径给模型看到的错误措辞一致。
@@ -186,7 +190,7 @@ impl Agent {
 
         tracing::info!("Tool call result ({tool_call_id}): {content}");
         let mut after_callback_result = None;
-        for callback in self.after_tool_callbacks.iter() {
+        for callback in self.after_tool_callbacks() {
             after_callback_result = callback.call(context, tool_call, &content).await;
             if after_callback_result.is_some() {
                 break;
@@ -200,7 +204,7 @@ impl Agent {
 
         context.session.add_event(AgentEvent::new(
             context.execution_id.clone(),
-            self.name.clone(),
+            self.name().to_owned(),
             vec![ContentItem::ToolResult(ToolResult::new(
                 tool_call_id.clone(),
                 tool_name.clone(),

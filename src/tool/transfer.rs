@@ -46,14 +46,14 @@ impl TransferTool {
     /// `targets` 为空时不应该调用本函数；调用方应先检查，
     /// 因为没有目标时不需要向 LLM 暴露转移工具。
     pub fn new(targets: Vec<Arc<Agent>>) -> Self {
-        let target_names: Vec<String> = targets.iter().map(|agent| agent.name.clone()).collect();
+        let target_names: Vec<String> = targets.iter().map(|agent| agent.name().to_owned()).collect();
 
         let mut agent_lines = Vec::with_capacity(targets.len());
         for agent in &targets {
             agent_lines.push(format!(
                 "  - {}: {}",
-                agent.name,
-                summarize_agent(&agent.description, &agent.instructions)
+                agent.name(),
+                summarize_agent(agent.description(), agent.instructions())
             ));
         }
 
@@ -101,7 +101,7 @@ impl TransferTool {
 
         self.targets
             .iter()
-            .find(|agent| agent.name == args.agent_name)
+            .find(|agent| agent.name() == args.agent_name)
             .cloned()
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -135,7 +135,7 @@ impl Tool for TransferTool {
         // 这个返回值只是为了保持 Tool 接口完整。真正的转移由
         // `Agent::act_all` 拦截并写入 ExecutionContext::transfer_to。
         let target = self.resolve(args_json)?;
-        Ok(format!("Transferring to {}...", target.name))
+        Ok(format!("Transferring to {}...", target.name()))
     }
 }
 
@@ -208,7 +208,7 @@ mod tests {
         let tool = TransferTool::new(router.transfer_targets());
 
         let target = tool.resolve(r#"{"agent_name":"math"}"#).unwrap();
-        assert_eq!(target.name, "math");
+        assert_eq!(target.name(), "math");
 
         let err = match tool.resolve(r#"{"agent_name":"nobody"}"#) {
             Ok(_) => panic!("unexpected transfer target"),

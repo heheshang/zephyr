@@ -6,7 +6,7 @@ use crate::agent::{
     model::{Agent, AgentResult, AgentStatus},
     observer::AgentOutcome,
     runtime::step::StepResult,
-    tool_confirmation::ToolConfirmation,
+    tool_confirmation::{self, ToolConfirmation},
 };
 
 pub mod act;
@@ -40,10 +40,10 @@ impl Agent {
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
         // 建立 agent 作用域：实现方会把新 span 的父上下文写回
         // `context.observer`，后续 chat / tool 就挂在它下面。
-        let mut scope = self.observer.start_agent(
+        let mut scope = self.observer().start_agent(
             &mut context.observer,
             &context.session.session_id,
-            &self.name,
+            self.name(),
         );
 
         // trace id 由作用域对象携带：OTel 启用时是真实 trace id，
@@ -79,10 +79,10 @@ impl Agent {
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
         let client = async_openai::Client::new();
         loop {
-            if context.current_step >= self.max_steps {
+            if context.current_step >= self.max_steps() {
                 anyhow::bail!(
                     "Agent exceeded the maximum of {} steps without a final answer",
-                    self.max_steps
+                    self.max_steps()
                 );
             }
 
@@ -94,7 +94,9 @@ impl Agent {
                     // transfer，当前 agent 必须先处理审批，否则 pending 会
                     // 留在错误的 agent 上。
                     if !context.session.pending_tool_calls.is_empty() {
-                        self.session_manager.save(context.session.clone()).await?;
+                        self.session_manager()
+                            .save(context.session.clone())
+                            .await?;
                         return Ok(AgentResult::new(
                             None,
                             context.clone(),
@@ -116,11 +118,11 @@ impl Agent {
                             self.find_transfer_target(&target_name).ok_or_else(|| {
                                 anyhow::anyhow!(
                                     "agent '{}' cannot transfer to '{}'; allowed targets: {:?}",
-                                    self.name,
+                                    self.name(),
                                     target_name,
                                     self.transfer_targets()
                                         .iter()
-                                        .map(|agent| agent.name.clone())
+                                        .map(|agent| agent.name().to_owned())
                                         .collect::<Vec<_>>()
                                 )
                             })?;
@@ -130,24 +132,26 @@ impl Agent {
                         context.transfer_count += 1;
                         context
                             .transfer_history
-                            .push(format!("{} -> {}", self.name, next_agent.name));
+                            .push(format!("{} -> {}", self.name(), next_agent.name()));
 
                         tracing::info!(
                             "Transferring control: {} -> {} (handoff #{})",
-                            self.name,
-                            next_agent.name,
+                            self.name(),
+                            next_agent.name(),
                             context.transfer_count
                         );
 
                         // 交接前保存一次，避免接手的 agent 中途失败时丢失会话。
-                        self.session_manager.save(context.session.clone()).await?;
+                        self.session_manager()
+                            .save(context.session.clone())
+                            .await?;
 
                         // 转移是一个**子调用**：在当前作用域之下开一个新的
                         // `invoke_agent` 作用域，让 trace 树如实反映调用关系。
-                        let mut scope = self.observer.start_agent(
+                        let mut scope = self.observer().start_agent(
                             &mut context.observer,
                             &context.session.session_id,
-                            &next_agent.name,
+                            next_agent.name(),
                         );
 
                         // 克隆发生在 start_agent **之后**——这样克隆出的
@@ -179,7 +183,9 @@ impl Agent {
                     } else {
                         serde_json::Value::String(final_result)
                     };
-                    self.session_manager.save(context.session.clone()).await?;
+                    self.session_manager()
+                        .save(context.session.clone())
+                        .await?;
                     return Ok(AgentResult::new(
                         Some(value),
                         context.clone(),
@@ -190,27 +196,27 @@ impl Agent {
         }
     }
 
-    /// 原来的 run 现在是薄包装：创建上下文 → 加入用户消息 → 调用 run_in_context。
+    /// 跑一次完整对话：创建上下文 → 加入用户消息 → 调用 `run_in_context`。
+    ///
+    /// # 为什么库层不打印
+    ///
+    /// 终端输出属于**应用层**职责。`src/agent/` 是库，
+    /// 在这里 `println!` 会让库无法在非终端环境（服务化、测试、嵌入）
+    /// 里安静地使用。需要终端回显的调用方自行打印。
     pub async fn run<T: DeserializeOwned>(
         &self,
         user_prompt: &str,
         session_id: &str,
         tool_confirmations: Option<Vec<ToolConfirmation>>,
     ) -> anyhow::Result<AgentResult<T>> {
-        let session = self.session_manager.get_or_create(session_id, None).await?;
+        let session = self.session_manager().get_or_create(session_id, None).await?;
         let mut context = ExecutionContext::new(session);
 
         push_user_message(&mut context, user_prompt);
 
         if let Some(confirmations) = tool_confirmations {
-            let value = serde_json::to_value(&confirmations)?;
-            context
-                .session
-                .state
-                .insert("tool_confirmations".to_string(), value);
+            tool_confirmation::set_tool_confirmations(&mut context.session, &confirmations)?;
         }
-
-        println!("You> {user_prompt}");
 
         let result = self.run_in_context(context).await?;
 

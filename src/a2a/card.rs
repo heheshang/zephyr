@@ -207,21 +207,21 @@ impl AgentCard {
         url: impl Into<String>,
         version: impl Into<String>,
     ) -> Self {
-        let description = if agent.description.trim().is_empty() {
+        let description = if agent.description().trim().is_empty() {
             agent
-                .instructions
+                .instructions()
                 .first()
                 .and_then(|instruction| instruction.lines().next())
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("{} agent", agent.name))
+                .unwrap_or_else(|| format!("{} agent", agent.name()))
         } else {
-            agent.description.clone()
+            agent.description().to_owned()
         };
 
         Self {
-            name: agent.name.clone(),
+            name: agent.name().to_owned(),
             description,
             supported_interfaces: vec![AgentInterface::jsonrpc(url)],
             provider: None,
@@ -243,9 +243,38 @@ mod tests {
     use super::*;
     use crate::{
         agent::model::Agent,
-        tool::{ToolBox, calculator::CalculatorTool},
+        tool::{Tool, ToolBox, calculator::CalculatorTool},
     };
     use std::sync::Arc;
+
+    /// 只关心**名字**的测试工具。
+    ///
+    /// `ToolBox` 以工具自己的名字为键，所以要构造多个同名工具
+    /// 是不可能的——这里用一个带名字的壳来生成不同名字的工具。
+    struct NamedTool(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for NamedTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn description(&self) -> &str {
+            "a test tool"
+        }
+
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "properties": {}})
+        }
+
+        async fn execute(
+            &self,
+            _args: &str,
+            _ctx: &crate::agent::context::ExecutionContext,
+        ) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+    }
 
     #[test]
     fn card_serializes_with_camel_case_keys() {
@@ -320,7 +349,7 @@ mod tests {
     #[test]
     fn card_from_agent_maps_tools_to_capability_skills() {
         let mut toolbox = ToolBox::new();
-        toolbox.insert("calculator".to_owned(), Box::new(CalculatorTool));
+        toolbox.insert(Box::new(CalculatorTool));
 
         let agent = Agent::new(
             "test-model".to_owned(),
@@ -372,14 +401,15 @@ mod tests {
     #[test]
     fn card_from_agent_produces_stable_skill_order() {
         let mut toolbox = ToolBox::new();
-        toolbox.insert("zeta".to_owned(), Box::new(CalculatorTool));
-        toolbox.insert("alpha".to_owned(), Box::new(CalculatorTool));
+        toolbox.insert(Box::new(NamedTool("zeta")));
+        toolbox.insert(Box::new(NamedTool("alpha")));
 
         let agent = Agent::new("test-model".to_owned(), vec![], Arc::new(toolbox))
             .with_name("stable".to_owned());
 
         let card = AgentCard::from_agent(&agent, "https://x.test/a2a", "1.0.0");
         let ids: Vec<&str> = card.skills.iter().map(|s| s.id.as_str()).collect();
+        // 工具箱是 HashMap，遍历顺序随机；卡片必须按名字排序后稳定输出。
         assert_eq!(ids, ["stable-tool-alpha", "stable-tool-zeta"]);
     }
 

@@ -151,7 +151,7 @@ impl A2AServer {
 
         // agent 与服务端共享同一个 session manager，
         // 这样 A2A 的 contextId 与 agent 的 session_id 指向同一份会话。
-        let session_manager: Arc<dyn SessionManager> = agent.session_manager.clone();
+        let session_manager: Arc<dyn SessionManager> = agent.session_manager().clone();
 
         Ok(Self::new(Arc::new(A2AServerState::new(
             agent,

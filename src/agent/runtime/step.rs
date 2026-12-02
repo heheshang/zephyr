@@ -34,7 +34,7 @@ impl Agent {
             tracing::debug!("assistant content: {content}");
             context.session.add_event(AgentEvent::new(
                 context.execution_id.clone(),
-                self.name.clone(),
+                self.name().to_owned(),
                 vec![ContentItem::Message(Message::new(
                     "assistant".to_owned(),
                     content.clone(),

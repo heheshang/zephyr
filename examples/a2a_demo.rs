@@ -218,17 +218,14 @@ async fn main() -> anyhow::Result<()> {
     println!("\n========== STEP 4: 远端 agent 作为本地工具被委派 ==========\n");
 
     let mut toolbox = build_basic_toolbox();
-    toolbox.insert(
-        zephyr::constant::FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<TextAnswer>::new()),
-    );
+    toolbox.insert(Box::new(FinalAnswerTool::<TextAnswer>::new()));
 
     // A2ATool 把远端 A2A agent 变成一个普通工具：协调员只看到
     // 名称、描述和参数，看不到远端的内部过程。
     let remote_tool = A2ATool::new(A2AClient::discover(&base_url).await?)
         .with_name("expert")
         .with_description("远程专家 agent，适合回答需要专业判断的问题");
-    toolbox.insert("expert".to_owned(), Box::new(remote_tool));
+    toolbox.insert(Box::new(remote_tool));
 
     let coordinator = Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),

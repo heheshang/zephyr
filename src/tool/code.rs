@@ -14,7 +14,7 @@ use crate::sandbox::bridge::{SandboxTool, sandbox_tools_prompt};
 use crate::sandbox::config::{CodeExecutionSettings, settings_from};
 use crate::sandbox::podman::{PodmanConfig, PodmanSandbox};
 use crate::skill::{discover_skills, generate_skills_prompt};
-use crate::tool::{Tool, ToolBox};
+use crate::tool::ToolBox;
 
 /// Host functions that sandboxed Python code may call.
 pub fn sandbox_tool_set() -> Vec<Arc<dyn SandboxTool>> {
@@ -41,14 +41,14 @@ pub async fn register_code_tools(toolbox: &mut ToolBox) -> anyhow::Result<String
         Arc::new(PodmanSandbox::start_with_tools(cfg, tools.clone()).await?);
 
     let python = ExecutePythonTool::new(sandbox.clone());
-    toolbox.insert(python.name().to_owned(), Box::new(python));
+    toolbox.insert(Box::new(python));
 
     let bash = BashTool::new(sandbox.clone());
-    toolbox.insert(bash.name().to_owned(), Box::new(bash));
+    toolbox.insert(Box::new(bash));
 
     if let Some(root) = upload_root {
         let upload = UploadFileTool::new(sandbox.clone(), UploadPolicy { allowed_root: root });
-        toolbox.insert(upload.name().to_owned(), Box::new(upload));
+        toolbox.insert(Box::new(upload));
     }
     let skills = skills_dir
         .as_deref()

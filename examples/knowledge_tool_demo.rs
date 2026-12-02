@@ -10,7 +10,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 use zephyr::{
     agent::model::Agent,
-    constant::{FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, TEXT_EMBEDDING_3_SMALL_MODEL},
+    constant::{GPT_6_LUNA_PRO_MODEL, TEXT_EMBEDDING_3_SMALL_MODEL},
     knowledge::knowledge_base::KnowledgeBaseManager,
     llm::llm_answer::TextAnswer,
     tool::{
@@ -65,18 +65,9 @@ async fn main() -> anyhow::Result<()> {
     // STEP 2: 装配工具
     // ============================================================
     let mut toolbox = ToolBox::new();
-    toolbox.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<TextAnswer>::new()),
-    );
-    toolbox.insert(
-        "search_knowledge".to_owned(),
-        Box::new(SearchKnowledgeTool::new(manager.clone())),
-    );
-    toolbox.insert(
-        "add_knowledge".to_owned(),
-        Box::new(AddKnowledgeTool::new(manager.clone())),
-    );
+    toolbox.insert(Box::new(FinalAnswerTool::<TextAnswer>::new()));
+    toolbox.insert(Box::new(SearchKnowledgeTool::new(manager.clone())));
+    toolbox.insert(Box::new(AddKnowledgeTool::new(manager.clone())));
 
     let agent = Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),

@@ -17,10 +17,11 @@
 //! 组装（`builder`）、A2A 集成（`a2a`）、回合执行（`turn`）、
 //! 命令处理（`commands`）、渲染（`render`）、提示词（`prompts`）。
 
-use std::io::{self, IsTerminal, Write};
+use std::io;
 
 use zephyr::app::{
-    build_app, commands::handle_command, help::HELP, render::render_markdown, turn::run_turn,
+    build_app, commands::handle_command, help::HELP, input::read_input, render::render_markdown,
+    turn::run_turn,
 };
 
 #[tokio::main]
@@ -85,43 +86,4 @@ async fn main() -> anyhow::Result<()> {
 
     println!("\nbye.");
     Ok(())
-}
-
-/// 读取一行用户输入。
-///
-/// 以 `\` 结尾表示续行（多行输入拼成一次提问）。
-fn read_input() -> anyhow::Result<Option<String>> {
-    let mut buffer = String::new();
-    let terminal = io::stdout().is_terminal();
-
-    loop {
-        if terminal {
-            if buffer.is_empty() {
-                print!("\x1b[1;36myou>\x1b[0m ");
-            } else {
-                print!("\x1b[1;36m...>\x1b[0m ");
-            }
-            io::stdout().flush()?;
-        }
-
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line)? == 0 {
-            if buffer.is_empty() {
-                return Ok(None);
-            }
-            break;
-        }
-
-        let line = line.trim_end_matches(['\r', '\n']);
-        if let Some(prefix) = line.strip_suffix('\\') {
-            buffer.push_str(prefix);
-            buffer.push('\n');
-            continue;
-        }
-
-        buffer.push_str(line);
-        break;
-    }
-
-    Ok(Some(buffer))
 }

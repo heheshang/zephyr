@@ -11,6 +11,7 @@
 //!   ├── builder.rs    ── 组装工具箱、agent 树、可选能力
 //!   ├── prompts.rs    ── 各 agent 的系统提示词
 //!   ├── a2a.rs        ── A2A 配置、服务端启动、远端 peer 发现
+//!   ├── input.rs      ── 终端输入读取
 //!   ├── turn.rs       ── 执行一个用户回合（含工具审批）
 //!   ├── commands.rs   ── 斜杠命令处理
 //!   ├── render.rs     ── 终端渲染（颜色 / Markdown / 横幅）
@@ -40,6 +41,7 @@ pub mod builder;
 pub mod commands;
 pub mod evaluation;
 pub mod help;
+pub mod input;
 pub mod prompts;
 pub mod render;
 pub mod turn;
@@ -59,24 +61,57 @@ pub use builder::build_app;
 ///
 /// 终端横幅与 `/status` 需要如实反映"哪些能力真的可用"，
 /// 因此这里记录的是**探测结果**，而不是"用户请求了什么"。
+///
+/// # 为什么只留这四项
+///
+/// 这里只保留**在 `App` 里找不到对应事实**的能力开关。
+/// 凡是能从 `App` 的其他字段推导出来的，都不重复存一份——
+///
+/// | 能力 | 唯一事实来源 |
+/// |---|---|
+/// | 长期记忆 | `App::memory.is_some()` |
+/// | 文档知识库 | `App::knowledge.is_some()` |
+/// | A2A 服务端 | `App::a2a_addr.is_some()` |
+/// | 远端 A2A peer 数 | `App::a2a_peer_names.len()` |
+///
+/// 重复存储会带来一个具体的坑：`App::memory` 初始化失败时 `None`，
+/// 而 `Features::memory` 忘了同步成 `false`，
+/// 终端就会显示"记忆：on"但实际什么也记不住。
+/// 这种"两份状态不一致"的 bug 编译不报错、测试不报错，只在运行时显形。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Features {
     /// MCP 客户端是否连上了外部 MCP Server。
+    ///
+    /// 没有对应字段可推导：`MCP` 连上与否不影响任何 `App` 字段。
     pub mcp: bool,
     /// 沙箱代码执行是否可用。
+    ///
+    /// 没有对应字段可推导：沙箱是否起来只影响 `coder` 的工具箱内容。
     pub code: bool,
-    /// 长期记忆库是否可用。
-    pub memory: bool,
-    /// 文档知识库是否可用。
-    pub knowledge: bool,
     /// 沙箱里是否发现了技能（skills）。
+    ///
+    /// 没有对应字段可推导：skills 只是一段系统提示词，不是独立能力。
     pub skills: bool,
-    /// A2A 服务端是否已启动。
-    pub a2a_server: bool,
     /// A2A 服务端是否开启了鉴权。
+    ///
+    /// 之所以保留：服务端**没启动**时，"开了鉴权"是误导；
+    /// 因此这个开关只在服务端已启动时才有意义，
+    /// 组合判断由 [`Features::a2a_auth_enabled`] 给出。
     pub a2a_auth: bool,
-    /// 已接入的远端 A2A agent 数量。
-    pub a2a_peers: usize,
+}
+
+impl Features {
+    /// A2A 服务端是否已启动。
+    pub fn a2a_server_enabled(&self, a2a_addr: Option<&String>) -> bool {
+        a2a_addr.is_some()
+    }
+
+    /// A2A 鉴权是否**真的生效**。
+    ///
+    /// 服务端没起时说"已启用鉴权"是误导——没有服务端就没有鉴权可言。
+    pub fn a2a_auth_enabled(&self, a2a_addr: Option<&String>) -> bool {
+        self.a2a_auth && a2a_addr.is_some()
+    }
 }
 
 /// 终端应用的全部运行时状态。

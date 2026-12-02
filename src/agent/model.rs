@@ -14,7 +14,7 @@ use crate::{
         context::ExecutionContext,
         event::{AgentEvent, ContentItem, ToolResult, ToolResultStatus},
         observer::{NullObserver, SharedObserver},
-        tool_confirmation::ToolConfirmation,
+        tool_confirmation::{self, ToolConfirmation},
     },
     constant::{AGENT_NAME, FINAL_ANSWER_TOOL_NAME},
     llm::llm_request::{LlmRequest, ToolChoice},
@@ -22,20 +22,36 @@ use crate::{
     tool::{Tool, ToolBox, transfer::TransferTool},
 };
 
+/// Agent：一个会"想 → 做 → 看结果"的执行单元。
+///
+/// # 字段封装
+///
+/// 字段全部私有，只提供只读访问器。这不是形式主义——builder 接口
+/// （`with_name` / `with_max_steps` / `with_observer` …）承载着若干
+/// **不变量**，公开字段会让这些不变量可以被一句话无声打破：
+///
+/// ```ignore
+/// agent.observer = Arc::new(NullObserver::new());  // span 全部消失，无报错
+/// agent.max_steps = 0;                             // 下一轮立即 bail
+/// ```
+///
+/// 这类改动编译通过、测试通过、运行时静默失效——是最难排查的一类问题。
+/// `observer` 尤其关键：模块文档反复强调"必须在构造 agent 树之前注入"，
+/// 字段公开就意味着这条约定随时可能被无声打破。
 pub struct Agent {
-    pub name: String,
+    name: String,
     /// 这个 agent 能做什么的简短描述。
     ///
     /// 当 agent 被 [`crate::tool::agent_tool::AgentTool`] 包装后，这段文本会
     /// 成为协调员看到的工具描述，因此应该说明**什么时候**该把任务委派给它。
-    pub description: String,
-    pub model: String,
-    pub instructions: Vec<String>,
-    pub toolbox: Arc<ToolBox>,
-    pub max_steps: usize,
-    pub after_tool_callbacks: Vec<Arc<dyn AfterToolCallback>>,
-    pub before_llm_callbacks: Vec<Arc<dyn BeforeLlmCallback>>,
-    pub session_manager: Arc<dyn SessionManager>,
+    description: String,
+    model: String,
+    instructions: Vec<String>,
+    toolbox: Arc<ToolBox>,
+    max_steps: usize,
+    after_tool_callbacks: Vec<Arc<dyn AfterToolCallback>>,
+    before_llm_callbacks: Vec<Arc<dyn BeforeLlmCallback>>,
+    session_manager: Arc<dyn SessionManager>,
 
     /// 观测器：决定"这次运行怎么被记录"。
     ///
@@ -47,10 +63,10 @@ pub struct Agent {
     /// # 注入时机
     ///
     /// 必须在**构造 agent 树之前**就绪：agent 一旦建好，字段就固定了。
-    pub observer: SharedObserver,
+    observer: SharedObserver,
 
     /// 禁止转移到兄弟节点。父节点和子节点不受影响。
-    pub disallow_transfer_to_peers: bool,
+    disallow_transfer_to_peers: bool,
 
     /// 子节点。使用 `OnceLock` 是因为 Rust 里必须先有 `Arc<Self>`，
     /// 才能建立“子节点指向父节点”的弱引用，因此树只能在构造完成后组装。
@@ -80,6 +96,67 @@ impl Agent {
             sub_agents: OnceLock::new(),
             parent: OnceLock::new(),
         }
+    }
+
+    /// agent 名字。
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// agent 的能力描述（给协调员看的委派提示）。
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// 使用的模型名。
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// 系统提示词。
+    pub fn instructions(&self) -> &[String] {
+        &self.instructions
+    }
+
+    /// 工具箱。
+    pub fn toolbox(&self) -> &ToolBox {
+        &self.toolbox
+    }
+
+    /// 单次运行的最大步数。
+    pub fn max_steps(&self) -> usize {
+        self.max_steps
+    }
+
+    /// 工具执行后回调（按注册顺序执行）。
+    pub fn after_tool_callbacks(&self) -> &[Arc<dyn AfterToolCallback>] {
+        &self.after_tool_callbacks
+    }
+
+    /// LLM 调用前回调（按注册顺序执行）。
+    ///
+    /// # 顺序为什么重要
+    ///
+    /// 回调按注册顺序执行，因此"谁先注册谁先跑"。
+    /// 例如记忆注入必须排在上下文压缩**之前**——
+    /// 否则刚注入的内容不计入 token 统计，压缩阈值就失准了。
+    pub fn before_llm_callbacks(&self) -> &[Arc<dyn BeforeLlmCallback>] {
+        &self.before_llm_callbacks
+    }
+
+    /// 会话管理器。
+    pub fn session_manager(&self) -> &Arc<dyn SessionManager> {
+        &self.session_manager
+    }
+
+    /// 观测器。
+    pub fn observer(&self) -> &SharedObserver {
+        &self.observer
+    }
+
+    /// 是否禁止转移到兄弟节点。
+    pub fn disallow_transfer_to_peers(&self) -> bool {
+        self.disallow_transfer_to_peers
     }
 
     pub fn with_name(mut self, name: String) -> Self {
@@ -133,8 +210,9 @@ impl Agent {
         &self,
         context: &mut ExecutionContext,
     ) -> anyhow::Result<LlmRequest> {
+        // 审批结果是一次性数据：取出即清除，避免下一轮重复执行已批过的工具。
         if !context.session.pending_tool_calls.is_empty()
-            && context.session.state.contains_key("tool_confirmations")
+            && tool_confirmation::has_tool_confirmations(&context.session)
         {
             let confirmation_results = self.process_confirmations(context).await?;
 
@@ -147,7 +225,6 @@ impl Agent {
             }
 
             context.session.pending_tool_calls.clear();
-            context.session.state.remove("tool_confirmations");
         }
 
         let tool_choice = if self.has_final_answer_tool() {
@@ -181,17 +258,15 @@ impl Agent {
 
     async fn process_confirmations(
         &self,
-        context: &ExecutionContext,
+        context: &mut ExecutionContext,
     ) -> anyhow::Result<Vec<ContentItem>> {
+        // 审批结果取出即清除：重复执行同一批已批过的工具是明确禁止的。
+        //
+        // 必须**先**取出审批结果再读 `pending_tool_calls`：
+        // 前者需要 `&mut session`，后者是共享借用，两者不能同时存在。
+        let confirmations = tool_confirmation::take_tool_confirmations(&mut context.session)
+            .unwrap_or_default();
         let pending_calls = &context.session.pending_tool_calls;
-        let confirmations: Vec<ToolConfirmation> = serde_json::from_value(
-            context
-                .session
-                .state
-                .get("tool_confirmations")
-                .unwrap()
-                .clone(),
-        )?;
 
         let confirmation_map: HashMap<String, ToolConfirmation> = confirmations
             .into_iter()
@@ -267,7 +342,6 @@ impl Agent {
                 format!("Tool error: unable to get tool: {name} from ToolBox."),
             );
         };
-
         match tool.execute(args_json, context).await {
             Ok(result) => (ToolResultStatus::Success, result),
             Err(err) => (
@@ -280,7 +354,7 @@ impl Agent {
     pub fn tool_definitions(&self) -> Vec<ChatCompletionTools> {
         self.toolbox
             .iter()
-            .filter_map(|t| t.1.definition().ok())
+            .filter_map(|(_, tool)| tool.definition().ok())
             .collect()
     }
 
@@ -304,7 +378,7 @@ impl Agent {
     }
 
     pub fn has_final_answer_tool(&self) -> bool {
-        self.toolbox.contains_key(FINAL_ANSWER_TOOL_NAME)
+        self.toolbox.contains(FINAL_ANSWER_TOOL_NAME)
     }
 }
 

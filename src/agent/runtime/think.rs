@@ -65,7 +65,7 @@ impl Agent {
             }
         };
         let request = CreateChatCompletionRequestArgs::default()
-            .model(self.model.clone())
+            .model(self.model().to_owned())
             .max_tokens(2048u32)
             .tools(tools)
             .tool_choice(tool_choice)
@@ -81,8 +81,8 @@ impl Agent {
         //
         // 作用域对象在 Drop 时自动结束 span——失败路径不需要显式收尾。
         let mut scope = self
-            .observer
-            .start_chat(&context.observer, &self.model, &input_json);
+            .observer()
+            .start_chat(&context.observer, self.model(), &input_json);
 
         let response = match client.chat().create(request).await {
             Ok(response) => response,

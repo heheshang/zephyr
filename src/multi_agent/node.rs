@@ -23,11 +23,11 @@ pub trait AgentNode: Send + Sync {
 #[async_trait::async_trait]
 impl AgentNode for Agent {
     fn name(&self) -> &str {
-        &self.name
+        self.name()
     }
 
     fn description(&self) -> &str {
-        &self.description
+        self.description()
     }
 
     async fn execute(

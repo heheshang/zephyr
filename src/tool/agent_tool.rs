@@ -19,7 +19,7 @@ use crate::{
         context::ExecutionContext,
         model::{Agent, AgentStatus},
         runtime::push_user_message,
-        tool_confirmation::ToolConfirmation,
+        tool_confirmation::{set_tool_confirmations, ToolConfirmation},
     },
     tool::Tool,
 };
@@ -42,14 +42,14 @@ pub struct AgentTool {
 impl AgentTool {
     /// 用默认的 `{ "request": string }` 参数包装 `agent`。
     pub fn new(agent: Arc<Agent>) -> Self {
-        let description = if agent.description.is_empty() {
-            format!("Delegate a task to the '{}' agent.", agent.name)
+        let description = if agent.description().is_empty() {
+            format!("Delegate a task to the '{}' agent.", agent.name())
         } else {
-            agent.description.clone()
+            agent.description().to_owned()
         };
 
         Self {
-            name: agent.name.clone(),
+            name: agent.name().to_owned(),
             description,
             agent,
             parameters: json!({
@@ -97,10 +97,10 @@ impl AgentTool {
     async fn run_child(&self, request: String) -> anyhow::Result<String> {
         // 上下文隔离：新的 session id 意味着父级事件对子代理不可见，
         // 子代理的事件也不会回流到协调员的上下文里。
-        let session_id = format!("{}-{}", self.agent.name, Uuid::new_v4());
+        let session_id = format!("{}-{}", self.agent.name(), Uuid::new_v4());
         let session = self
             .agent
-            .session_manager
+            .session_manager()
             .get_or_create(&session_id, None)
             .await?;
         let mut context = ExecutionContext::new(session);
@@ -116,7 +116,7 @@ impl AgentTool {
                         Some(other) => Ok(other.to_string()),
                         None => anyhow::bail!(
                             "agent '{}' completed without producing an output",
-                            self.agent.name
+                            self.agent.name()
                         ),
                     };
                 }
@@ -141,22 +141,19 @@ impl AgentTool {
                     );
 
                     // 下一步 `prepare_llm_request` 会消费
-                    // `pending_tool_calls` 和 `state["tool_confirmations"]`。
+                    // `pending_tool_calls` 与会话里的审批结果。
                     context = result.context;
-                    context.session.state.insert(
-                        "tool_confirmations".to_owned(),
-                        serde_json::to_value(&confirmations)?,
-                    );
+                    set_tool_confirmations(&mut context.session, &confirmations)?;
                 }
                 AgentStatus::PendingConfirmation => {
                     anyhow::bail!(
                         "agent '{}' needs tool confirmation; enable \
                          with_auto_approve_child_tools(true) or ask the parent user first",
-                        self.agent.name
+                        self.agent.name()
                     );
                 }
                 AgentStatus::Error => {
-                    anyhow::bail!("agent '{}' finished with an error", self.agent.name);
+                    anyhow::bail!("agent '{}' finished with an error", self.agent.name());
                 }
             }
         }

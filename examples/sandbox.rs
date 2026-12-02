@@ -6,7 +6,7 @@ use zephyr::{
         model::{Agent, AgentResult, AgentStatus},
         tool_confirmation::ToolConfirmation,
     },
-    constant::{FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL},
+    constant::GPT_6_LUNA_PRO_MODEL,
     llm::llm_answer::TextAnswer,
     tool::{build_toolbox, final_answer::FinalAnswerTool},
 };
@@ -33,12 +33,9 @@ async fn main() -> anyhow::Result<()> {
     let mut toolbox = build_toolbox().await?;
     let sandbox_prompt = zephyr::tool::code::register_code_tools(&mut toolbox).await?;
 
-    toolbox.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<TextAnswer>::new()),
-    );
+    toolbox.insert(Box::new(FinalAnswerTool::<TextAnswer>::new()));
 
-    tracing::info!("tools: {:?}", toolbox.keys().collect::<Vec<_>>());
+    tracing::info!("tools: {:?}", toolbox.names());
 
     let mut instructions = vec![INSTRUCTIONS.to_owned()];
     if !sandbox_prompt.is_empty() {

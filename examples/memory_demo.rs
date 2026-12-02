@@ -10,7 +10,7 @@ use zephyr::{
         model::Agent,
     },
     constant::{
-        FINAL_ANSWER_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, SYSTEM_INSTRUCTION,
+        GPT_6_LUNA_PRO_MODEL, SYSTEM_INSTRUCTION,
         TEXT_EMBEDDING_3_SMALL_MODEL,
     },
     llm::llm_answer::TextAnswer,
@@ -39,14 +39,8 @@ async fn main() -> anyhow::Result<()> {
     )?);
 
     let mut toolbox = build_toolbox().await?;
-    toolbox.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<TextAnswer>::new()),
-    );
-    toolbox.insert(
-        "recall_memory".to_owned(),
-        Box::new(RecallMemoryTool::new(memory_manager.clone())),
-    );
+    toolbox.insert(Box::new(FinalAnswerTool::<TextAnswer>::new()));
+    toolbox.insert(Box::new(RecallMemoryTool::new(memory_manager.clone())));
 
     let agent = Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),

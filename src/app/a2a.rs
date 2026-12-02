@@ -132,7 +132,7 @@ pub async fn start_server(root: &Arc<Agent>, config: &A2AConfig) -> anyhow::Resu
         root.clone(),
         card,
         Arc::new(InMemoryTaskStore::new()),
-        root.session_manager.clone(),
+        root.session_manager().clone(),
     );
 
     if let Some(authenticator) = authenticator {
@@ -270,14 +270,17 @@ pub fn attach_peers(toolbox: &mut ToolBox, peers: Vec<(String, A2AClient)>) -> V
     let mut attached = Vec::with_capacity(peers.len());
 
     for (name, client) in peers {
-        if toolbox.contains_key(&name) {
+        // 工具名用 peer 唯一化后的名字，覆盖 A2ATool 自己从卡片里取的名字。
+        let tool = A2ATool::new(client).with_name(name.clone());
+
+        // 远端工具名由外部提供，不能覆盖本地工具——否则本地工具凭空消失。
+        if !toolbox.insert_if_absent(Box::new(tool)) {
             eprintln!(
                 "{} A2A peer 工具名 '{name}' 与本地工具冲突，已跳过",
                 crate::app::render::styled("!", "1;33")
             );
             continue;
         }
-        toolbox.insert(name.clone(), Box::new(A2ATool::new(client)));
         attached.push(name);
     }
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinSet;
 use zephyr::{
-    constant::{self, FINAL_ANSWER_TOOL_NAME},
+    constant::{self},
     gaia::{
         dataset::{download_gaia_dataset_attachments, load_gaia_dataset},
         evaluator::{evaluate_gaia_single, evaluate_gaia_single_with_tools},
@@ -80,10 +80,7 @@ pub async fn gaia_experiment() -> anyhow::Result<()> {
 
     let mut toolbox = build_toolbox().await?;
     zephyr::tool::code::register_code_tools(&mut toolbox).await?;
-    toolbox.insert(
-        FINAL_ANSWER_TOOL_NAME.to_owned(),
-        Box::new(FinalAnswerTool::<GaiaOutput>::new()),
-    );
+    toolbox.insert(Box::new(FinalAnswerTool::<GaiaOutput>::new()));
     let toolbox = Arc::new(toolbox);
 
     let mut set = JoinSet::new();

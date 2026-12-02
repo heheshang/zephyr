@@ -24,15 +24,15 @@ pub fn build_skills(agent: &Agent) -> Vec<AgentSkill> {
         let mut tags: Vec<String> = vec!["delegation".to_owned()];
         tags.extend(sorted_tool_names(sub));
 
-        let sub_description = if sub.description.trim().is_empty() {
-            format!("将任务转交给 '{}' 子 agent 处理。", sub.name)
+        let sub_description = if sub.description().trim().is_empty() {
+            format!("将任务转交给 '{}' 子 agent 处理。", sub.name())
         } else {
-            sub.description.clone()
+            sub.description().to_owned()
         };
 
         skills.push(AgentSkill::new(
-            format!("{}-{}", agent.name, sub.name),
-            sub.name.clone(),
+            format!("{}-{}", agent.name(), sub.name()),
+            sub.name().to_owned(),
             sub_description,
             tags,
         ));
@@ -43,11 +43,10 @@ pub fn build_skills(agent: &Agent) -> Vec<AgentSkill> {
     // 每个工具就是一个可独立完成的动作，因此一条 skill。
     // 描述直接取工具自己的 description——那是写给人看的、能力级别的
     // 说明，比提示词合适得多。
-    let mut tool_names: Vec<&String> = agent.toolbox.keys().collect();
-    tool_names.sort();
-
-    for tool_name in tool_names {
-        let tool = &agent.toolbox[tool_name];
+    for tool_name in agent.toolbox().names() {
+        let Some(tool) = agent.toolbox().get(&tool_name) else {
+            continue;
+        };
         let tool_description = tool.description().trim();
 
         // 描述为空时给个兜底，至少让客户端知道有这个东西。
@@ -58,7 +57,7 @@ pub fn build_skills(agent: &Agent) -> Vec<AgentSkill> {
         };
 
         skills.push(AgentSkill::new(
-            format!("{}-tool-{}", agent.name, tool_name),
+            format!("{}-tool-{}", agent.name(), tool_name),
             tool_name.clone(),
             description,
             vec![tool_name.clone()],
@@ -71,17 +70,17 @@ pub fn build_skills(agent: &Agent) -> Vec<AgentSkill> {
     // 至少给一条描述自身的 skill，别让卡片是空的。
     if skills.is_empty() {
         let fallback_description = agent
-            .instructions
+            .instructions()
             .first()
             .and_then(|instruction| instruction.lines().next())
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("{} agent", agent.name));
+            .unwrap_or_else(|| format!("{} agent", agent.name()));
 
         skills.push(AgentSkill::new(
-            agent.name.clone(),
-            agent.name.clone(),
+            agent.name().to_owned(),
+            agent.name().to_owned(),
             fallback_description,
             Vec::new(),
         ));
@@ -94,7 +93,5 @@ pub fn build_skills(agent: &Agent) -> Vec<AgentSkill> {
 ///
 /// 工具箱是 `HashMap`，直接遍历顺序不确定；排序后卡片是稳定的。
 fn sorted_tool_names(agent: &Agent) -> Vec<String> {
-    let mut names: Vec<String> = agent.toolbox.keys().cloned().collect();
-    names.sort();
-    names
+    agent.toolbox().names()
 }

@@ -14,6 +14,7 @@
 - 倾向于把过大的单文件拆成子模块目录（如 `src/a2a/card/`、`src/a2a/task_store/`），并保持 import 集中在文件顶部。
 - 期望整体通读代码后做「减法」式重构：删除死代码与重复实现、修复被绕过的字段，遵循简洁代码之道，而非堆叠新抽象。
 - 偏好先在 `docs/design/` 写清设计决策与取舍，再按设计文档实施代码改造。
+- 认可「一个字段一个方法」的封装风格，但要求**不新增徒增间接的别名层**——只有字段的方法等于 `Option::is_some()` 的别名，应直接用标准库方法；只有真正需要组合判断（如 `a2a_auth && a2a_addr.is_some()`）时才值得收进类型。
 
 ## Learned Workspace Facts
 
@@ -29,3 +30,12 @@
 - `src/a2a/` 实现 A2A 协议的 JSON-RPC over HTTP 绑定，与 MCP 分工是「MCP 调工具、A2A 调另一个 agent」；服务端配置（`A2A_DEFAULT_HOST=127.0.0.1`、`A2A_DEFAULT_PORT=8899`、`ZEPHYR_A2A_HOST/PORT/PEERS/TOKEN`）集中在 `src/constant.rs`，一次性模式（`cargo run -- "问题"`）不启动 A2A 服务端但照常接入远端 peer。
 - `src/eval/` 是**采集层**（ep17 起）：只忠实产出 Transcript（完整轨迹）与 Outcome（环境终态），**不打分**；同一份事实两种投影——Transcript 经 OTLP → Langfuse（线上 Judge / Badcase 固化），Outcome 经 JSONL 落 `.zephyr/traces/*.jsonl` → DeepEval（CI 确定性门禁），回归用例携带 `success_criteria` 终态验收条件而非固定工具顺序。
 - 可观测性的依赖方向是「后端 → agent」：`src/agent/observer.rs` 定义 `AgentObserver` 契约与 RAII 作用域（`AgentScope`/`ChatScope`/`ToolScope`），`src/eval/observer/otel.rs` 是唯一认识 `opentelemetry` 的后端，`src/agent/` 对 `opentelemetry` 零编译期依赖；async 运行时下 OTel 父子关系必须经 `ObserverContext` **显式传递**（线程局部"当前 span"在 await 点后不可靠，会让 trace 树静默平铺）。Langfuse 只接受 **OTLP over HTTP**（不支持 gRPC），且必须携带 `x-langfuse-ingestion-version: 4` 头，否则摄入延迟可达 10 分钟；相关开关/端点常量为 `ZEPHYR_OTEL_ENABLED`、`ZEPHYR_OTEL_RECORD_CONTENT`、`ZEPHYR_OTEL_TRACE_ID`、`ZEPHYR_EVAL_TRACE_ENABLED`、`LANGFUSE_HOST`、`LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`。
+- 采集层**默认开启**（`ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` 默认 `1`，设 `0` 才关闭）；缺凭据时**静默降级**为「不记录」只打一条 warning，不让主进程起不来。凭据来源顺序：进程环境变量 → 回退读 `docker/langfuse/.env`（`LANGFUSE_INIT_PROJECT_PUBLIC_KEY`/`_SECRET_KEY` + `NEXTAUTH_URL`），因此 `cargo run` 裸跑也能送到本地 Langfuse。
+- OTel exporter 用 **async reqwest**（`opentelemetry-otlp` 的 `reqwest-client` feature），重试退避靠 `tokio::time::sleep`，所以批量处理器必须是 `span_processor_with_async_runtime` 版（线程版在裸线程上调用 async exporter 会 panic）。`Telemetry::init` 是公开 API 且可能在**同步上下文**里被调用，故在检测不到 Tokio runtime 时自建一个 **多线程** runtime（不能用 `current_thread`——它只在 `block_on` 期间驱动任务，`block_on` 返回后 worker 不再推进，`provider.shutdown()` 会永久卡死）。
+- **核心类型已封装**（阶段 ㉑）：`Agent` 的字段全部私有，只提供只读访问器（`name()` / `description()` / `toolbox()` / `observer()` / `session_manager()` / `before_llm_callbacks()` 等）；`ToolBox` 已从 `type` 别名改为 `struct`（提供 `insert` / `insert_if_absent` / `remove` / `get` / `contains` / `names` / `len` / `is_empty`），**键取自 `tool.name()`** 而非调用点手写字符串，`names()` 已内建排序。新增代码应遵守这些封装，不要绕过访问器直接改字段。
+- `ToolBox::insert` 是**后写覆盖**语义；远端 A2A peer 工具名不可覆盖本地工具，必须用 `insert_if_absent`（`src/app/a2a.rs` 已按此实现）。
+- 会话里的工具审批结果通过 `session.state` 传递，键名与读写封装集中在 `src/agent/tool_confirmation.rs`（`TOOL_CONFIRMATIONS_KEY` / `set_tool_confirmations` / `take_tool_confirmations` / `has_tool_confirmations`）；`take` 是"取出即清除"的一次性语义，禁止再写裸字符串 `"tool_confirmations"`。
+- `Features`（`src/app/mod.rs`）只保留 `App` 里推不出来的四项：`mcp` / `code` / `skills` / `a2a_auth`；记忆、知识库、A2A 服务端与 peer 数一律从 `App::memory` / `App::knowledge` / `App::a2a_addr` / `App::a2a_peer_names` 按需推导，避免两份状态不一致。
+- 库层（`src/agent/`）**不打印**任何东西；终端回显由 `src/app/turn.rs` 的 `run_turn` 负责，终端输入读取在 `src/app/input.rs`（`main.rs` 只管进程生命周期）。
+- 演示用的必然失败工具 `AlwaysFailingWikipediaTool` **不在** `build_basic_toolbox()` 里（生产路径不该带上它），需要它的示例显式插入（见 `examples/planning.rs`）。
+- callback 按**注册顺序**执行；`src/app/builder.rs` 的 `Callbacks::decorate` 已修正为先注册 `MemoryInjectionCallback`、后注册 `ContextOptimizer`（记忆注入必须计入 token 阈值），并有单元测试锁定该顺序。

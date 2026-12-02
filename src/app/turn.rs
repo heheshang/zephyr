@@ -30,7 +30,7 @@ use crate::{
         context::ExecutionContext,
         model::{Agent, AgentStatus},
         runtime::push_user_message,
-        tool_confirmation::ToolConfirmation,
+        tool_confirmation::{set_tool_confirmations, ToolConfirmation},
     },
     app::{App, render::styled},
 };
@@ -42,6 +42,12 @@ const MAX_APPROVAL_ROUNDS: usize = 5;
 
 /// 执行一个回合。
 pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
+    // 回显用户输入。
+    //
+    // 库层（`src/agent/`）不打印任何东西——终端回显属于应用层职责。
+    // 这样 `zephyr` 既能当终端程序跑，也能安静地嵌进服务或测试。
+    println!("\n{}", styled(&format!("you> {input}"), "1;36"));
+
     push_user_message(&mut app.context, &input);
     // 每个用户回合都是新的一次执行：步数、转移次数和转移路径重新计数。
     app.context.current_step = 0;
@@ -56,7 +62,7 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
         Err(error) => {
             app.evaluator.finish_turn(
                 &app.context,
-                &app.root.name,
+                app.root.name(),
                 false,
                 Some(format!("{error:#}")),
                 &started_at,
@@ -86,7 +92,7 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
 
                 app.context = result.context;
                 app.root
-                    .session_manager
+                    .session_manager()
                     .save(app.context.session.clone())
                     .await?;
 
@@ -105,10 +111,7 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
                 let active = active_agent(&result.context, &app.root, &app.agents);
                 let confirmations = prompt_confirmations(&result.context)?;
                 let mut context = result.context;
-                context.session.state.insert(
-                    "tool_confirmations".to_owned(),
-                    serde_json::to_value(&confirmations)?,
-                );
+                set_tool_confirmations(&mut context.session, &confirmations)?;
 
                 result = active.run_in_context(context).await?;
             }
@@ -143,7 +146,7 @@ fn current_speaker(context: &ExecutionContext, root: &Agent) -> String {
         .transfer_history
         .last()
         .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
-        .unwrap_or(&root.name)
+        .unwrap_or_else(|| root.name())
         .to_owned()
 }
 

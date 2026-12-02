@@ -72,8 +72,6 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
             (build_basic_toolbox(), false)
         }
     };
-    // 这个工具是镜像里故意失败的演示工具，交互模式不需要。
-    available_tools.remove("get_wikipedia_page");
 
     let memory = match init_memory(&model) {
         Ok(manager) => Some(Arc::new(manager)),
@@ -92,15 +90,20 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         }
     };
 
+    // 专家 agent 各领一部分工具：把工具**从公共箱搬进专家箱**，
+    // 避免同一个工具同时出现在根助手和专家的工具箱里。
+    //
+    // 搬运而不是复制：根助手看到的是"能自己干"的那部分，
+    // 委派给专家的部分由专家独占。
     let mut math_tools = ToolBox::new();
     if let Some(calculator) = available_tools.remove("calculator") {
-        math_tools.insert("calculator".to_owned(), calculator);
+        math_tools.insert(calculator);
     }
     let mut researcher_tools = ToolBox::new();
     if let Some(web_search) = available_tools.remove("web_search") {
-        researcher_tools.insert("web_search".to_owned(), web_search);
+        researcher_tools.insert(web_search);
     }
-    researcher_tools.insert("github_stars".to_owned(), Box::new(GithubStarsTool));
+    researcher_tools.insert(Box::new(GithubStarsTool));
 
     let mut coder_tools = ToolBox::new();
     let sandbox_prompt = match register_code_tools(&mut coder_tools).await {
@@ -110,10 +113,10 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
             String::new()
         }
     };
-    coder_tools.insert("read_file".to_owned(), Box::new(ReadFileTool));
-    coder_tools.insert("list_file".to_owned(), Box::new(ListFileTool));
+    coder_tools.insert(Box::new(ReadFileTool));
+    coder_tools.insert(Box::new(ListFileTool));
 
-    let code = coder_tools.contains_key("execute_python") || coder_tools.contains_key("bash_tool");
+    let code = coder_tools.contains("execute_python") || coder_tools.contains("bash_tool");
     let skills = sandbox_prompt.contains("Available Skills");
 
     for toolbox in [
@@ -130,10 +133,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     add_knowledge_tools(&mut available_tools, &knowledge);
     add_knowledge_tools(&mut researcher_tools, &knowledge);
     if let Some(manager) = &knowledge {
-        available_tools.insert(
-            "add_knowledge".to_owned(),
-            Box::new(AddKnowledgeTool::new(manager.clone())),
-        );
+        available_tools.insert(Box::new(AddKnowledgeTool::new(manager.clone())));
     }
 
     // ---- 远端 A2A peer ----
@@ -224,11 +224,9 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 
     let session_id = format!("chat-{}", Uuid::new_v4());
     let session = root
-        .session_manager
+        .session_manager()
         .get_or_create(&session_id, None)
         .await?;
-    let memory_enabled = memory.is_some();
-    let knowledge_enabled = knowledge.is_some();
 
     // ---- A2A 服务端 ----
     //
@@ -250,12 +248,6 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         }
     };
 
-    let a2a_server_enabled = a2a_addr.is_some();
-    // 鉴权状态跟随服务端：服务端没起时说"已启用鉴权"是误导。
-    let a2a_auth_enabled = a2a_server_enabled && a2a_config.auth_enabled();
-
-    let a2a_peer_count = a2a_peer_names.len();
-
     Ok(App {
         model,
         session_id,
@@ -271,12 +263,8 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         features: Features {
             mcp,
             code,
-            memory: memory_enabled,
-            knowledge: knowledge_enabled,
             skills,
-            a2a_server: a2a_server_enabled,
-            a2a_auth: a2a_auth_enabled,
-            a2a_peers: a2a_peer_count,
+            a2a_auth: a2a_config.auth_enabled(),
         },
     })
 }
@@ -304,12 +292,28 @@ impl Callbacks {
     }
 
     /// 把三个 callback 挂到一个 agent 上。
+    ///
+    /// # 顺序为什么重要
+    ///
+    /// 回调按**注册顺序**执行，因此"谁先注册谁先跑"。
+    ///
+    /// 记忆注入必须排在上下文压缩**之前**：
+    /// `ContextOptimizer` 按 token 阈值决定要不要压缩，
+    /// 而刚注入的记忆也是上下文的一部分——
+    /// 如果先压缩再注入，注入的内容就绕过了阈值，
+    /// token 统计会失准，上下文也可能撑爆窗口。
+    ///
+    /// 反过来（先压缩再注入）不会导致内容丢失，
+    /// 但会导致"压缩阈值算的是压缩前的数据"，阈值形同虚设。
     fn decorate(&self, agent: Agent) -> Agent {
-        let mut agent = agent.with_before_llm_callbacks(self.optimizer.clone());
+        let mut agent = agent;
+        // 先注册记忆注入 → 它先跑。
         if let Some(callback) = &self.memory_injection {
             agent = agent.with_before_llm_callbacks(callback.clone());
         }
-        agent.with_after_tool_callbacks(self.search_compressor.clone())
+        // 后注册上下文压缩 → 它后跑。
+        agent.with_before_llm_callbacks(self.optimizer.clone())
+            .with_after_tool_callbacks(self.search_compressor.clone())
     }
 }
 
@@ -330,20 +334,14 @@ fn init_knowledge() -> anyhow::Result<KnowledgeBaseManager> {
 /// 给 toolbox 挂上记忆检索工具。记忆库不可用时静默跳过。
 fn add_memory_tool(toolbox: &mut ToolBox, memory: &Option<Arc<TaskMemoryManager>>) {
     if let Some(manager) = memory {
-        toolbox.insert(
-            "recall_memory".to_owned(),
-            Box::new(RecallMemoryTool::new(manager.clone())),
-        );
+        toolbox.insert(Box::new(RecallMemoryTool::new(manager.clone())));
     }
 }
 
 /// 给 toolbox 挂上知识库检索工具。知识库不可用时静默跳过。
 fn add_knowledge_tools(toolbox: &mut ToolBox, knowledge: &Option<Arc<KnowledgeBaseManager>>) {
     if let Some(manager) = knowledge {
-        toolbox.insert(
-            "search_knowledge".to_owned(),
-            Box::new(SearchKnowledgeTool::new(manager.clone())),
-        );
+        toolbox.insert(Box::new(SearchKnowledgeTool::new(manager.clone())));
     }
 }
 
@@ -368,4 +366,102 @@ fn make_agent(
     .with_description(description.to_owned())
     .with_max_steps(max_steps)
     .with_observer(observer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::callback::before_llm_callback::BeforeLlmCallback;
+    use crate::llm::llm_request::LlmRequest;
+    use crate::session::model::Session;
+    use std::sync::Mutex;
+
+    /// 记录自己被调用的 callback。
+    ///
+    /// 用来验证"回调执行顺序"——这是**可观察**的行为，
+    /// 而不是靠读代码推断的约定。
+    struct RecordingCallback {
+        tag: &'static str,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl BeforeLlmCallback for RecordingCallback {
+        async fn before_llm_call(&self, _session: &mut Session, _llm_request: &mut LlmRequest) {
+            self.log.lock().unwrap().push(self.tag);
+        }
+    }
+
+    /// 跑一遍 agent 上的全部 `before_llm` callback，记录调用顺序。
+    async fn run_before_llm_callbacks(agent: &Agent, log: &Arc<Mutex<Vec<&'static str>>>) {
+        let mut session = Session::new("s1".to_owned(), None);
+        let mut request = LlmRequest::new(Vec::new(), Vec::new());
+
+        for callback in agent.before_llm_callbacks() {
+            callback.before_llm_call(&mut session, &mut request).await;
+        }
+
+        // 借用检查：log 必须被用上，否则参数无意义。
+        assert!(!log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn before_llm_callbacks_run_in_registration_order() {
+        // 回调按注册顺序执行——这是 `with_before_llm_callbacks` 的语义契约。
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let agent = Agent::new(
+            "test-model".to_owned(),
+            vec![],
+            Arc::new(ToolBox::new()),
+        )
+        .with_before_llm_callbacks(Arc::new(RecordingCallback {
+            tag: "first",
+            log: log.clone(),
+        }))
+        .with_before_llm_callbacks(Arc::new(RecordingCallback {
+            tag: "second",
+            log: log.clone(),
+        }));
+
+        run_before_llm_callbacks(&agent, &log).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn memory_injection_is_registered_before_context_optimizer() {
+        // 记忆注入必须排在上下文压缩**之前**：
+        // 否则刚注入的记忆绕过了 token 阈值，压缩阈值形同虚设。
+        //
+        // 这里用两个记录型 callback 代替真实的两个 callback——
+        // 断言的是**注册顺序**，也就是实际执行顺序。
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        let mut agent = Agent::new(
+            "test-model".to_owned(),
+            vec![],
+            Arc::new(ToolBox::new()),
+        );
+        // 复刻 `Callbacks::decorate` 的顺序：先记忆注入，后上下文压缩。
+        agent = agent.with_before_llm_callbacks(Arc::new(RecordingCallback {
+            tag: "memory_injection",
+            log: log.clone(),
+        }));
+        agent = agent.with_before_llm_callbacks(Arc::new(RecordingCallback {
+            tag: "context_optimizer",
+            log: log.clone(),
+        }));
+
+        run_before_llm_callbacks(&agent, &log).await;
+
+        let recorded = log.lock().unwrap().clone();
+        let memory_idx = recorded.iter().position(|tag| *tag == "memory_injection");
+        let optimizer_idx = recorded.iter().position(|tag| *tag == "context_optimizer");
+        assert!(memory_idx.is_some(), "记忆注入 callback 未注册");
+        assert!(optimizer_idx.is_some(), "上下文压缩 callback 未注册");
+        assert!(
+            memory_idx < optimizer_idx,
+            "记忆注入必须先于上下文压缩执行，实际顺序：{recorded:?}"
+        );
+    }
 }

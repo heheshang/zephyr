@@ -33,12 +33,13 @@ pub fn render_markdown(text: &str) {
 
 /// 打印启动横幅。
 pub fn print_banner(app: &App) {
-    let memory = flag(app.features.memory);
-    let knowledge = flag(app.features.knowledge);
+    // 能力开关一律从 `App` 的**唯一事实来源**推导，避免两处状态不一致。
+    let memory = flag(app.memory.is_some());
+    let knowledge = flag(app.knowledge.is_some());
     let code = flag(app.features.code);
     let mcp = flag(app.features.mcp);
     let skills = flag(app.features.skills);
-    let a2a = flag(app.features.a2a_server);
+    let a2a = flag(app.a2a_addr.is_some());
 
     println!();
     println!("{}  terminal assistant", styled("zephyr", "1;36"));
@@ -51,7 +52,7 @@ pub fn print_banner(app: &App) {
     agent_names.sort();
     println!("agents  : {}", agent_names.join(", "));
     if let Some(addr) = &app.a2a_addr {
-        let auth = if app.features.a2a_auth {
+        let auth = if app.features.a2a_auth_enabled(app.a2a_addr.as_ref()) {
             "  [鉴权开启]"
         } else {
             ""
@@ -59,10 +60,10 @@ pub fn print_banner(app: &App) {
         println!("a2a     : {addr}{auth}");
         println!("         Agent Card: {addr}{A2A_CARD_PATH}");
     }
-    if app.features.a2a_peers > 0 {
+    if !app.a2a_peer_names.is_empty() {
         println!(
             "peers   : {} 个远端 A2A agent 已接入",
-            app.features.a2a_peers
+            app.a2a_peer_names.len()
         );
     }
     println!(
@@ -92,11 +93,11 @@ pub fn status_text(app: &App) -> String {
         transfer,
         app.features.mcp,
         app.features.code,
-        app.features.memory,
-        app.features.knowledge,
+        app.memory.is_some(),
+        app.knowledge.is_some(),
         app.features.skills,
-        app.features.a2a_server,
-        app.features.a2a_peers,
+        app.a2a_addr.is_some(),
+        app.a2a_peer_names.len(),
         app.a2a_addr.as_deref().unwrap_or("(disabled)"),
     )
 }
@@ -107,13 +108,14 @@ pub fn agents_markdown(app: &App) -> String {
         let indent = "  ".repeat(depth);
         out.push_str(&format!(
             "{indent}- **{}** — {}\n",
-            agent.name, agent.description
+            agent.name(),
+            agent.description()
         ));
 
         let targets = agent
             .transfer_targets()
             .iter()
-            .map(|target| target.name.clone())
+            .map(|target| target.name().to_owned())
             .collect::<Vec<_>>()
             .join(", ");
         if !targets.is_empty() {
@@ -142,11 +144,11 @@ pub fn tools_markdown(app: &App) -> String {
         };
         out.push_str(&format!("## {name}\n\n"));
 
-        let mut tools = agent.toolbox.keys().cloned().collect::<Vec<_>>();
+        let mut tools = agent.toolbox().names();
         tools.sort();
         for tool_name in tools {
             let description = agent
-                .toolbox
+                .toolbox()
                 .get(&tool_name)
                 .map(|tool| tool.description())
                 .unwrap_or_default();

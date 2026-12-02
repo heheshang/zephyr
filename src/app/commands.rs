@@ -34,7 +34,7 @@ pub async fn handle_command(app: &mut App, input: &str) -> anyhow::Result<bool> 
             let session_id = format!("chat-{}", uuid::Uuid::new_v4());
             let session = app
                 .root
-                .session_manager
+                .session_manager()
                 .get_or_create(&session_id, None)
                 .await?;
             app.context = crate::agent::context::ExecutionContext::new(session);
@@ -180,13 +180,15 @@ fn print_eval(app: &App) {
         if exporting {
             "已开启（span → Langfuse）"
         } else {
-            "未开启（设置 ZEPHYR_OTEL_ENABLED=1 开启）"
+            "未开启（凭据缺失或已用 ZEPHYR_OTEL_ENABLED=0 关闭）"
         }
     );
 
     match app.evaluator.trace_path() {
         Some(path) => println!("  JSONL 轨迹: {}", path.display()),
-        None => println!("  JSONL 轨迹: 未开启（设置 ZEPHYR_EVAL_TRACE_ENABLED=1 开启）"),
+        None => {
+            println!("  JSONL 轨迹: 未开启（目录不可写或已用 ZEPHYR_EVAL_TRACE_ENABLED=0 关闭）")
+        }
     }
 
     println!("\n采集层只产出 Transcript 与 Outcome；评分与门禁由外部框架负责：");
