@@ -15,6 +15,7 @@
 - 期望整体通读代码后做「减法」式重构：删除死代码与重复实现、修复被绕过的字段，遵循简洁代码之道，而非堆叠新抽象。
 - 偏好先在 `docs/design/` 写清设计决策与取舍，再按设计文档实施代码改造。
 - 认可「一个字段一个方法」的封装风格，但要求**不新增徒增间接的别名层**——只有字段的方法等于 `Option::is_some()` 的别名，应直接用标准库方法；只有真正需要组合判断（如 `a2a_auth && a2a_addr.is_some()`）时才值得收进类型。
+- 实现新功能前**先提交当前代码，再单独开一个分支**做实现（不要在已有未提交改动的工作区上叠加新特性）。
 
 ## Learned Workspace Facts
 
@@ -49,3 +50,6 @@
   - `/status` 显示 `customized prompts:`，让「当前跑的不是内置提示词」这件事可见。
   - `src/app/prompts.rs` 的常量**必须保留**——它们是提示词的兜底值。
   - `App` **没有** `improvement` 字段：改进层只在组装期读一次生效提示词，运行时不需要持有 store（少一处两份状态可能不一致的地方，与 `Features` 的设计意图一致）。
+- **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
+- **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
+- **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。
