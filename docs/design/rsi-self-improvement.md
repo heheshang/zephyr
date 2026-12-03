@@ -1,0 +1,523 @@
+# Zephyr 的 RSI（Recursive Self-Improvement）改造建议
+
+> 基于 2025 年 RSI 综述族的三篇核心工作，结合本仓库现状给出可落地的改造路线。
+>
+> - _Towards AI That Improves Itself: A Survey of Recursive Self-Improvement_（哈工大(深圳)/港大/国大，2025）
+> - _The Path to Recursive Self-Improving Agents_（阿里巴巴，2025）
+> - _A Survey of Self-Evolving Agents_（港科大广 / CMU / UCSD，2025）
+
+---
+
+## 一、RSI 论文的核心结论（速览）
+
+### 1.1 两篇综述给出的判定标准
+
+RSI 综述把「自我改进」切成**四个阶段**，关键区分点是**状态继承**（state inheritance）：
+
+| 阶段                     | 含义                                                 | 判据                           |
+| ------------------------ | ---------------------------------------------------- | ------------------------------ |
+| Evolution（演化）        | 只改进当前产出/轨迹，**不保留**                      | 改完即丢                       |
+| Self-Evolution（自演化） | 保留被接受的改进，后续任务复用                       | 跨 run 生效                    |
+| Meta-Evolution（元演化） | 改动**产生/评估/应用**后续改进的机制本身             | proposer/verifier/updater 变了 |
+| **RSI（递归自改进）**    | 上一轮被接受的改进，成为**下一轮改进循环的起始状态** | 继承 + 继续优化                |
+
+> "The boundary between self-evolution and RSI is therefore not persistence alone: self-evolution requires that a retained improvement affects later tasks or executions, whereas RSI requires that the accepted improvement becomes part of the starting state of a later Proposal–Feedback–Optimization cycle."
+
+两个必须分清的强度等级：
+
+- **Minimal RSI（最小递归）**：只有跨轮状态继承。
+- **Recursive Progress（递归进展）**：更强的声明——继承的状态**确实让改进器本身变好了**，公式化为 \(\Phi*k(s*{t+1}, m\_{t+1}) \neq \Phi_k(s_t, m_t)\)，其中 \(\Phi_k = (P_k, E_k, V_k, U_k, B_k)\) 是「提案机制 / 执行环境 / 验证器 / 更新策略 / 资源分配规则」。
+
+综述特别强调：\(\Phi_k\) 里**改随机种子、缓存、日志格式、提示词措辞、工具默认值，都不算**递归进展，除非它是被声明的干预项、有 provenance、有验证证据。
+
+### 1.2 阿里综述的五级能力标尺
+
+把 agent 系统形式化为耦合演化状态 \(x*t = (M_t, H_t, D_t, T_t, I*{mpt})\)：
+
+| 组件         | 含义                                                              | Zephyr 对应物                                       |
+| ------------ | ----------------------------------------------------------------- | --------------------------------------------------- |
+| \(M_t\)      | 基础模型                                                          | `qwen-plus`（`GPT_6_LUNA_PRO_MODEL`）——**不可演化** |
+| \(H_t\)      | **Agent Harness**（执行层：模型看到什么、能做什么、工作流怎么跑） | `src/agent/` + `src/app/prompts.rs` + `src/tool/`   |
+| \(D_t\)      | Agent 数据系统                                                    | `src/memory/` + `src/knowledge/` + `eval/cases/`    |
+| \(T_t\)      | Agent Trainer                                                     | **缺失**（本项目无权重更新）                        |
+| \(I\_{mpt}\) | **改进机制本身**                                                  | **缺失**（本项目无自动提案/评估/集成）              |
+
+| 级别 | 类别               | 自主提案 | 自主实现 | 自主验证 | 改进改进机制 | 领域泛化 |
+| ---- | ------------------ | -------- | -------- | -------- | ------------ | -------- |
+| L1   | 手工改进           |          |          |          |              |          |
+| L2   | 辅助改进           | ✓        |          |          |              |          |
+| L3   | **程序化自改进**   | ✓        | ✓        | ✓        |              |          |
+| L4   | **有界递归自改进** | ✓        | ✓        | ✓        | ✓            |          |
+| L5   | 通用递归自改进     | ✓        | ✓        | ✓        | ✓            | ✓        |
+
+**阿里综述的四步流程**：Diagnose → Propose → Evaluate → Integrate。
+
+### 1.3 自演化 agent 综述的「改什么」四支柱
+
+\(\Pi = (\Gamma, \{\psi_i\}, \{C_i\}, \{W_i\})\)：
+
+| 支柱         | 含义                        | 典型工作                                                                  |
+| ------------ | --------------------------- | ------------------------------------------------------------------------- |
+| Models       | 模型权重                    | Self-Challenging Agent、Self-Rewarding Self-Improving                     |
+| **Context**  | 指令（prompt）+ 长期记忆    | Expel（经验蒸馏成规则）、Agent Workflow Memory、APE/ProTeGi/PromptBreeder |
+| **Tools**    | 工具集的发现/创造/精修/管理 | Voyager、CREATOR、LearnAct                                                |
+| Architecture | 拓扑与协作结构              | EvoAgent、AgentSquare、MASS                                               |
+
+### 1.4 对本项目最关键的三条
+
+1. **Proposal → Feedback → Optimization 三段必须解耦**：
+   - Proposal 选一个**可编辑目标** \(\tau_t\)，生成候选状态 \(\tilde{s}\_t\)；
+   - Feedback 把候选跑起来产生观测 \(o_t = E(\tilde{s}\_t)\)，再由**独立的验证器** \(V\) 解释成证据 \(r_t = V(s_t, \tilde{s}\_t, o_t)\)；
+   - Optimization 用更新策略 \(U\) 决定 retain / revise / reject / promote / **rollback**。
+
+   > "favorable evidence does not by itself authorize a persistent change" —— 好结果 ≠ 自动落库。
+
+2. **观测 ≠ 判断**。仓库的 `src/eval/` 已经把这层做对了（采集层不打分），这是**现成的巨大优势**，但目前只用于「看」，没有接上「改」。
+
+3. **继承必须显式、可重载、可版本化、可追溯**。综述原文：_"a transient context effect, random seed, cache entry, logging change, or accidental tool configuration change is not sufficient unless it is declared, retained, and evaluated as the intervention."_
+
+---
+
+## 二、Zephyr 现状盘点：已经站在 L2/L3 的门口
+
+### 2.1 已有资产（对应 RSI 的哪些部分）
+
+```
+                    ┌─────────────────────────────────────────┐
+                    │      Zephyr 现状 → RSI 组件映射          │
+                    └─────────────────────────────────────────┘
+
+  M（模型）      qwen-plus 固定         → 不可演化，也不打算演化 ✓
+  ─────────────────────────────────────────────────────────
+  H（Harness）   prompts.rs（提示词）    → ★ 可编辑目标 #1
+                 tool/（工具集）          → ★ 可编辑目标 #2
+                 agent/tree.rs（拓扑）    → ★ 可编辑目标 #3
+                 multi_agent/workflow    → ★ 可编辑目标 #4
+  ─────────────────────────────────────────────────────────
+  D（数据）      memory/（任务记忆）      → ★ 数据系统
+                 knowledge/（文档库）      → ★ 数据系统
+                 eval/cases/（回归集）    → ★ 评测数据
+  ─────────────────────────────────────────────────────────
+  反馈通道        eval/（Transcript/Outcome） → ★ Feedback 的 E + V 骨架
+                 Langfuse（线上 Judge）      → ★ 已就位
+                 DeepEval + pass^k（CI 门禁） → ★ 已就位
+  ─────────────────────────────────────────────────────────
+  I_mpt（改进机制）  —— 缺失 ——        → ★ RSI 的核心缺口
+```
+
+### 2.2 三个已经"半成"的自我改进机制
+
+仓库里已经有三个地方在做「自我改进」的雏形，但都停在 **Evolution** 阶段（改完即丢）：
+
+| 现有机制              | 位置                                                        | 现状                                                | 缺什么                                                                                                      |
+| --------------------- | ----------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Reflection**        | `src/tool/reflection.rs`                                    | 模型自述分析 + `need_replan` 标志                   | `need_replan` 标志**没有任何下游消费**——它被写进 tool_result 就结束了，不影响控制流                         |
+| **Task Memory**       | `src/memory/memory_manager.rs`                              | 从轨迹提取经验 → embedding → 去重 → 落库 → 下次注入 | 提取的是**任务层事实**（"这次算了什么"），不是**策略层规则**（"下次该怎么想"）。离 Expel 式的经验蒸馏差一层 |
+| **Context Optimizer** | `src/agent/callback/before_llm_callback/context_optimizer/` | token 超阈值时压缩                                  | 是**上下文管理**，不是改进；压缩后的内容不可回滚、不可版本化                                                |
+
+### 2.3 与 RSI 要求的差距（诚实清单）
+
+| RSI 要求                                            | Zephyr 现状 | 差距                                                                                  |
+| --------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------- |
+| 可编辑目标 \(\tau_t\) 的显式选择                    | 无          | 提示词/工具/拓扑都是硬编码在 `src/app/prompts.rs`、`build_toolbox()`、`builder.rs` 里 |
+| Proposal 阶段                                       | 无          | 没有"生成候选改动"的载体                                                              |
+| Feedback：观测 \(o_t\)                              | ✅ 完备     | `Transcript` / `Outcome` / OTel / JSONL                                               |
+| Feedback：验证 \(r_t\)                              | 部分        | 有 DeepEval 确定性指标 + pass^k，但**只用于 CI 拦截**，没有「跑候选改动并对比」的能力 |
+| Optimization：retain/revise/reject/promote/rollback | 无          | 没有任何持久化改动的接受/回滚机制                                                     |
+| 跨轮状态继承                                        | 弱          | 记忆库跨会话保留，但记忆**不改变 agent 行为**，只作为上下文片段注入                   |
+| 版本化 / provenance                                 | 无          | 提示词、工具、拓扑改动没有版本记录                                                    |
+| 改进机制自身可改进（\(I\_{mpt}\)）                  | 无          | ——                                                                                    |
+
+**判定：Zephyr 目前是 L2（辅助改进）的上沿 + L3 的零部件。**
+它有高质量的 Feedback 管道（这是 L3 最难造的部分），但缺 Proposal 和 Optimization 两端。
+
+---
+
+## 三、改造建议（按 ROI 排序）
+
+### 建议 0：先明确「改什么」——把 Harness 拆成可编辑目标
+
+RSI 的第一步是**选定可编辑目标**。本项目的 Harness 有四个天然切面，建议**先只做一个**，验证整条链路：
+
+| 编号   | 可编辑目标 \(\tau_t\)      | 编辑对象                                                 | 预期收益                                                                               | 风险                         |
+| ------ | -------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------- |
+| **τ1** | **提示词（instructions）** | `src/app/prompts.rs` 的常量 → 改为可版本化的 prompt 仓库 | 最高。PromptBreeder/APE/ProTeGi 证明路径成熟；仓库已有 `success_criteria` 可当打分函数 | 低（prompt 不改代码逻辑）    |
+| τ2     | 工具集                     | `ToolBox` 的内容                                         | 中高。工具名/描述影响工具选择准确率                                                    | 中（可能引入必然失败的工具） |
+| τ3     | Agent 拓扑                 | `src/agent/tree.rs` 的转移关系                           | 中。转移策略错误是常见失败源                                                           | 中高（拓扑改动影响面大）     |
+| τ4     | 工作流                     | `src/multi_agent/workflow/`                              | 中                                                                                     | 高                           |
+
+**τ1 的具体做法**：把 `ROOT_INSTRUCTIONS` 等常量替换为**从磁盘加载、带版本号**的 prompt 资源：
+
+```
+.zephyr/
+├── prompts/
+│   ├── v1/
+│   │   ├── assistant.md      # 当前生效
+│   │   ├── researcher.md
+│   │   ├── math.md
+│   │   └── coder.md
+│   └── v2/                   # 候选版本
+└── ...
+```
+
+关键约束：**`prompts.rs` 保留为 fallback**（文件缺失时用内置常量），不让 prompt 缺失导致 agent 起不来——这与仓库现有的「可选能力失败只 warning」风格一致。
+
+---
+
+### 建议 1：建立 `src/improve/` —— RSI 循环的编排层（核心）
+
+这是**最重要的一条**。当前 `src/` 下没有一处是"改进器"，RSI 无从谈起。
+
+建议新建模块，职责严格对齐 P→F→O 三段：
+
+```
+src/improve/
+├── mod.rs          # 循环编排 + 状态机
+├── target.rs       # 可编辑目标 τ 的抽象（Trait + 具体实现）
+├── proposal.rs     # Proposal：候选生成
+├── feedback.rs     # Feedback：执行 + 取证
+├── optimizer.rs    # Optimization：接受/拒绝/回滚策略
+├── registry.rs     # 改动登记簿（版本 + provenance）
+└── store.rs        # 持久化（SQLite）
+```
+
+### 建议 2：`ImprovementStore` —— 显式、可重载、可版本化、可追溯的继承载体
+
+阿里综述点名这是 RSI 的**基础设施前提**（"Observable, scalable, and modifiable training and inference infrastructure"）。RSI 综述也强调继承状态必须 _"explicit, reloadable, versioned, and traceable"_。
+
+建议表结构（沿用仓库已有的 SQLite + rusqlite 风格）：
+
+```sql
+-- 一次候选改动（proposal）
+CREATE TABLE proposals (
+    id              TEXT PRIMARY KEY,
+    target_kind     TEXT NOT NULL,   -- prompt | tool | topology | workflow
+    target_key      TEXT NOT NULL,   -- 如 "assistant" / "web_search"
+    parent_version  INTEGER,         -- 从哪个版本改的（provenance）
+    content         TEXT NOT NULL,   -- 候选内容
+    rationale       TEXT,            -- LLM 给出的改动理由
+    created_at      TEXT NOT NULL
+);
+
+-- 一次评估（feedback 的证据）
+CREATE TABLE evaluations (
+    proposal_id     TEXT NOT NULL,
+    run_id          TEXT NOT NULL,   -- 对应 eval/cases/regression.jsonl 的一次运行
+    metric_name     TEXT NOT NULL,   -- tool_correctness | outcome_match | pass_k ...
+    metric_value    REAL NOT NULL,
+    baseline_value  REAL,            -- 改前同指标的基线值
+    verdict         TEXT NOT NULL,   -- accept | reject | needs_more_evidence
+    evidence_ref    TEXT,            -- 指向 .zephyr/traces/*.jsonl 或 Langfuse trace id
+    evaluated_at    TEXT NOT NULL
+);
+
+-- 当前生效版本（继承状态）
+CREATE TABLE active_versions (
+    target_kind     TEXT NOT NULL,
+    target_key      TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    proposal_id     TEXT NOT NULL,
+    activated_at    TEXT NOT NULL,
+    PRIMARY KEY (target_kind, target_key)
+);
+```
+
+**这张表就是 RSI 的「继承」实体**。没有它，改进只是"改了提示词文件"，有它，改进才是"可版本化的状态继承"。
+
+### 建议 3：Proposal —— 让 LLM 生成候选改动，但**必须带证据**
+
+不要做一个"让 LLM 随便改提示词"的功能，那会产出垃圾。正确的做法（对齐 ProTeGi / Expel）：
+
+**输入**：badcase 证据（来自 Langfuse Judge 的失败样本，或 `eval/cases/examples/known_bad.jsonl`）
+**输出**：结构化的候选改动 + **引用了哪个 badcase 的哪一段**
+
+```rust
+pub struct Proposal {
+    pub target: EditableTarget,      // τ
+    pub content: String,             // 候选内容
+    pub rationale: String,           // 为什么这么改（必须引用 badcase）
+    pub evidence_refs: Vec<String>,  // 引用了哪些 trace / case id
+}
+```
+
+关键约束：`evidence_refs` 为空的提案**直接拒绝**。综述原话：_"the transition is from generating better candidates to accumulating credible evidence"_——没有证据的提案是噪音。
+
+仓库里 `eval/badcase_to_regression.py` 已经存在，正好是 badcase → 回归用例的桥，可以直接复用它的产物作为 Proposal 的输入。
+
+### 建议 4：Feedback —— 复用现有的双投影，不重造轮子
+
+**这是本项目最大的优势所在**。`src/eval/` 已经把「同一份事实的两种投影」做对了：
+
+```
+             Transcript ──OTLP──▶ Langfuse（线上 Judge / badcase 发现）
+        ┌─────┘
+     agent 运行
+        └─────▶ Outcome ──JSONL──▶ DeepEval（确定性指标 + pass^k）
+```
+
+Feedback 阶段要做的事**只是编排**，不需要新造评测：
+
+```
+┌─────────────────────────────────────────────────────┐
+│  Feedback 阶段                                       │
+│                                                     │
+│  1. 冻结基线：baseline = active_versions 当前内容    │
+│  2. 装载候选：临时切到 candidate，跑回归集           │
+│  3. 取证：                                        │
+│     ├─ 确定性：ToolCorrectness / Outcome 断言        │
+│     │  （eval/deterministic_metrics.py，已有）       │
+│     ├─ 稳定性：pass^k Wilson 下界（eval/pass_k.py，已有）│
+│     └─ 语义：LLM-as-Judge（Langfuse 侧，已有）       │
+│  4. 产出 evaluations 行（含 baseline_value 对比）    │
+└─────────────────────────────────────────────────────┘
+```
+
+**必须强调的一点（阿里综述的 "Safety and controllability under recursive self-modification"）**：改动必须**只影响被评估的那个面**。当前 `builder.rs` 是「先建 agent 树，再注入 observer/工具」的一次性流程，prompt 改动要能**在树建好后热替换**，否则每次评估都要重启进程，迭代速度直接崩掉。
+
+这引出一个具体改造：
+
+### 建议 5：`Agent` 的 instructions 从「构造期固定」变为「可热替换」
+
+当前 `Agent` 的 `instructions` 是构造时传入的 `Vec<String>`，且字段全私有（这是阶段 ㉑ 有意的封装决策，**不要破坏它**）。解法不是把字段改回 `pub`，而是**在 runner 层做替换**：
+
+```rust
+// src/app/runner.rs（新增）
+/// 跑一个"候选 prompt 版本"下的 agent 树。
+///
+/// 关键：agent 树保持不变（观察器、工具箱、拓扑都是同一份），
+/// 只有 instructions 被替换。这样评估差异只能来自 prompt 本身——
+/// 变量隔离，否则没法归因。
+pub async fn run_with_instructions(
+    base: &App,
+    overrides: &HashMap<String, String>,  // agent_name → 新 instructions
+    input: &str,
+) -> anyhow::Result<AgentResult<serde_json::Value>>;
+```
+
+实现上，`Agent` 加一个**不破坏封装**的入口：
+
+```rust
+// src/agent/model.rs
+impl Agent {
+    /// 派生一个 instructions 被替换的副本。
+    ///
+    /// 返回新 Agent 而不是修改自身：Agent 树是多 agent 共享的
+    /// （子 agent 被 coordinator 当工具调用），改原对象会影响并发运行。
+    pub fn with_instructions(self, instructions: Vec<String>) -> Self { ... }
+}
+```
+
+> ⚠️ 注意 `src/agent/tree.rs` 的父子引用用的是 `Weak<Agent>` + `OnceLock`。派生副本会**断开父子关系**——所以热替换版必须是**整棵树一起派生**，不能只派生一个节点。这是一个实现时容易踩的坑。
+
+### 建议 6：Optimization —— 接受 / 拒绝 / 回滚三态，且回滚必须能一键执行
+
+```rust
+pub enum Verdict {
+    Accept,                 // 提升为 active
+    Reject,                 // 丢弃
+    NeedsMoreEvidence,      // 证据不足（pass^k 样本不够）
+}
+```
+
+**Promotion 门槛**（建议起步值，后续按实测调）：
+
+- 确定性指标**不得变差**（硬否决）；
+- `pass^k` 的 Wilson **下界**不得低于基线（复用 `eval/pass_k.py` 的自校准阈值逻辑）；
+- 至少在 N 个 badcase 上有**净改善**。
+
+**Rollback 必须是一等公民**。`active_versions` 表的设计让回滚 = 把 `version` 指回旧版本 + 在 `evaluations` 里记一笔 `verdict=rollback`。阿里综述把 "rollback versions, safety alerts, incident logs, and human review" 列为递归自修改下的必要安全设施——本项目应该把 rollback 做成**一条命令**，而不是一次手工改文件。
+
+### 建议 7：把 `ReflectionTool` 接进控制流（低成本的 Evolution→Self-Evolution 升级）
+
+这是**投入最小、见效最快**的一条。
+
+现状：`src/tool/reflection.rs` 的 `need_replan: bool` 被解析出来，但 `reflection()` 只是把标志拼进一句话返回给模型看，**没有任何代码消费这个标志**。
+
+```rust
+// src/tool/reflection.rs
+pub fn reflection(analysis: &str, need_replan: bool) -> String {
+    if need_replan {
+        format!("Reflection recorded (REPLAN NEEDED): {analysis}")
+    } else {
+        format!("Reflection recorded: {analysis}")
+    }
+}
+```
+
+**建议**：让 `need_replan` 真正触发规划重置。这需要 `ExecutionContext` 增加一个字段（如 `replan_requested: bool`），`ReflectionTool::execute` 写入它，`src/planning/` 或 `src/agent/runtime/step.rs` 在下一步消费它。
+
+这不构成 RSI（仍是单轮内的局部修订 = Evolution 阶段），但它把「自我诊断」从**装饰性工具**变成**有控制流后果的机制**，是后续接入 Proposal 的天然入口。
+
+### 建议 8：记忆从「任务事实」升级为「策略规则」（对齐 Expel）
+
+`src/memory/` 当前的 `TaskMemory` 提取的是**这次做了什么**（任务层事实）；`MemoryInjectionCallback` 把它注入上下文，但**不改变 agent 的行为策略**。
+
+Expel 的关键洞察是：_"Rather than only retrieving exact past instances, advanced agents distill experiences into more general guidance."_
+
+**建议**：给 `TaskMemory` 增加一层**规则记忆**（`strategy` / `rule` 类型），提取的是「下次遇到这类任务，应该先 X 再 Y」，并**注入到 instructions 而不是作为 `<PAST_EXPERIENCES>` 片段**。
+
+这与仓库现有的提示词分区设计天然契合：`src/app/prompts.rs` 已经有按 agent 分的常量，规则记忆可以按 agent 名分桶后追加。
+
+> ⚠️ 风险：记忆库跨会话累积且**不清空**，规则记忆会越积越多并可能互相矛盾。建议：
+>
+> - 规则记忆设上限 + TTL；
+> - 引入**冲突检测**（新规则与旧规则矛盾时用 LLM 判优，而非直接追加）；
+> - 参考 Mem0 的 ADD / MERGE / UPDATE / DELETE 四种更新语义，仓库当前的 `is_duplicate` 只做了「跳过重复」，没有 MERGE/DELETE。
+
+### 建议 9：`eval/cases/regression.jsonl` 从「静态夹具」升级为「评测数据系统」
+
+阿里综述里 \(D_t\)（Agent Data System）是五大组件之一，包含 "environment generation, task and trajectory synthesis, verification, and curriculum adaptation"。
+
+当前 `regression.jsonl` 是 4 条手写用例（calculator-basic / knowledge-search / multi-tool-chain / structured-output）。要做 RSI，它需要变成：
+
+1. **可自动扩展**：每次线上 badcase（Langfuse Judge 判负）自动固化成新用例——仓库已有 `eval/badcase_to_regression.py`，把它接进 CI 就能持续长大。
+2. **有课程（curriculum）**：按失败率排序，先跑最容易失败的用例（快速反馈），跑通了再放宽。
+3. **有难度分层**：区分「新能力测试」与「回归防退化」——前者允许失败（探索期），后者必须通过（收敛期）。当前 4 条用例全是后者。
+
+---
+
+## 四、依赖方向与架构原则（必须遵守，否则会腐化）
+
+### 4.1 严格保持「后端 → agent」的依赖方向
+
+仓库现在的依赖方向是**做对的**，RSI 改造不能破坏它：
+
+```
+src/agent/observer.rs   ← 契约（trait + scope + ObserverContext）
+       ▲
+       │ 实现
+src/eval/observer/      ← 后端（唯一认识 opentelemetry 的地方）
+```
+
+**新模块 `src/improve/` 必须站在 `src/eval/` 的**上层**（消费者），而不是反过来**：
+
+```
+src/improve/   ← 消费 Transcript/Outcome/JSONL，不重新实现埋点
+      ▲
+      │
+src/eval/      ← 采集层（保持薄而稳定）
+```
+
+`src/improve/` **绝不能**直接依赖 `opentelemetry`、不能自己往 span 里塞东西。它只读 `src/eval/jsonl.rs` 产出的 JSONL 和 `src/eval/outcome.rs` 的快照。
+
+> 理由：采集层保持薄而稳定，是评判侧的智能可以随时替换而不动业务代码的根本原因（这正是 `src/eval/mod.rs` 模块文档写的设计意图）。RSI 层如果自己造埋点，采集层就会重新变厚，两套轨迹口径会"说法不一"。
+
+### 4.2 不要在 `src/improve/` 里重新实现评测
+
+`eval/` 目录下的 Python（`deterministic_metrics.py` / `pass_k.py` / `test_deepeval_gate.py`）已经实现了确定性指标与 pass^k 统计。Rust 侧调用它们的方式：
+
+- 方案 A（推荐）：`src/improve/` 只负责**产出候选 + 落盘 traces**，**判定交给现有 CI 门禁**。Rust 侧读回 `evaluations` 表的结论。
+- 方案 B：Rust 侧 `std::process::Command` 调 `python eval/test_deepeval_gate.py`，解析退出码。
+
+方案 A 更符合现有架构（CI 门禁已经工作），且避免 Rust/Python 双份指标实现漂移。
+
+### 4.3 `src/improve/` 不应该进 `src/agent/`
+
+`src/agent/` 是**库层**，不打印、不做应用层组装。改进循环是**应用层编排**，应放在 `src/app/` 或独立的 `src/improve/`，通过 `App` 提供的接口（`App::root` / `App::memory` / `App::knowledge` / `App::evaluator`）访问能力。
+
+这与 `AGENTS.md` 里已有的约定一致：**`Features` 只保留推不出来的四项**，其他从 `App` 推导。改进循环的开关（如 `ZEPHYR_IMPROVE_ENABLED`）应该走 `src/env.rs` 的 `env_flag()`，env 名常量进 `src/constant.rs`。
+
+---
+
+## 五、落地路线（分四期，每期可验证）
+
+### 第一期：可编辑目标与版本载体（L3 前置）
+
+| 任务                                                      | 交付物                                                |
+| --------------------------------------------------------- | ----------------------------------------------------- |
+| `EditableTarget` 抽象                                     | 只支持 `Prompt` 一种，实现 `load()` / `store()`       |
+| `ImprovementStore`                                        | 上面三张表 + `rusqlite` 实现，落 `.zephyr/improve.db` |
+| prompt 从 `prompts.rs` 常量改为**可加载 + 常量 fallback** | `prompts.rs` 保留为默认                               |
+| `App` 加 `improvement: Option<Arc<ImprovementStore>>`     | 失败只 warning（沿用现有风格）                        |
+
+**验收**：`.zephyr/improve.db` 建成；`prompts` 能从磁盘加载；缺文件时行为与今天完全一致。
+
+### 第二期：Proposal + Feedback 打通（L3 达成）
+
+| 任务                           | 交付物                                                                                               |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `Proposal` 结构 + LLM 生成     | 输入 badcase（`eval/cases/examples/known_bad.jsonl` + Langfuse 导出），输出带 `evidence_refs` 的候选 |
+| `evidence_refs` 为空即拒绝     | 单元测试锁定                                                                                         |
+| `run_with_instructions` 热替换 | 整棵树一起派生（避开 `Weak` 断链坑）                                                                 |
+| `evaluations` 落库             | 含 `baseline_value` 对比                                                                             |
+
+**验收**：一次完整的 "propose → 跑候选 → 落证据" 能在本地跑通，且候选跑出来的 traces 与基线 traces 格式一致（能被同一个 `eval/` 脚本消费）。
+
+### 第三期：Optimization + 回滚（L4 前置）
+
+| 任务                   | 交付物                               |
+| ---------------------- | ------------------------------------ |
+| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  |
+| `active_versions` 切换 | 一条命令提升/回滚                    |
+| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` |
+
+**验收**：能演示"提出一个改动 → 证据不足被拒 → 补充样本 → 提升 → 再回滚"。
+
+### 第四期：改进机制自身可改进（L4 → L5 前置）
+
+这是最难也最有价值的一期。RSI 综述的判据：
+
+\[
+\Phi*k(s*{t+1}, m\_{t+1}) \neq \Phi_k(s_t, m_t), \quad \Phi_k = (P_k, E_k, V_k, U_k, B_k)
+\]
+
+要让 `src/improve/` 改自己，需要：
+
+- **提案提示词**（\(P_k\)）本身变成可编辑目标；
+- **promotion 门槛**（\(V_k\)）本身变成可编辑目标（但必须有更高的安全门槛——改门禁的改动不能自证通过，须走人工）；
+- **预算/迭代次数**（\(B_k\)）本身变成可编辑目标。
+
+建议：**只开放 \(P_k\) 与 \(B_k\)**（低风险），\(V_k\) 保持人工门控（高风险）。这是有界递归（L4）的合理边界。
+
+---
+
+## 六、必须避开的四个陷阱
+
+### 陷阱 1：把「让 LLM 自己改提示词」当成 RSI
+
+没有基线、没有回归集、没有对照实验的自动改提示词，只是在**随机游走**。仓库现有的 `regression.jsonl` + `pass_k.py` 就是防这个的——**必须先有门禁，再开自动改进**。顺序不能反。
+
+### 陷阱 2：把 `ReflectionTool` 的自我声明当成改进
+
+模型说"我反思了，需要重新规划"，不等于系统变好了。RSI 综述反复强调 **evidence-based acceptance**。`need_replan` 标志被消费，只能算 Execution 层的局部修订（Evolution），不是 Self-Evolution，更不是 RSI。
+
+### 陷阱 3：绕过 `src/eval/` 自己埋点
+
+改进循环自己抓 span、自己记 trace，会导致两套轨迹口径不一致，最后**无法判断改进到底有没有用**——因为改进前后的 trace 是两套格式。这是仓库现有 `eval/` 架构最核心的价值，破坏它等于自毁 RSI 的观测基础。
+
+### 陷阱 4：继承状态不可回滚
+
+一旦"改进"直接改写了 `prompts.rs` 或 `.env`，就没有基线可对照、也没有回滚路径。**任何改动必须先落 `proposals` 表，评估通过后才提升到 `active_versions`**。这个"先提案后落地"的顺序，就是 RSI 的安全边界。
+
+---
+
+## 七、一句话总结
+
+> Zephyr 已经把 RSI 最难的部分（**Feedback**：高质量的 Transcript/Outcome 双投影 + Langfuse/DeepEval 双下游 + pass^k 统计）造好了，但**两端是空的**：
+> **Proposal** 端没有「可编辑目标 + 候选生成 + 证据引用」，
+> **Optimization** 端没有「版本化继承 + 接受/回滚」。
+>
+> 最小可行的 RSI 路径是：
+> **先把提示词变成可版本化的可编辑目标（τ1）**，
+> **再建 `src/improve/` 把 Proposal→Feedback→Optimization 串起来**，
+> **最后用现有的 `regression.jsonl` + `pass^k` 当门禁**。
+>
+> 做到这一步，Zephyr 从 L2 跨到 L3（程序化自改进）；
+> 再把提案提示词本身纳入可编辑目标，才够到 L4（有界递归自改进）。
+
+---
+
+## 附：参考论文与仓库锚点
+
+| 论文                                    | 本项目对应锚点                                                                               |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Proposal→Feedback→Optimization 循环     | 待建 `src/improve/{proposal,feedback,optimizer}.rs`                                          |
+| 状态继承 / 递归进展判据                 | 待建 `src/improve/store.rs` 的 `active_versions` 表                                          |
+| 五级能力标尺（L1–L5）                   | 判定基准，当前约 L2 上沿                                                                     |
+| Harness 自改进                          | `src/app/prompts.rs`、`src/tool/`、`src/agent/tree.rs`                                       |
+| Data System 自改进                      | `src/memory/`、`src/knowledge/`、`eval/cases/`                                               |
+| Expel（经验→规则蒸馏）                  | `src/memory/memory_manager.rs`、`src/agent/callback/before_llm_callback/memory_injection.rs` |
+| ProTeGi / PromptBreeder（提示词演化）   | `src/app/prompts.rs`（τ1 的算法参考）                                                        |
+| Agent Workflow Memory（子任务序列复用） | `src/multi_agent/workflow/`、`src/planning/`                                                 |
+| Voyager / CREATOR（工具创造）           | `src/tool/`、`src/skill.rs`                                                                  |
+| 安全与可控性（回滚/审计/人工介入）      | 待建 `src/improve/optimizer.rs` 的 rollback + `src/constant.rs` 的 env 常量                  |
