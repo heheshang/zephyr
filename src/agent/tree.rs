@@ -181,6 +181,86 @@ impl Agent {
     }
 }
 
+/// 整棵 agent 树的副本，instructions 按名字替换。
+///
+/// # 为什么需要这个函数
+///
+/// [`Agent::with_instructions`] 只替换**一个节点**的提示词，
+/// 而派生出来的副本 `parent` / `sub_agents` 都是空的——
+/// 直接用它替换根节点，会得到一棵**断链的树**：
+/// 子 agent 不见了，转移能力静默失效。
+///
+/// 这个函数按**先序遍历**重建整棵树，父子关系与原树完全一致。
+///
+/// # 替换规则
+///
+/// - `overrides` 里有的节点 → 换掉它的 instructions；
+/// - 没有的节点 → **原样保留** instructions。
+///
+/// # 保留了什么
+///
+/// 名称、描述、模型、工具箱、步数上限、callback、观测器、会话管理器、
+/// `disallow_transfer_to_peers` —— 全部照搬。
+///
+/// 只换 instructions 是刻意的：**变量隔离**。
+/// 评估候选提示词时，差异必须只能来自提示词本身；
+/// 工具箱不同、模型不同，指标就不可比了。
+///
+/// # 名字冲突
+///
+/// 派生树的节点名与原树相同。如果派生出的树被挂回原树旁边，
+/// `set_sub_agents` 的全局唯一性检查会拒绝它——这是对的：
+/// 两棵同名树不能同时存在于一个转移目标集合里。
+pub fn derive_tree(
+    root: &Arc<Agent>,
+    overrides: &HashMap<String, Vec<String>>,
+) -> anyhow::Result<Arc<Agent>> {
+    fn derive(
+        source: &Arc<Agent>,
+        overrides: &HashMap<String, Vec<String>>,
+    ) -> anyhow::Result<Arc<Agent>> {
+        // 先递归派生子节点——它们需要被 set_sub_agents 挂到副本上。
+        let mut sub_copies = Vec::with_capacity(source.sub_agents().len());
+        for sub in source.sub_agents() {
+            sub_copies.push(derive(sub, overrides)?);
+        }
+
+        let instructions = overrides
+            .get(source.name())
+            .cloned()
+            .unwrap_or_else(|| source.instructions().to_vec());
+
+        // 复制除 instructions 外的全部配置。
+        //
+        // callbacks 逐个复制：它们是 `Arc<dyn ...>`，克隆的是**共享的同一个实例**，
+        // 这正是我们要的——候选与基线共用同一套 callback，
+        // 否则差异会混入 callback 的行为变化。
+        let mut copy = Agent::new(source.model().to_owned(), instructions, source.toolbox())
+            .with_name(source.name().to_owned())
+            .with_description(source.description().to_owned())
+            .with_max_steps(source.max_steps())
+            .with_disallow_transfer_to_peers(source.disallow_transfer_to_peers())
+            .with_observer(source.observer().clone());
+
+        for callback in source.after_tool_callbacks() {
+            copy = copy.with_after_tool_callbacks(callback.clone());
+        }
+        for callback in source.before_llm_callbacks() {
+            copy = copy.with_before_llm_callbacks(callback.clone());
+        }
+
+        // `set_sub_agents` 需要 `Arc<Self>`——先包成 Arc 再挂子节点。
+        let copy = Arc::new(copy);
+        if !sub_copies.is_empty() {
+            copy.set_sub_agents(sub_copies)?;
+        }
+
+        Ok(copy)
+    }
+
+    derive(root, overrides)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

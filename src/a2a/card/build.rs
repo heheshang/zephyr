@@ -43,11 +43,12 @@ pub fn build_skills(agent: &Agent) -> Vec<AgentSkill> {
     // 每个工具就是一个可独立完成的动作，因此一条 skill。
     // 描述直接取工具自己的 description——那是写给人看的、能力级别的
     // 说明，比提示词合适得多。
-    for tool_name in agent.toolbox().names() {
-        let Some(tool) = agent.toolbox().get(&tool_name) else {
+    let toolbox = agent.toolbox();
+    for tool_name in toolbox.names() {
+        let Some(tool) = toolbox.get(&tool_name) else {
             continue;
         };
-        let tool_description = tool.description().trim();
+        let tool_description = tool.description().trim().to_owned();
 
         // 描述为空时给个兜底，至少让客户端知道有这个东西。
         let description = if tool_description.is_empty() {

@@ -13,7 +13,7 @@
 | 期 | 目标 | 状态 | 关键产出 |
 |----|------|------|---------|
 | 一 | 可编辑目标与版本载体 | ✅ **已实现** | `src/improve/`（`target.rs` / `store.rs` / `prompt_store.rs`）、`src/app/improve_runner.rs`、`.zephyr/improve.db` |
-| 二 | Proposal + Feedback 打通 | ⏳ 未开始 | 候选生成（LLM）、候选热替换跑回归 |
+| 二 | Proposal + Feedback 打通 | ✅ **已实现** | `evidence.rs` / `proposal.rs` / `feedback.rs` / `cycle.rs`、`eval/feedback_gate.py`、`/improve` 命令 |
 | 三 | Optimization + 回滚 | 🟡 **部分** | `store.rs` 的 `promote` / `rollback_to` 已就绪；**promotion 门槛**未实现 |
 | 四 | 改进机制自身可改进 | ⏳ 未开始 | 提案提示词纳入可编辑目标 |
 
@@ -27,10 +27,31 @@
 - **可选能力降级**：改进层不可用时只 warning，提示词回退到内置常量；`ZEPHYR_IMPROVE_ENABLED=0` 可完全关闭。
 - **可观测**：`/status` 显示 `customized prompts:`，用户能看出"现在跑的不是内置提示词"。
 
-### 第一期**没有**做的事（避免误解）
+### 第二期已交付的能力
 
-- 没有自动生成候选（Proposal 的 LLM 调用属于第二期）；
-- 没有自动判定接受/拒绝（promotion 门槛属于第三期）；
+- **证据层**（`src/improve/evidence.rs`）：把带 `success_criteria` 的失败案例
+  变成**有稳定 id、可被引用**的证据对象。没有验收条件的行**不算证据**——
+  没有判定依据的轨迹不构成"失败"的证明。
+  证据来自 `eval/cases/regression.jsonl` 与 `eval/cases/examples/known_bad.jsonl`，
+  与 CI 门禁读的是**同一份文件**。
+- **Proposal 生成**（`src/improve/proposal.rs`）：结构化 LLM 输出（JSON Schema 强制），
+  强制模型给出 `evidence_refs`；**幻觉引用**（引用了输入里没有的 id）会被拒绝。
+  提案针对证据里的 `agent_name`——改 A 的提示词修 B 的错是无效的。
+- **Feedback 判定**（`src/improve/feedback.rs` + `eval/feedback_gate.py`）：
+  **复用** `eval/deterministic_metrics.py`，Rust 侧不重写任何判定逻辑。
+  判定口径只有一份，避免"改进门禁说通过、CI 说失败"。
+- **整树派生**（`src/agent/tree.rs::derive_tree`）：候选提示词替换后
+  **整棵树**一起派生，父子关系保持完整——只替换根节点会得到断链的树，
+  转移能力静默失效。
+- **三条硬规则**：没有证据就没有提案 → 提案必须带证据 → 只有通过评估才生效。
+  改进循环**不可能**在没有依据的情况下改变系统行为。
+- **保守默认**：`auto_promote` 默认 `false`。提升是人的决定——
+  几条 badcase 不足以支撑自动提升，真正的 L4 递归需要的是**判定门槛**（第三期）。
+
+### 两期**没有**做的事（避免误解）
+
+- 没有自动生成候选的**线上触发入口**（`/improve` 只读，不触发循环）；
+- 没有自动判定接受/拒绝的**promotion 门槛**（pass^k Wilson 下界等）；
 - 没有改 `ReflectionTool` 的 `need_replan` 消费（属于独立的一条建议）；
 - 没有动 `src/agent/` 的封装与依赖方向——`src/improve/` 站在 `src/eval/` **上层**，
   对 `opentelemetry` 零依赖。
@@ -478,17 +499,39 @@ src/eval/      ← 采集层（保持薄而稳定）
 - `ZEPHYR_IMPROVE_ENABLED=0` 后磁盘提示词确实不生效 ✅（运行时验证）
 - 330 个测试通过、clippy 零警告 ✅
 
-### 第二期：Proposal + Feedback 打通（L3 达成）
+### 第二期：Proposal + Feedback 打通（L3 达成） ✅ 已实现
 
-| 任务                           | 交付物                                                                                               |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `Proposal` 结构 + LLM 生成     | 输入 badcase（`eval/cases/examples/known_bad.jsonl` + Langfuse 导出），输出带 `evidence_refs` 的候选 |
-| `evidence_refs` 为空即拒绝     | ✅ **已实现**（`improve::validate`，单元测试锁定）                                                   |
-| 候选内容落库                   | ✅ **已实现**（`store.add_proposal`，含 `parent_version` provenance）                                 |
-| `run_with_instructions` 热替换 | 整棵树一起派生（避开 `Weak` 断链坑）                                                                 |
-| `evaluations` 落库             | ✅ **已实现**（`store.add_evaluation`，含 `baseline_value` 对比）                                     |
+| 任务                           | 交付物                                                                                               | 状态 |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------- | ---- |
+| `Proposal` 结构 + LLM 生成     | 输入 badcase（`eval/cases/examples/known_bad.jsonl` + Langfuse 导出），输出带 `evidence_refs` 的候选 | ✅ `src/improve/proposal.rs` |
+| `evidence_refs` 为空即拒绝     | 校验 + **幻觉引用拒绝**（引用输入里没有的 id 一律拒绝）                                                | ✅ `src/improve/target.rs` + `proposal.rs` |
+| 候选内容落库                   | 含 `parent_version` provenance                                                                        | ✅ `src/improve/store.rs`（第一期） |
+| `evaluations` 落库             | 含 `baseline_value` 对比                                                                             | ✅ `src/improve/store.rs`（第一期） |
+| 证据层                         | 带 `success_criteria` 的失败案例 → 有稳定 id 的证据对象                                                | ✅ `src/improve/evidence.rs` |
+| 整树热替换                     | `derive_tree` 保留父子关系与工具箱                                                                     | ✅ `src/agent/tree.rs` |
+| 判定复用                       | **复用** `eval/deterministic_metrics.py`，Rust 侧不重写判定逻辑                                        | ✅ `eval/feedback_gate.py` |
+| 循环编排                       | Proposal → Feedback → Optimization 三阶段串联                                                        | ✅ `src/improve/cycle.rs` |
+| 只读状态查看                   | `/improve` 命令（不触发循环）                                                                          | ✅ `src/app/commands.rs` |
 
-**验收**：一次完整的 "propose → 跑候选 → 落证据" 能在本地跑通，且候选跑出来的 traces 与基线 traces 格式一致（能被同一个 `eval/` 脚本消费）。
+**实现中的关键取舍**：
+
+1. **证据只来自带验收条件的用例**（`regression.jsonl` + `known_bad.jsonl`），
+   **不来自 `.zephyr/traces/*.jsonl`**。实时轨迹只有"实际发生了什么"，
+   没有"应该发生什么"——没有判定依据的轨迹不构成"失败"的证据。
+2. **判定逻辑只在 Python 侧有一份**。Rust 侧通过 stdin/stdout JSON 调用
+   `eval/feedback_gate.py`，不 import 任何判定规则。
+   代价是多一次进程启动，收益是口径永远一致。
+3. **`auto_promote` 默认 `false`**。自动提升听起来很"自我改进"，
+   但它绕过了"人看一眼再采纳"这道闸门，而当前证据量（几条 badcase）
+   根本不足以支撑。真正的 L4 递归需要的是**判定门槛**（第三期）。
+
+**验收**（已通过）：
+
+- 三条真实 badcase 被判定脚本判为**失败** ✅（`the_gate_script_correctly_fails_on_the_known_badcases`）
+- 期望被满足的用例被判为**通过** ✅（判定器不是永远判失败的假指示灯）
+- 候选提示词能整树替换，树结构与转移能力不丢失 ✅
+- 派生树保留模型 / 工具箱 / 步数 / callback（变量隔离）✅
+- 351 个测试通过、clippy 零警告 ✅
 
 ### 第三期：Optimization + 回滚（L4 前置）
 

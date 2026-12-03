@@ -55,6 +55,7 @@ pub async fn handle_command(app: &mut App, input: &str) -> anyhow::Result<bool> 
         "/knowledge" => print_knowledge(app)?,
         "/a2a" => print_a2a(app)?,
         "/eval" => print_eval(app),
+        "/improve" => print_improve()?,
         "/clear" => {
             print!("\x1b[2J\x1b[H");
             crate::app::render::flush()?;
@@ -197,4 +198,55 @@ fn print_eval(app: &App) {
     println!("\n采集层只产出 Transcript 与 Outcome；评分与门禁由外部框架负责：");
     println!("  · Langfuse — 线上 Judge 评分、Badcase 固化");
     println!("  · DeepEval — CI 确定性门禁、pass^k 稳定性门禁");
+}
+
+/// 打印改进层状态。
+///
+/// # 为什么只读
+///
+/// 这个命令**不触发**改进循环。改进循环要调 LLM、要跑评估，
+/// 是有成本也有副作用的动作——不该被一条随手敲的命令触发。
+///
+/// 触发改进循环应该有明确的入口（下一期的 CLI 子命令），
+/// 并且默认**不自动提升**。
+fn print_improve() -> anyhow::Result<()> {
+    println!("== RSI 改进层 ==");
+
+    let store = crate::app::improve_runner::open_store(crate::constant::IMPROVE_DB);
+    let Some(store) = store else {
+        println!("  状态仓库: 不可用（.zephyr/improve.db 打不开）");
+        return Ok(());
+    };
+
+    let defaults = crate::app::prompts::defaults();
+    println!("  状态仓库: {}", crate::constant::IMPROVE_DB);
+
+    for key in defaults.keys() {
+        let target = crate::improve::EditableTarget::prompt(key);
+        match store.active_version(&target)? {
+            Some(active) => println!(
+                "  {key}: 第 {} 版（提案 {}，生效于 {}）",
+                active.version, active.proposal_id, active.activated_at
+            ),
+            None => println!("  {key}: 使用内置默认提示词"),
+        }
+    }
+
+    let evidence_count = crate::improve::load_all_evidence(
+        crate::constant::EVAL_REGRESSION_CASES,
+        crate::constant::EVAL_KNOWN_BAD_CASES,
+    )?
+    .len();
+    println!("  可用证据: {evidence_count} 条");
+    println!(
+        "  判定脚本: {}",
+        if crate::improve::feedback::gate_available(crate::constant::IMPROVE_GATE_SCRIPT) {
+            crate::constant::IMPROVE_GATE_SCRIPT
+        } else {
+            "(缺失——改进循环无法评估)"
+        }
+    );
+
+    println!("\n改进循环默认不自动提升：评估通过的候选需要人工确认后才会生效。");
+    Ok(())
 }

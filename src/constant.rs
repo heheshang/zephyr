@@ -196,6 +196,22 @@ pub const IMPROVE_DB: &str = ".zephyr/improve.db";
 /// 关闭后提示词完全回退到 `src/app/prompts.rs` 的内置常量。
 pub const ZEPHYR_IMPROVE_ENABLED_ENV: &str = "ZEPHYR_IMPROVE_ENABLED";
 
+/// 回归用例文件（改进循环的证据来源之一）。
+///
+/// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁
+/// 必须看同一批用例，否则两边会得出矛盾结论。
+pub const EVAL_REGRESSION_CASES: &str = "eval/cases/regression.jsonl";
+
+/// 已知 badcase 文件（改进循环的证据来源之一）。
+///
+/// 这些是**人工固化**的失败样本，是回归用例的补充。
+pub const EVAL_KNOWN_BAD_CASES: &str = "eval/cases/examples/known_bad.jsonl";
+
+/// 改进循环的判定脚本。
+///
+/// 它复用 `eval/deterministic_metrics.py`——判定口径必须只有一份。
+pub const IMPROVE_GATE_SCRIPT: &str = "eval/feedback_gate.py";
+
 pub const SYSTEM_INSTRUCTION: &str = r#"你是一名面向儿童(尤其是中国儿童)的学习助手。
 
 你的主要目标不是简单地告诉孩子答案，而是帮助孩子**理解、记忆和运用知识**。

@@ -253,3 +253,230 @@ fn the_improve_layer_can_be_disabled_by_env_flag() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// 第二期：Proposal + Feedback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_tree_can_be_derived_with_a_candidate_prompt() -> anyhow::Result<()> {
+    // 候选提示词必须能**整树**替换——只替换根节点会得到断链的树，
+    // 子 agent 消失、转移能力静默失效。
+    use std::sync::Arc;
+    use zephyr::{agent::model::Agent, agent::tree::derive_tree, tool::ToolBox};
+
+    let make = |name: &str| {
+        Arc::new(
+            Agent::new(
+                "test-model".to_owned(),
+                vec![format!("{name} 的原始提示词")],
+                Arc::new(ToolBox::new()),
+            )
+            .with_name(name.to_owned()),
+        )
+    };
+
+    let root = make("assistant");
+    let math = make("math");
+    let coder = make("coder");
+    root.set_sub_agents(vec![math.clone(), coder.clone()])?;
+
+    // 只替换 math 的提示词。
+    let overrides = std::collections::HashMap::from([(
+        "math".to_owned(),
+        vec!["math 的候选提示词".to_owned()],
+    )]);
+    let derived = derive_tree(&root, &overrides)?;
+
+    // 替换生效。
+    assert_eq!(derived.instructions(), ["assistant 的原始提示词"]);
+    let derived_math = derived
+        .sub_agents()
+        .iter()
+        .find(|agent| agent.name() == "math")
+        .expect("math 子节点存在");
+    assert_eq!(derived_math.instructions(), ["math 的候选提示词"]);
+
+    // 关键：树结构**没有被破坏**——子节点还在，转移目标还在。
+    assert_eq!(derived.sub_agents().len(), 2);
+    assert_eq!(
+        derived
+            .sub_agents()
+            .iter()
+            .map(|agent| agent.name().to_owned())
+            .collect::<Vec<_>>(),
+        ["math", "coder"]
+    );
+    // 转移能力保持可用。
+    assert!(derived.find_transfer_target("math").is_some());
+
+    // 原树未被污染。
+    assert_eq!(math.instructions(), ["math 的原始提示词"]);
+
+    Ok(())
+}
+
+#[test]
+fn a_derived_tree_preserves_toolbox_model_and_callbacks() -> anyhow::Result<()> {
+    // 变量隔离：评估候选提示词时，差异必须只能来自提示词。
+    // 工具箱不同、模型不同，指标就不可比了。
+    use std::sync::Arc;
+    use zephyr::{agent::model::Agent, agent::tree::derive_tree, tool::ToolBox};
+
+    let toolbox = Arc::new(ToolBox::new());
+    let root = Arc::new(
+        Agent::new(
+            "test-model".to_owned(),
+            vec!["原始提示词".to_owned()],
+            toolbox.clone(),
+        )
+        .with_name("assistant".to_owned())
+        .with_description("原始描述")
+        .with_max_steps(42),
+    );
+
+    let derived = derive_tree(
+        &root,
+        &std::collections::HashMap::from([("assistant".to_owned(), vec!["候选提示词".to_owned()])]),
+    )?;
+
+    assert_eq!(derived.instructions(), ["候选提示词"]);
+    assert_eq!(derived.model(), "test-model");
+    assert_eq!(derived.description(), "原始描述");
+    assert_eq!(derived.max_steps(), 42);
+    // 工具箱是**共享**的同一个实例，不是副本。
+    assert!(Arc::ptr_eq(&derived.toolbox(), &toolbox));
+
+    Ok(())
+}
+
+#[test]
+fn the_gate_script_correctly_fails_on_the_known_badcases() -> anyhow::Result<()> {
+    // 端到端验证：真实的 badcase 必须被判定为失败。
+    // 如果这条挂了，说明"证据"根本证明不了失败——改进循环就没有地基。
+    use std::process::Command;
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = repo_root.join("eval/feedback_gate.py");
+    if !gate.exists() {
+        anyhow::bail!("gate script missing at {}", gate.display());
+    }
+
+    let evidences: Vec<serde_json::Value> = std::fs::read_to_string(
+        repo_root.join("eval/cases/examples/known_bad.jsonl"),
+    )?
+    .lines()
+    .filter(|line| !line.trim().is_empty())
+    .map(|line| {
+        let raw: serde_json::Value = serde_json::from_str(line).expect("valid json");
+        serde_json::json!({
+            "id": raw["case_id"],
+            "agent_name": raw["agent_name"],
+            "input": raw["input"],
+            "tools_called": raw["tools_called"],
+            "expected_tools": raw["expected_tools"],
+            "expected_tool_arguments": raw.get("expected_tool_arguments").cloned().unwrap_or(serde_json::json!({})),
+            "actual_output": raw["actual_output"],
+            "success_criteria": raw["success_criteria"],
+            "source_trace_id": raw.get("source_trace_id").cloned().unwrap_or(serde_json::json!("")),
+        })
+    })
+    .collect();
+
+    let payload = serde_json::json!({
+        "evidences": evidences,
+        "candidate_instructions": "任意候选提示词",
+    });
+
+    let output = Command::new("python3")
+        .arg(&gate)
+        .current_dir(repo_root.join("eval"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())?;
+            child.wait_with_output()
+        })?;
+
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("gate returns valid json");
+
+    // 三条 badcase 都应该判失败——它们**确实**都是失败案例。
+    assert_eq!(
+        parsed["passed"],
+        serde_json::json!(false),
+        "known badcases must not pass the gate"
+    );
+    assert_eq!(parsed["score"], serde_json::json!(0.0));
+    assert!(!parsed["metrics"].as_array().unwrap().is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn the_gate_script_passes_a_case_whose_expectation_is_met() -> anyhow::Result<()> {
+    // 反向验证：判定器不能"永远判失败"，否则它无法区分好坏。
+    use std::process::Command;
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = repo_root.join("eval/feedback_gate.py");
+
+    // 一条**期望被满足**的用例：调用了期望的工具，入参也对。
+    let evidences = serde_json::json!([{
+        "id": "regression:calculator-ok",
+        "agent_name": "math",
+        "input": "计算 127 * 89",
+        "tools_called": [{
+            "name": "calculator",
+            "arguments": {"first_number": 127, "operator": "*", "second_number": 89},
+        }],
+        "expected_tools": ["calculator"],
+        "expected_tool_arguments": {
+            "calculator": {"first_number": 127, "operator": "*", "second_number": 89},
+        },
+        "actual_output": "11303",
+        "success_criteria": "calculator 的 operator 必须是 '*'",
+        "source_trace_id": "trace-ok-1",
+    }]);
+
+    let payload = serde_json::json!({
+        "evidences": evidences,
+        "candidate_instructions": "候选提示词",
+    });
+
+    let output = Command::new("python3")
+        .arg(&gate)
+        .current_dir(repo_root.join("eval"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())?;
+            child.wait_with_output()
+        })?;
+
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("gate returns valid json");
+
+    assert_eq!(
+        parsed["passed"],
+        serde_json::json!(true),
+        "a satisfied case must pass; got {parsed}"
+    );
+    assert_eq!(parsed["score"], serde_json::json!(1.0));
+
+    Ok(())
+}

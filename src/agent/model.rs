@@ -119,8 +119,12 @@ impl Agent {
     }
 
     /// 工具箱。
-    pub fn toolbox(&self) -> &ToolBox {
-        &self.toolbox
+    ///
+    /// 返回 `Arc` 而不是 `&ToolBox`：agent 树里的节点共享同一个工具箱，
+    /// 派生副本也必须共享——否则候选版本与基线版本的工具箱不同，
+    /// 评估指标就不可比了。
+    pub fn toolbox(&self) -> Arc<ToolBox> {
+        self.toolbox.clone()
     }
 
     /// 单次运行的最大步数。
@@ -178,6 +182,29 @@ impl Agent {
     /// 禁止转移到兄弟节点（父节点和子节点仍然可以转移）。
     pub fn with_disallow_transfer_to_peers(mut self, disallow: bool) -> Self {
         self.disallow_transfer_to_peers = disallow;
+        self
+    }
+
+    /// 派生一个 instructions 被替换的副本。
+    ///
+    /// 返回**新 Agent** 而不是修改自身，原因有三：
+    ///
+    /// 1. agent 树是多 agent 共享的（子 agent 被 coordinator 当工具调用），
+    ///    改原对象会影响并发运行；
+    /// 2. `Agent` 的字段封装是阶段 ㉑ 的有意决策，公开可变字段会打破
+    ///    "构造后不变"这条不变量；
+    /// 3. 改进循环需要**同时**跑基线与候选——两个版本必须能并存。
+    ///
+    /// # 注意：派生会断开父子关系
+    ///
+    /// `src/agent/tree.rs` 用 `Weak<Agent>` + `OnceLock` 表达父子关系。
+    /// 派生出的副本 `parent` / `sub_agents` 都是空的，因此
+    /// **整棵树必须一起派生**——只派生一个节点会得到一棵断链的树，
+    /// 转移能力静默失效。
+    ///
+    /// 用 [`crate::agent::tree::derive_tree`] 做整树派生。
+    pub fn with_instructions(mut self, instructions: Vec<String>) -> Self {
+        self.instructions = instructions;
         self
     }
 

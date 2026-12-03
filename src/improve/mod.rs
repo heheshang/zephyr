@@ -40,7 +40,11 @@
 //!   ├── mod.rs          ── 模块入口与总览
 //!   ├── target.rs       ── 可编辑目标 τ 的抽象与候选校验
 //!   ├── store.rs        ── 改进状态仓库（版本 + provenance + 证据）
-//! └── prompt_store.rs  ── 提示词目标（τ1）的磁盘读写
+//!   ├── prompt_store.rs ── 提示词目标（τ1）的磁盘读写
+//!   ├── evidence.rs     ── 证据层：失败案例 → 可引用的证据
+//!   ├── proposal.rs     ── Proposal 阶段：LLM 生成候选
+//!   ├── feedback.rs     ── Feedback 阶段：调用判定器收集结论
+//!   └── cycle.rs        ── 三阶段编排（Proposal→Feedback→Optimization）
 //! ```
 //!
 //! # 当前进度
@@ -49,15 +53,32 @@
 //! |------|------|
 //! | 可编辑目标（τ） | ✅ 提示词（τ1） |
 //! | 状态继承载体 | ✅ `ImprovementStore` |
-//! | Proposal 生成 | ⏳ 下一期 |
-//! | Feedback 编排 | ⏳ 下一期 |
-//! | Optimization 决策 | ⏳ 再下一期 |
+//! | Proposal 生成 | ✅ `ProposalGenerator` |
+//! | Feedback 编排 | ✅ `FeedbackRunner` + `eval/feedback_gate.py` |
+//! | Optimization 决策 | 🟡 `promote` / `rollback_to` 已就绪；**promotion 门槛**待实现 |
+//!
+//! # 三条硬规则
+//!
+//! 1. **没有证据就没有提案**——`ProposalGenerator::propose` 直接拒绝。
+//! 2. **提案必须带证据**——`target::validate` 强制，且拒绝幻觉引用。
+//! 3. **只有通过评估才生效**——`promote` 只在评估通过时调用。
+//!
+//! 这三条构成 RSI 的核心安全边界：改进循环**不可能**在没有依据的
+//! 情况下改变系统行为。
 
+pub mod cycle;
+pub mod evidence;
+pub mod feedback;
 pub mod prompt_store;
+pub mod proposal;
 pub mod store;
 pub mod target;
 
+pub use cycle::{ImprovementCycle, ImprovementError, ImprovementOutcome};
+pub use evidence::{Evidence, EvidenceKind, load_all_evidence, load_evidence_file};
+pub use feedback::{FeedbackError, FeedbackResult, FeedbackRunner};
 pub use prompt_store::{PromptStore, resolve_prompts};
+pub use proposal::{ProposalError, ProposalGenerator};
 pub use store::{ActiveVersion, EvaluationRecord, ImprovementStore, ProposalRecord, Verdict};
 pub use target::{
     Candidate, EditableTarget, TargetContents, TargetKind, ValidationError, validate,

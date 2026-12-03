@@ -152,9 +152,9 @@ pub fn tools_markdown(app: &App) -> String {
 
         let mut tools = agent.toolbox().names();
         tools.sort();
+        let toolbox = agent.toolbox();
         for tool_name in tools {
-            let description = agent
-                .toolbox()
+            let description = toolbox
                 .get(&tool_name)
                 .map(|tool| tool.description())
                 .unwrap_or_default();
