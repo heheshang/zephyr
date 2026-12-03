@@ -39,3 +39,13 @@
 - 库层（`src/agent/`）**不打印**任何东西；终端回显由 `src/app/turn.rs` 的 `run_turn` 负责，终端输入读取在 `src/app/input.rs`（`main.rs` 只管进程生命周期）。
 - 演示用的必然失败工具 `AlwaysFailingWikipediaTool` **不在** `build_basic_toolbox()` 里（生产路径不该带上它），需要它的示例显式插入（见 `examples/planning.rs`）。
 - callback 按**注册顺序**执行；`src/app/builder.rs` 的 `Callbacks::decorate` 已修正为先注册 `MemoryInjectionCallback`、后注册 `ContextOptimizer`（记忆注入必须计入 token 阈值），并有单元测试锁定该顺序。
+- **RSI 改进层**（`src/improve/`，分支 `feature/rsi-improve-loop`，ep20 起）：实现「可编辑目标 → 状态继承 → 提升/回滚」的骨架，是 RSI 综述里 Proposal→Feedback→Optimization 循环的落地。
+  - `src/improve/target.rs`：可编辑目标抽象（**目前只支持提示词 τ1**）+ 候选校验（**强制要求证据引用，且理由中必须提及所引证据**）。
+  - `src/improve/store.rs`：状态继承载体，`.zephyr/improve.db` 三张表——`proposals`（提案 + `parent_version` provenance）/ `evaluations`（评估证据 + `baseline_value`）/ `active_versions`（当前生效版本）。满足 RSI 综述对继承状态 *explicit / reloadable / versioned / traceable* 的四项要求。
+  - `src/improve/prompt_store.rs`：提示词磁盘读写（`.zephyr/prompts/<agent>.md`）。
+  - **提示词三级优先级：内置常量 < 磁盘 < 被接受的改进版本**。生效版本最高——未经评估的手工编辑**不应**覆盖有证据的继承状态，否则改进循环随时会断。
+  - **依赖方向**：`src/improve/` 站在 `src/eval/` **上层**（消费者），对 `opentelemetry` 零依赖、**不自己埋点**。否则改进前后会出现两套轨迹口径，「改进到底有没有用」就永远无法回答。
+  - 改进层是**可选能力**：不可用只 warning，提示词回退内置常量；`ZEPHYR_IMPROVE_ENABLED=0` 可完全关闭（常量在 `src/constant.rs`，开关走 `src/env.rs` 的 `env_flag()`）。
+  - `/status` 显示 `customized prompts:`，让「当前跑的不是内置提示词」这件事可见。
+  - `src/app/prompts.rs` 的常量**必须保留**——它们是提示词的兜底值。
+  - `App` **没有** `improvement` 字段：改进层只在组装期读一次生效提示词，运行时不需要持有 store（少一处两份状态可能不一致的地方，与 `Features` 的设计意图一致）。
