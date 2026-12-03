@@ -50,6 +50,14 @@
   - `/status` 显示 `customized prompts:`，让「当前跑的不是内置提示词」这件事可见。
   - `src/app/prompts.rs` 的常量**必须保留**——它们是提示词的兜底值。
   - `App` **没有** `improvement` 字段：改进层只在组装期读一次生效提示词，运行时不需要持有 store（少一处两份状态可能不一致的地方，与 `Features` 的设计意图一致）。
+- **RSI 第二期**（`src/improve/{evidence,proposal,feedback,cycle}.rs` + `eval/feedback_gate.py`）：三阶段编排 Proposal→Feedback→Optimization。
+  - **证据只来自带 `success_criteria` 的用例**（`eval/cases/regression.jsonl` + `eval/cases/examples/known_bad.jsonl`），**不来自 `.zephyr/traces/*.jsonl`**——实时轨迹只有「实际发生了什么」，没有「应该发生什么」，不构成失败的证据。常量在 `src/constant.rs`（`EVAL_REGRESSION_CASES` / `EVAL_KNOWN_BAD_CASES` / `IMPROVE_GATE_SCRIPT`）。
+  - **判定口径只有一份**：`eval/feedback_gate.py` 复用 `eval/deterministic_metrics.py`，Rust 侧通过 stdin/stdout JSON 调用，**不重写任何判定逻辑**。否则会出现「改进门禁说通过、CI 说失败」。
+  - **三条硬规则**：没有证据就没有提案 → 提案必须带证据（且拒绝幻觉引用，即引用输入里没有的 id）→ 只有通过评估才生效。改进循环不可能在没有依据的情况下改变系统行为。
+  - **`auto_promote` 默认 `false`**：提升是人的决定。几条 badcase 不足以支撑自动提升，真正的 L4 递归需要的是**判定门槛**（第三期：pass^k Wilson 下界）。
+  - **候选提示词必须整树替换**：`src/agent/tree.rs::derive_tree` 保留父子关系与工具箱/模型/步数/callback（变量隔离）。只替换根节点会得到**断链的树**——子 agent 消失、转移能力静默失效，这类 bug 编译与测试都通过、运行时才显形。
+  - `Agent::toolbox()` 改返回 `Arc<ToolBox>`（原为 `&ToolBox`），让派生树与基线**共享**同一工具箱。
+  - `/improve` 命令**只读**（展示生效版本与证据数量），**不触发**改进循环——改进要调 LLM、要跑评估，不该被随手敲的命令触发。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。
