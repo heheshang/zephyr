@@ -35,6 +35,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from case_tiers import (  # noqa: E402
+    MODE_CONVERGING,
+    MODE_EXPLORING,
+    TIER_CAPABILITY,
+    TIER_EXPLORATORY,
+    TIER_REGRESSION,
+    CurriculumEntry,
+    blocks as tier_blocks,
+    normalize_mode,
+    normalize_tier,
+    order_curriculum,
+)
 from deterministic_metrics import (  # noqa: E402
     outcome_assertion,
     schema_assertion,
@@ -444,3 +456,103 @@ def _main() -> int:
 
 if __name__ == "__main__":
     sys.exit(_main())
+
+
+# ---------------------------------------------------------------------------
+# 用例分层（tier）与课程排序
+# ---------------------------------------------------------------------------
+
+
+def test_a_missing_tier_defaults_to_the_strictest_one():
+    # 字段缺失时必须取**最严**的一档。
+    #
+    # 理由：宁可把用例当成回归用例（严格），也不要因为漏写一个字段
+    # 就让它变成"探索期允许失败"。门禁失效的代价远大于多挡一次 CI。
+    case = _case()
+    assert normalize_tier(getattr(case, "tier", None)) == TIER_REGRESSION
+
+
+def test_an_unknown_tier_is_treated_as_regression():
+    # 拼错的 tier 名不能让用例降级成"允许失败"。
+    assert normalize_tier("regresion") == TIER_REGRESSION
+    assert normalize_tier("") == TIER_REGRESSION
+    assert normalize_tier(None) == TIER_REGRESSION
+    assert normalize_tier(123) == TIER_REGRESSION
+
+
+def test_an_unknown_gate_mode_falls_back_to_converging():
+    # 模式拼错时退回收敛期——同样取最严的一档。
+    assert normalize_mode("converging") == MODE_CONVERGING
+    assert normalize_mode("exploring") == MODE_EXPLORING
+    assert normalize_mode("explore") == MODE_CONVERGING
+    assert normalize_mode(None) == MODE_CONVERGING
+
+
+def test_regression_cases_block_in_both_modes():
+    # 回归用例记录的是"曾经真的坏过"的场景——
+    # 它坏了就是坏了，与当前处于探索期还是收敛期无关。
+    assert tier_blocks(TIER_REGRESSION, MODE_CONVERGING)
+    assert tier_blocks(TIER_REGRESSION, MODE_EXPLORING)
+
+
+def test_capability_cases_only_block_when_converging():
+    # 新能力还在试验中，失败是正常的；
+    # 但收敛期意味着"这个能力已经定型了"，此时它必须变稳。
+    assert tier_blocks(TIER_CAPABILITY, MODE_CONVERGING)
+    assert not tier_blocks(TIER_CAPABILITY, MODE_EXPLORING)
+
+
+def test_exploratory_cases_never_block():
+    # 它的存在意义就是"观测一下会怎样"。阻塞它等于取消它。
+    assert not tier_blocks(TIER_EXPLORATORY, MODE_CONVERGING)
+    assert not tier_blocks(TIER_EXPLORATORY, MODE_EXPLORING)
+
+
+def test_the_curriculum_puts_blocking_cases_first():
+    # 收敛期里必须通过的用例要先跑——失败能立刻得到反馈。
+    entries = [
+        CurriculumEntry("exploratory-1", TIER_EXPLORATORY, 0.9, "assistant"),
+        CurriculumEntry("capability-1", TIER_CAPABILITY, 0.1, "assistant"),
+        CurriculumEntry("regression-1", TIER_REGRESSION, 0.0, "math"),
+    ]
+
+    ordered = order_curriculum(entries, mode=MODE_CONVERGING)
+    assert [entry.case_id for entry in ordered][0] == "regression-1"
+
+
+def test_the_curriculum_puts_high_failure_rates_first():
+    # "先跑最容易失败的用例"——快速反馈。
+    entries = [
+        CurriculumEntry("stable", TIER_REGRESSION, 0.0, "math"),
+        CurriculumEntry("flaky", TIER_REGRESSION, 0.8, "math"),
+    ]
+
+    ordered = order_curriculum(entries, mode=MODE_CONVERGING)
+    assert [entry.case_id for entry in ordered] == ["flaky", "stable"]
+
+
+def test_the_curriculum_is_reproducible():
+    # 同样的输入必须得到同样的顺序——否则 CI 的失败不可复现。
+    entries = [
+        CurriculumEntry("b", TIER_REGRESSION, 0.5, "math"),
+        CurriculumEntry("a", TIER_REGRESSION, 0.5, "math"),
+        CurriculumEntry("c", TIER_REGRESSION, 0.5, "math"),
+    ]
+
+    first = [entry.case_id for entry in order_curriculum(entries)]
+    second = [entry.case_id for entry in order_curriculum(entries)]
+    assert first == second
+    # case_id 兜底保证顺序稳定。
+    assert first == ["a", "b", "c"]
+
+
+def test_a_tier_is_round_tripped_through_the_case_dict():
+    # tier 要能从 JSONL 读进来——否则分层只是空中楼阁。
+    case = TraceCase.from_dict(
+        {
+            "case_id": "capability:x",
+            "input": "问题",
+            "tier": "capability",
+        }
+    )
+    assert case.tier == TIER_CAPABILITY

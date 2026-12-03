@@ -44,6 +44,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from deterministic_metrics import MetricResult, run_deterministic_metrics
 from pass_k import evaluate_pass_k
+from case_tiers import (
+    MODE_CONVERGING,
+    MODE_EXPLORING,
+    CurriculumEntry,
+    blocks as tier_blocks,
+    normalize_mode,
+    normalize_tier,
+    order_curriculum,
+)
 from trace_case import (
     DEFAULT_TRACE_DIR,
     TraceCase,
@@ -242,6 +251,73 @@ def run_pass_k_gate(
     return not blocked, gate_results
 
 
+def apply_curriculum(cases: list[Any], mode: str) -> list[Any]:
+    """按课程顺序排列用例。
+
+    :param cases: 用例列表。
+    :param mode: 门禁模式。
+    :return: 排好序的用例列表（顺序与输入一致，只是换了次序）。
+
+    # 为什么排序必须**稳定且可复现**
+
+    同样的输入必须得到同样的顺序——否则 CI 的失败会变得不可复现，
+    开发者无法判断"这次红和上次红是不是同一件事"。
+    ``order_curriculum`` 用 ``case_id`` 兜底保证了这一点。
+    """
+    # 先算每条用例的"失败率"。
+    #
+    # 实时轨迹有 ``success`` 字段（记录了本次结果），
+    # 回归用例没有（它记录的是"期望"）——
+    # 后者的失败率只能从指标推导，这里统一按"没有指标结果 = 未知"处理，
+    # 给一个中性的 0.5，不让它排到最前面抢注意力。
+    failure_rates: dict[str, float] = {}
+    for case in cases:
+        key = case_key_of(case)
+        if case.has_recorded_success:
+            failure_rates[key] = 0.0 if case.success else 1.0
+        else:
+            failure_rates.setdefault(key, 0.5)
+
+    entries = [
+        CurriculumEntry(
+            case_id=case.case_id or case.trace_id or f"case-{index}",
+            tier=normalize_tier(case.tier),
+            failure_rate=failure_rates.get(case_key_of(case), 0.5),
+            agent_name=case.agent_name,
+        )
+        for index, case in enumerate(cases)
+    ]
+
+    ordered = order_curriculum(entries, mode=mode)
+
+    # 按排好的顺序还原用例。
+    #
+    # 用 (case_id, trace_id) 做键——实时轨迹没有 case_id，
+    # 只能靠 trace_id 区分。
+    by_key: dict[str, Any] = {}
+    for case in cases:
+        key = f"{case.case_id}|{case.trace_id}"
+        by_key.setdefault(key, case)
+
+    # 按排好的顺序还原用例。
+    #
+    # 用 ``(case_id, trace_id)`` 做键——实时轨迹没有 case_id，
+    # 只能靠 trace_id 区分。同一键可能对应多条（同一用例的多次运行），
+    # 所以用队列而不是直接索引，保持原有的相对次序。
+    buckets: dict[str, list[Any]] = {}
+    for case in cases:
+        key = case.case_id or case.trace_id
+        buckets.setdefault(key, []).append(case)
+
+    result: list[Any] = []
+    for entry in ordered:
+        bucket = buckets.get(entry.case_id)
+        if bucket:
+            result.append(bucket.pop(0))
+
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="zephyr 评估 CI 门禁")
     parser.add_argument(
@@ -278,6 +354,20 @@ def main() -> int:
         help=(
             "pass^k 的 Wilson 置信下界阈值（默认 None = 自校准，取 k/k 全成功时的下界）"
         ),
+    )
+    parser.add_argument(
+        "--gate-mode",
+        choices=[MODE_CONVERGING, MODE_EXPLORING],
+        default=MODE_CONVERGING,
+        help=(
+            "门禁模式：converging（收敛期，全部 tier 必须通过，默认）"
+            "或 exploring（探索期，只要求 regression 档通过）"
+        ),
+    )
+    parser.add_argument(
+        "--curriculum",
+        action="store_true",
+        help="按课程顺序排列用例：阻塞的优先、失败率高的优先",
     )
     parser.add_argument(
         "--dry-run",
@@ -331,6 +421,16 @@ def main() -> int:
         )
     cases = cases + regression_cases
 
+    # ---- 课程排序 ----
+    #
+    # 按"阻塞优先 + 失败率高的优先"排序，让最容易挂的用例先跑。
+    #
+    # 失败率从哪来？本次运行里没通过的用例算 1，通过的算 0。
+    # 它不是历史统计（那需要额外的存储），但方向是对的：
+    # 当前就失败的用例一定值得先跑。
+    if args.curriculum:
+        cases = apply_curriculum(cases, mode=normalize_mode(args.gate_mode))
+
     if args.dry_run:
         print_trace_summary(cases)
         return 0
@@ -371,6 +471,31 @@ def main() -> int:
         require_assertions=args.require_assertions,
     )
 
+    # ---- 按 tier 过滤：决定哪些用例能阻塞门禁 ----
+    #
+    # `passed` 是"全部用例的指标都过了"。但探索期不该被
+    # capability 档的波动卡住，所以要按 tier 与模式重新算。
+    #
+    # 关键点：**不阻塞 ≠ 不判定**。所有用例照常判定、照常记录，
+    # 只是"没过的"那些不影响退出码。
+    mode = normalize_mode(args.gate_mode)
+    blocking_results = [
+        (case, metrics)
+        for case, metrics in results
+        if tier_blocks(case.tier, mode)
+    ]
+    blocking_passed = all(
+        all(metric.passed for metric in metrics) for _, metrics in blocking_results
+    )
+
+    # 被 tier 豁免掉的失败用例——它们不阻塞门禁，但必须**可见**。
+    waived_failures = [
+        (case, metrics)
+        for case, metrics in results
+        if not tier_blocks(case.tier, mode)
+        and not all(metric.passed for metric in metrics)
+    ]
+
     pass_k_passed = True
     pass_k_results: list[Any] = []
     if args.pass_k > 0:
@@ -385,28 +510,52 @@ def main() -> int:
 
     if args.json:
         payload: dict[str, Any] = {
-            "deterministic_passed": passed,
+            "deterministic_passed": blocking_passed,
+            "gate_mode": mode,
             "cases": [
                 {
                     "trace_id": case.trace_id,
                     "input": case.input,
                     "success": case.success,
+                    "tier": normalize_tier(case.tier),
+                    "blocking": tier_blocks(case.tier, mode),
                     "metrics": [metric.to_dict() for metric in metrics],
                 }
                 for case, metrics in results
             ],
         }
+        if waived_failures:
+            # 被豁免的失败也要进 JSON——回写层要能看见它们。
+            payload["waived_failures"] = [
+                {
+                    "trace_id": case.trace_id,
+                    "case_id": case.case_id,
+                    "tier": normalize_tier(case.tier),
+                    "failed_metrics": [
+                        metric.name for metric in metrics if not metric.passed
+                    ],
+                }
+                for case, metrics in waived_failures
+            ]
         if args.pass_k > 0:
             payload["pass_k_passed"] = pass_k_passed
             payload["pass_k"] = [result.to_dict() for result in pass_k_results]
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print("== 确定性指标 ==")
+        print(f"== 确定性指标（模式：{mode}）==")
         for case, metrics in results:
             failed = [metric for metric in metrics if not metric.passed]
-            status = "PASS" if not failed else "FAIL"
+            tier = normalize_tier(case.tier)
+            blocking = tier_blocks(tier, mode)
+            if not failed:
+                status = "PASS"
+            elif blocking:
+                status = "FAIL"
+            else:
+                # 豁免的失败——**必须可见**，否则探索期会静悄悄地坏掉。
+                status = "WAIVED"
             identifier = case.trace_id[:8] if case.trace_id else (case.case_id or "?")
-            print(f"[{status}] {identifier} {case.input[:50]!r}")
+            print(f"[{status}] {identifier} tier={tier} {case.input[:50]!r}")
             for metric in metrics:
                 marker = "  ok " if metric.passed else "  ✗  "
                 print(f"{marker}{metric.name}: {metric.reason}")
@@ -417,7 +566,7 @@ def main() -> int:
                 marker = "PASS" if not result.blocked else "BLOCK"
                 print(f"[{marker}] {result.reason}")
 
-    overall = passed and pass_k_passed
+    overall = blocking_passed and pass_k_passed
     if not overall:
         print("\n门禁失败：本次 PR 不能合并。", file=sys.stderr)
     else:

@@ -246,10 +246,15 @@ impl ImproveCli {
         )?;
 
         // 只用**属于这个 agent** 的证据——别的 agent 的失败与它无关。
-        let relevant: Vec<_> = evidences
-            .into_iter()
-            .filter(|evidence| evidence.agent_name == agent)
-            .collect();
+        //
+        // 再按 tier 筛：`exploratory` 的失败**不该**驱动一次提示词改动。
+        let relevant = crate::improve::evidence::filter_by_tier(
+            evidences
+                .into_iter()
+                .filter(|evidence| evidence.agent_name == agent)
+                .collect(),
+            crate::improve::evidence::DEFAULT_IMPROVEMENT_TIERS,
+        );
 
         if relevant.is_empty() {
             anyhow::bail!(
@@ -366,10 +371,13 @@ impl ImproveCli {
             crate::constant::EVAL_REGRESSION_CASES,
             crate::constant::EVAL_KNOWN_BAD_CASES,
         )?;
-        let relevant: Vec<_> = evidences
-            .into_iter()
-            .filter(|evidence| evidence.agent_name == agent)
-            .collect();
+        let relevant = crate::improve::evidence::filter_by_tier(
+            evidences
+                .into_iter()
+                .filter(|evidence| evidence.agent_name == agent)
+                .collect(),
+            crate::improve::evidence::DEFAULT_IMPROVEMENT_TIERS,
+        );
 
         if relevant.is_empty() {
             anyhow::bail!("no evidence for agent '{agent}'");

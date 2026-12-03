@@ -235,6 +235,7 @@ mod tests {
             actual_output: "11303".to_owned(),
             success_criteria: "必须调用 calculator".to_owned(),
             source_trace_id: "trace-1".to_owned(),
+            tier: "regression".to_owned(),
             agent_name: agent.to_owned(),
         }
     }

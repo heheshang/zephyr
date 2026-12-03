@@ -1007,3 +1007,91 @@ fn the_improve_cli_parses_every_documented_command() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// 用例分层：证据的 tier 语义
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_missing_tier_defaults_to_the_strictest_one() -> anyhow::Result<()> {
+    // 字段缺失时取**最严**的一档。
+    //
+    // 理由：宁可把证据当成"必须修"，也不要因为漏写字段就让它降级成
+    // "可以先放着"。漏修的代价大于多修。
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cases.jsonl");
+    std::fs::write(
+        &path,
+        r#"{"case_id":"e1","agent_name":"math","input":"问题","success_criteria":"错了"}"#,
+    )?;
+
+    let evidences = zephyr::improve::load_evidence_file(&path)?;
+    assert_eq!(evidences.len(), 1);
+    assert_eq!(evidences[0].tier, "regression");
+    Ok(())
+}
+
+#[test]
+fn an_explicit_tier_is_read_from_the_case() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cases.jsonl");
+    std::fs::write(
+        &path,
+        r#"{"case_id":"e1","agent_name":"math","input":"问题","success_criteria":"错了","tier":"capability"}"#,
+    )?;
+
+    let evidences = zephyr::improve::load_evidence_file(&path)?;
+    assert_eq!(evidences[0].tier, "capability");
+    Ok(())
+}
+
+#[test]
+fn exploratory_evidence_does_not_drive_an_improvement() -> anyhow::Result<()> {
+    // `exploratory` 的存在意义是"观测一下会怎样"——
+    // 它**不该**驱动一次提示词改动。
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cases.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"case_id":"e1","agent_name":"math","input":"a","success_criteria":"c","tier":"regression"}"#,
+            "\n",
+            r#"{"case_id":"e2","agent_name":"math","input":"b","success_criteria":"c","tier":"capability"}"#,
+            "\n",
+            r#"{"case_id":"e3","agent_name":"math","input":"c","success_criteria":"c","tier":"exploratory"}"#,
+            "\n",
+        ),
+    )?;
+
+    let evidences = zephyr::improve::load_evidence_file(&path)?;
+    let filtered =
+        zephyr::improve::filter_by_tier(evidences, zephyr::improve::DEFAULT_IMPROVEMENT_TIERS);
+
+    let ids: Vec<&str> = filtered.iter().map(|e| e.id.as_str()).collect();
+    assert!(ids.contains(&"e1"), "regression 必须保留");
+    assert!(ids.contains(&"e2"), "capability 必须保留");
+    assert!(!ids.contains(&"e3"), "exploratory 不该驱动改进");
+    Ok(())
+}
+
+#[test]
+fn an_empty_tier_filter_keeps_everything() -> anyhow::Result<()> {
+    // 传空列表 = 不过滤——调用方想要"全部"时要能表达出来。
+    let evidences = vec![zephyr::improve::Evidence {
+        id: "e1".to_owned(),
+        kind: zephyr::improve::EvidenceKind::Regression,
+        input: "a".to_owned(),
+        tools_called: Vec::new(),
+        expected_tools: Vec::new(),
+        expected_tool_arguments: serde_json::Map::new(),
+        actual_output: String::new(),
+        success_criteria: "c".to_owned(),
+        agent_name: "math".to_owned(),
+        source_trace_id: String::new(),
+        tier: "exploratory".to_owned(),
+    }];
+
+    let filtered = zephyr::improve::filter_by_tier(evidences, &[]);
+    assert_eq!(filtered.len(), 1);
+    Ok(())
+}

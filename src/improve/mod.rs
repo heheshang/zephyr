@@ -80,7 +80,10 @@ pub mod store;
 pub mod target;
 
 pub use cycle::{ImprovementCycle, ImprovementError, ImprovementOutcome};
-pub use evidence::{Evidence, EvidenceKind, load_all_evidence, load_evidence_file};
+pub use evidence::{
+    DEFAULT_IMPROVEMENT_TIERS, Evidence, EvidenceKind, filter_by_tier, load_all_evidence,
+    load_evidence_file,
+};
 pub use feedback::{FeedbackError, FeedbackResult, FeedbackRunner};
 pub use gate::{CaseOutcome, GateError, PromotionDecision, PromotionGate};
 pub use meta::{

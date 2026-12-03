@@ -597,15 +597,101 @@ Expel 的关键洞察是：_"Rather than only retrieving exact past instances, a
 > - 引入**冲突检测**（新规则与旧规则矛盾时用 LLM 判优，而非直接追加）；
 > - 参考 Mem0 的 ADD / MERGE / UPDATE / DELETE 四种更新语义，仓库当前的 `is_duplicate` 只做了「跳过重复」，没有 MERGE/DELETE。
 
-### 建议 9：`eval/cases/regression.jsonl` 从「静态夹具」升级为「评测数据系统」
+### 建议 9：回归集从「静态夹具」升级为「评测数据系统」 ✅ 已实现（分层 + 课程）
 
 阿里综述里 \(D_t\)（Agent Data System）是五大组件之一，包含 "environment generation, task and trajectory synthesis, verification, and curriculum adaptation"。
 
-当前 `regression.jsonl` 是 4 条手写用例（calculator-basic / knowledge-search / multi-tool-chain / structured-output）。要做 RSI，它需要变成：
+当前 `regression.jsonl` 是手写用例（calculator-basic / knowledge-search / multi-tool-chain / structured-output）。要做 RSI，它需要变成：
 
-1. **可自动扩展**：每次线上 badcase（Langfuse Judge 判负）自动固化成新用例——仓库已有 `eval/badcase_to_regression.py`，把它接进 CI 就能持续长大。
+1. **有难度分层**：区分「新能力测试」与「回归防退化」——前者允许失败（探索期），后者必须通过（收敛期）。
 2. **有课程（curriculum）**：按失败率排序，先跑最容易失败的用例（快速反馈），跑通了再放宽。
-3. **有难度分层**：区分「新能力测试」与「回归防退化」——前者允许失败（探索期），后者必须通过（收敛期）。当前 4 条用例全是后者。
+3. **可自动扩展**：每次线上 badcase（Langfuse Judge 判负）自动固化成新用例——仓库已有 `eval/badcase_to_regression.py`，把它接进 CI 就能持续长大。
+
+#### 已实现：难度分层（三档 tier）
+
+用例新增 `tier` 字段，三档语义（`eval/case_tiers.py` 是唯一权威定义）：
+
+| tier | 含义 | 探索期 | 收敛期 |
+|------|------|--------|--------|
+| `regression` | 曾经坏过的地方坏了 | **阻塞** | **阻塞** |
+| `capability` | 新能力还不稳定 | 不阻塞 | **阻塞** |
+| `exploratory` | 只是观测 | 不阻塞 | 不阻塞 |
+
+**关键设计：门禁有两个模式。**
+
+- `converging`（收敛期，默认）：全部 tier 都必须通过。这是 PR 门禁该有的严格度。
+- `exploring`（探索期）：只有 `regression` 档必须通过。
+
+这不是"降低标准"，而是**承认探索期本来就不该有硬门禁**——
+一个正在试验的功能，失败率波动是正常的。把它塞进收敛门禁只会逼着开发者去绕过 CI。
+
+**不阻塞 ≠ 不判定。** 所有用例照常判定、照常记录，只是没过的那些不影响退出码。
+被豁免的失败在输出里显示为 `[WAIVED]`——**必须可见**，否则探索期会静悄悄地坏掉。
+
+**缺省 tier 是 `regression`（最严的一档）。** 理由：宁可把用例当成回归用例，
+也不要因为漏写一个字段就让它变成"探索期允许失败"。
+门禁失效的代价（坏改动悄悄进来）远大于多挡一次 CI。
+Python 侧与 Rust 侧（`Evidence::tier`）口径完全一致。
+
+用法：
+
+```bash
+python3 eval/test_deepeval_gate.py --gate-mode converging   # 默认
+python3 eval/test_deepeval_gate.py --gate-mode exploring    # 探索期
+make eval-explore                                       # Makefile 快捷方式
+```
+
+CI 工作流新增 `gate_mode` 输入（`workflow_dispatch` 可选）。
+
+#### 已实现：课程排序
+
+```bash
+python3 eval/test_deepeval_gate.py --curriculum
+make eval-curriculum
+```
+
+排序规则（`order_curriculum`）：
+
+1. **阻塞的排前面**——收敛期里必须通过的用例先跑，失败能立刻得到反馈；
+2. **失败率高的排前面**——"先跑最容易失败的用例"，快速反馈；
+3. **tier 内的稳定次序**——用 `case_id` 兜底，保证**可复现**。
+
+第 3 条不可省：同样的输入必须得到同样的顺序，否则 CI 的失败会变得不可复现，
+开发者无法判断"这次红和上次红是不是同一件事"。
+
+#### 已实现：分层贯通到改进循环
+
+`Evidence` 新增 `tier` 字段，改进循环按 tier 筛证据
+（`filter_by_tier` + `DEFAULT_IMPROVEMENT_TIERS = ["regression", "capability"]`）。
+
+`exploratory` 的失败**不驱动**提示词改动——它的存在意义是"观测一下会怎样"，
+把它喂给提案者会让它去修一个**没人要求修**的问题，那是噪音。
+
+#### 已实现：回写层感知 tier
+
+门禁 JSON 新增 `gate_mode` 与 `waived_failures` 字段。回写层把被豁免的失败
+单独记成一条 `metric_name = "waived"` 的评估记录。
+
+**为什么不混进 deterministic 的通过率**：混进去会让那个数字**语义不明**——
+0.8 到底是"80% 通过"还是"80% 通过且另有 3 条被豁免"？
+分开记，回写层读出来的每个数字都有唯一含义。
+
+#### 未实现：自动扩展（子项 3）
+
+`eval/badcase_to_regression.py` 已存在且可用，但**还没接进 CI 自动触发**——
+它目前是手动运行的脚本。接进 CI 需要一个"从 Langfuse 拉取判负 trace"的
+定时任务，这属于运维编排而非代码改造，留作下一步。
+
+#### 验收（已通过）
+
+- 三档 tier 的门禁语义 ✅（`test_regression_cases_block_in_both_modes` 等 4 条契约测试）
+- 缺省/未知 tier 取最严 ✅（`test_a_missing_tier_defaults_to_the_strictest_one` 等）
+- 课程排序：阻塞优先 + 失败率优先 + 可复现 ✅（3 条契约测试）
+- **端到端验证**：一条故意失败的 `capability` 用例——
+  收敛期退出码 **1**（`[FAIL]`），探索期退出码 **0**（`[WAIVED]`）
+- 分层贯通到 Rust 侧证据 ✅（4 条 Rust 测试）
+- 回写层记录豁免 ✅（3 条测试）
+- 契约测试 29/29 通过、427 个 Rust 测试通过、clippy 零警告 ✅
 
 ---
 

@@ -76,6 +76,27 @@ pub struct GateReport {
     /// pass^k 的逐用例结果。
     #[serde(default)]
     pub pass_k: Vec<PassKResult>,
+    /// 门禁模式（`converging` / `exploring`）。
+    #[serde(default)]
+    pub gate_mode: String,
+    /// 被 tier 豁免的失败用例。
+    ///
+    /// 它们**不阻塞**门禁，但必须**可见**——探索期静悄悄地坏掉是最糟的。
+    #[serde(default)]
+    pub waived_failures: Vec<WaivedFailure>,
+}
+
+/// 一条被豁免的失败用例。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WaivedFailure {
+    #[serde(default)]
+    pub trace_id: String,
+    #[serde(default)]
+    pub case_id: String,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub failed_metrics: Vec<String>,
 }
 
 /// 单个用例的结果。
@@ -197,6 +218,39 @@ pub fn to_evaluations(
         evaluated_at: crate::improve::store::now_iso8601(),
     });
 
+    // ---- 被 tier 豁免的失败 ----
+    //
+    // 单独记一条 `metric_name = "waived"`，值是豁免数量。
+    //
+    // 为什么单独记而不是混进 deterministic：
+    // 混进去会让"通过率"这个数字**语义不明**——
+    // 0.8 到底是"80% 通过"还是"80% 通过且另有 3 条被豁免"？
+    // 分开记，回写层读出来的每个数字都有唯一含义。
+    if !report.waived_failures.is_empty() {
+        records.push(EvaluationRecord {
+            proposal_id: proposal_id.to_owned(),
+            run_id: run_id.to_owned(),
+            metric_name: "waived".to_owned(),
+            metric_value: report.waived_failures.len() as f64,
+            baseline_value: None,
+            // 豁免**不是**通过，也不是失败——它表示"这一档当前不阻塞"。
+            // 记成 `NeedsMoreEvidence`：这些用例还需要被观察。
+            verdict: Verdict::NeedsMoreEvidence,
+            evidence_ref: report
+                .waived_failures
+                .first()
+                .map(|failure| failure.case_id.clone())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    report
+                        .waived_failures
+                        .first()
+                        .map(|failure| failure.trace_id.clone())
+                }),
+            evaluated_at: crate::improve::store::now_iso8601(),
+        });
+    }
+
     // ---- pass^k ----
     //
     // 只有真的跑了 pass^k 才回写——没跑就没数据，
@@ -298,6 +352,8 @@ mod tests {
                 .collect(),
             pass_k_passed: false,
             pass_k: Vec::new(),
+            gate_mode: "converging".to_owned(),
+            waived_failures: Vec::new(),
         }
     }
 
@@ -465,6 +521,60 @@ mod tests {
 
         let records = to_evaluations(&report, "p1", "run-1");
         assert_eq!(records[0].verdict, Verdict::Reject);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod waived_tests {
+    use super::*;
+
+    #[test]
+    fn a_waived_failure_is_recorded_separately() -> anyhow::Result<()> {
+        // 豁免**不能**混进 deterministic 的通过率——
+        // 那个数字必须有唯一含义。
+        let raw = r#"{
+            "deterministic_passed": true,
+            "gate_mode": "exploring",
+            "cases": [{"trace_id": "t1", "tier": "capability", "success": false, "metrics": []}],
+            "waived_failures": [
+                {"case_id": "capability:x", "tier": "capability", "failed_metrics": ["tool_correctness"]}
+            ]
+        }"#;
+
+        let report: GateReport = serde_json::from_str(raw)?;
+        let records = to_evaluations(&report, "p1", "run-1");
+
+        let waived = records
+            .iter()
+            .find(|record| record.metric_name == "waived")
+            .expect("the waived failure must be recorded");
+        assert_eq!(waived.metric_value, 1.0);
+        assert_eq!(waived.verdict, Verdict::NeedsMoreEvidence);
+
+        // deterministic 记录里不含豁免的用例。
+        let deterministic = records
+            .iter()
+            .find(|record| record.metric_name == "deterministic")
+            .unwrap();
+        assert_eq!(deterministic.metric_value, 1.0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn no_waived_failures_means_no_waived_record() -> anyhow::Result<()> {
+        let report: GateReport = serde_json::from_str(r#"{"deterministic_passed": true}"#)?;
+        let records = to_evaluations(&report, "p1", "run-1");
+        assert!(records.iter().all(|record| record.metric_name != "waived"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_gate_mode_is_carried_through() -> anyhow::Result<()> {
+        let report: GateReport =
+            serde_json::from_str(r#"{"deterministic_passed": true, "gate_mode": "exploring"}"#)?;
+        assert_eq!(report.gate_mode, "exploring");
         Ok(())
     }
 }

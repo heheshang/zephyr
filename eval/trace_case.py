@@ -140,6 +140,14 @@ class TraceCase:
     # - 有记录：success 是这次运行的真实结果（pass^k 用它）；
     # - 无记录：success 要由确定性指标的判定结果推导。
     has_recorded_success: bool = False
+    # 用例的难度分层。
+    #
+    # 缺省是 ``regression``——**最严格**的一档。
+    #
+    # 为什么缺省取最严：宁可把用例当成回归用例（严格），
+    # 也不要因为漏写一个字段就让它变成"探索期允许失败"。
+    # 字段缺失时的默认值必须是**保守**的那个。
+    tier: str = "regression"
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "TraceCase":
@@ -166,6 +174,7 @@ class TraceCase:
             expected_output_schema=raw.get("expected_output_schema"),
             has_recorded_success="success" in raw,
             case_id=raw.get("case_id", ""),
+            tier=raw.get("tier", "regression") or "regression",
         )
 
     # -- DeepEval 投影 --------------------------------------------------

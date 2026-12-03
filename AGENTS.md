@@ -89,6 +89,13 @@
   - **重规划优先于转移**：反思是思路问题，转移是分工问题——思路不对时换个专家多半还是不对。
   - `MAX_REPLANS = 2`：没有上限会无限循环；达上限后继续走完当前路径（走不通但能出结果的答案优于永远走不到的答案）。
   - **边界**：参数解析失败**不**触发重规划（坏参数不该造成行为改写）；待审批工具调用不受影响（那是用户的事）。解析规则只有一份，在 `ReflectionArgs::parse` / `needs_replan` / `analysis_or_placeholder`。
+- **用例分层（tier）**（`eval/case_tiers.py` + `eval/trace_case.py` + `src/improve/evidence.rs`）：
+  - 三档：`regression`（曾坏过，两个模式都阻塞）/ `capability`（新能力，收敛期阻塞、探索期不阻塞）/ `exploratory`（只观测，从不阻塞）。
+  - 门禁有两个模式：`--gate-mode converging`（默认，全部 tier 必须通过）/ `--gate-mode exploring`（只要求 regression 档）。**不阻塞 ≠ 不判定**——所有用例照常判定记录，被豁免的失败显示为 `[WAIVED]`（必须可见，否则探索期静悄悄坏掉）。
+  - **缺省 tier 是 `regression`（最严）**——Python 侧与 Rust 侧（`Evidence::tier`）口径一致。理由：宁可把用例当回归用例，也不要因漏写字段让它变成"允许失败"；门禁失效的代价远大于多挡一次 CI。
+  - **课程排序** `--curriculum`：阻塞优先 → 失败率高的优先 → `case_id` 兜底保证**可复现**（否则 CI 的失败不可复现）。
+  - 分层贯通到改进循环：`filter_by_tier` + `DEFAULT_IMPROVEMENT_TIERS = ["regression", "capability"]`——`exploratory` 的失败**不驱动**提示词改动（那是噪音）。
+  - 回写层把被豁免的失败单独记成 `metric_name = "waived"`——**不混进 deterministic 通过率**，否则那个数字语义不明。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。

@@ -21,6 +21,10 @@ on:
         description: "工具正确性阈值"
         required: false
         default: "0.8"
+      gate_mode:
+        description: "门禁模式：converging（收敛期，全部 tier 必须通过）或 exploring（探索期，只要求 regression 档通过）"
+        required: false
+        default: "converging"
 
 concurrency:
   group: eval-gate-${{ github.ref }}
@@ -56,10 +60,18 @@ jobs:
       - name: 契约测试
         run: python3 eval/test_contracts.py
 
+      # 门禁模式决定哪些 tier 能阻塞门禁。
+      #
+      # 收敛期（默认）：全部 tier 必须通过——这是 PR 门禁该有的严格度。
+      # 探索期：只要求 regression 档通过——用于正在试验新功能的分支。
+      #
+      # `--curriculum` 让最容易失败的用例先跑，快速拿到反馈。
       - name: 运行确定性门禁
         run: |
           python3 eval/test_deepeval_gate.py \
             --tool-threshold "${{ inputs.tool_threshold || '0.8' }}" \
+            --gate-mode "${{ inputs.gate_mode || 'converging' }}" \
+            --curriculum \
             --json > gate-result.json
 
       - name: 归档门禁结果

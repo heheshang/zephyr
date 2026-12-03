@@ -67,6 +67,30 @@ pub struct Evidence {
     /// 来源 trace id（便于回到线上 trace 核对）。
     #[serde(default)]
     pub source_trace_id: String,
+    /// 证据的难度分层。
+    ///
+    /// 与 `eval/case_tiers.py` 的三档语义一致：
+    /// `capability` / `regression` / `exploratory`。
+    ///
+    /// # 为什么证据要带 tier
+    ///
+    /// tier 回答的是"这条失败**该不该**驱动一次改进"。
+    ///
+    /// - `regression`：曾经坏过的地方坏了——**必须**改；
+    /// - `capability`：新能力还不稳定——可以改，但不是首要的；
+    /// - `exploratory`：只是观测——**不该**驱动改进。
+    ///
+    /// 缺省是 `regression`（最严）——与 Python 侧的口径一致。
+    #[serde(default = "default_tier")]
+    pub tier: String,
+}
+
+/// 缺省 tier。
+///
+/// **最严**的一档：宁可把证据当成"必须改"，
+/// 也不要因为漏写字段就让它降级成"可以先放着"。
+fn default_tier() -> String {
+    "regression".to_owned()
 }
 
 /// 证据的种类。
@@ -180,6 +204,11 @@ fn parse_case_line(line: &str) -> Option<Evidence> {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_owned(),
+        tier: raw
+            .get("tier")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(default_tier),
     })
 }
 
@@ -240,6 +269,52 @@ pub fn load_all_evidence(
 
     Ok(evidences)
 }
+
+/// 按 tier 筛选证据。
+///
+/// # 三档语义（与 `eval/case_tiers.py` 一致）
+///
+/// | tier | 含义 | 该不该驱动改进 |
+/// |------|------|----------------|
+/// | `regression` | 曾经坏过的地方坏了 | **必须** |
+/// | `capability` | 新能力还不稳定 | 可以，但不是首要 |
+/// | `exploratory` | 只是观测 | **不该** |
+///
+/// # 为什么改进循环要按 tier 筛
+///
+/// 改进循环的输入是"要修的失败"。若把 `exploratory` 的失败也喂进去，
+/// 提案者会去修一个**没人要求修**的问题——那是噪音。
+///
+/// 而 `regression` 必须进来：它代表"曾经真的坏过"，
+/// 是改进循环最该关注的信号。
+///
+/// # 未知 tier 怎么办
+///
+/// **当作 `regression`**（最严的一档）。
+///
+/// 理由与 Python 侧一致：宁可多修一个，也不要漏修一个。
+/// 一个拼错的 tier 名不该让证据被静默丢掉。
+pub fn filter_by_tier(evidences: Vec<Evidence>, tiers: &[&str]) -> Vec<Evidence> {
+    if tiers.is_empty() {
+        return evidences;
+    }
+    evidences
+        .into_iter()
+        .filter(|evidence| {
+            tiers
+                .iter()
+                .any(|tier| evidence.tier.eq_ignore_ascii_case(tier))
+        })
+        .collect()
+}
+
+/// 默认驱动改进的 tier 集合。
+///
+/// 只含 `regression` 与 `capability`——不含 `exploratory`。
+///
+/// 理由：`exploratory` 的存在意义是"观测一下会怎样"，
+/// 它**不该**驱动一次提示词改动。
+pub const DEFAULT_IMPROVEMENT_TIERS: &[&str] = &["regression", "capability"];
 
 /// 把证据渲染成给 LLM 看的文本。
 ///

@@ -76,7 +76,7 @@ STRICT ?=
 .PHONY: help build build-release run repl ask check fmt fmt-check clippy \
         test test-all doc \
         eval-contract eval-gate eval-passk eval-observe eval-badcase \
-        eval-native eval-writeback eval-venv trace trace-list \
+        eval-native eval-writeback eval-explore eval-curriculum eval-venv trace trace-list \
         langfuse-up langfuse-down langfuse-logs langfuse-env langfuse-ready \
         langfuse-keys \
         pipeline pipeline-local \
@@ -118,6 +118,8 @@ help:
 	@echo "  eval-passk      运行 pass^k 稳定性判定，例：make eval-passk PASS_K=3"
 	@echo "  eval-native     运行 DeepEval 原生断言（需先 make eval-venv）"
 	@echo "  eval-writeback  把门禁结果回写进改进状态仓库"
+	@echo "  eval-explore    探索期门禁（只要求 regression 档通过）"
+	@echo "  eval-curriculum  按课程顺序跑门禁（易失败的先跑）"
 	@echo "  eval-observe    从 Langfuse 拉取指标生成观测报告"
 	@echo "  eval-badcase    把失败轨迹固化为回归用例"
 	@echo "  trace           回看最近一次运行的 span 树（加 FULL=1 看全文）"
@@ -304,6 +306,24 @@ eval-passk:
 			--tool-threshold "$(TOOL_THRESHOLD)" \
 			--pass-k "$(PASS_K)"; \
 	fi
+
+## eval-explore: 探索期门禁（只要求 regression 档通过）
+#
+# 探索期正在试验的新功能（capability 档）失败是正常的。
+# 用这个目标跑，能看清"哪些是回归坏了、哪些只是新功能还不稳"。
+eval-explore:
+	$(PYTHON) eval/test_deepeval_gate.py \
+		--tool-threshold "$(TOOL_THRESHOLD)" \
+		--gate-mode exploring \
+		--curriculum
+
+## eval-curriculum: 按课程顺序跑门禁
+#
+# 阻塞的用例先跑、失败率高的先跑——快速拿到反馈。
+eval-curriculum:
+	$(PYTHON) eval/test_deepeval_gate.py \
+		--tool-threshold "$(TOOL_THRESHOLD)" \
+		--curriculum
 
 ## eval-writeback: 把门禁结果回写进改进状态仓库
 #
