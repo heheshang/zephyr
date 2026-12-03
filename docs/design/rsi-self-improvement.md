@@ -8,6 +8,35 @@
 
 ---
 
+## 零、实施进度
+
+| 期 | 目标 | 状态 | 关键产出 |
+|----|------|------|---------|
+| 一 | 可编辑目标与版本载体 | ✅ **已实现** | `src/improve/`（`target.rs` / `store.rs` / `prompt_store.rs`）、`src/app/improve_runner.rs`、`.zephyr/improve.db` |
+| 二 | Proposal + Feedback 打通 | ⏳ 未开始 | 候选生成（LLM）、候选热替换跑回归 |
+| 三 | Optimization + 回滚 | 🟡 **部分** | `store.rs` 的 `promote` / `rollback_to` 已就绪；**promotion 门槛**未实现 |
+| 四 | 改进机制自身可改进 | ⏳ 未开始 | 提案提示词纳入可编辑目标 |
+
+### 第一期已交付的能力
+
+- **τ1（提示词）成为可编辑目标**，三级优先级：内置常量 < 磁盘 `.zephyr/prompts/<agent>.md` < 被接受的改进版本。
+- **状态继承载体**：`.zephyr/improve.db` 的三张表（`proposals` / `evaluations` / `active_versions`），
+  满足 RSI 综述对继承状态 *"explicit, reloadable, versioned, and traceable"* 的要求。
+- **证据门槛**：`improve::validate` 拒绝无证据引用、或理由未提及所引用证据的候选。
+- **可回滚**：`rollback_to` 让生效版本指回旧候选，版本号继续递增（历史里能看出发生过回滚）。
+- **可选能力降级**：改进层不可用时只 warning，提示词回退到内置常量；`ZEPHYR_IMPROVE_ENABLED=0` 可完全关闭。
+- **可观测**：`/status` 显示 `customized prompts:`，用户能看出"现在跑的不是内置提示词"。
+
+### 第一期**没有**做的事（避免误解）
+
+- 没有自动生成候选（Proposal 的 LLM 调用属于第二期）；
+- 没有自动判定接受/拒绝（promotion 门槛属于第三期）；
+- 没有改 `ReflectionTool` 的 `need_replan` 消费（属于独立的一条建议）；
+- 没有动 `src/agent/` 的封装与依赖方向——`src/improve/` 站在 `src/eval/` **上层**，
+  对 `opentelemetry` 零依赖。
+
+---
+
 ## 一、RSI 论文的核心结论（速览）
 
 ### 1.1 两篇综述给出的判定标准
@@ -421,35 +450,53 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 ## 五、落地路线（分四期，每期可验证）
 
-### 第一期：可编辑目标与版本载体（L3 前置）
+### 第一期：可编辑目标与版本载体（L3 前置） ✅ 已实现
 
-| 任务                                                      | 交付物                                                |
-| --------------------------------------------------------- | ----------------------------------------------------- |
-| `EditableTarget` 抽象                                     | 只支持 `Prompt` 一种，实现 `load()` / `store()`       |
-| `ImprovementStore`                                        | 上面三张表 + `rusqlite` 实现，落 `.zephyr/improve.db` |
-| prompt 从 `prompts.rs` 常量改为**可加载 + 常量 fallback** | `prompts.rs` 保留为默认                               |
-| `App` 加 `improvement: Option<Arc<ImprovementStore>>`     | 失败只 warning（沿用现有风格）                        |
+| 任务                                                          | 交付物                                              | 状态 |
+| ------------------------------------------------------------- | --------------------------------------------------- | ---- |
+| `EditableTarget` 抽象                                         | 只支持 `Prompt` 一种，含候选校验规则                | ✅ `src/improve/target.rs` |
+| `ImprovementStore`                                            | 三张表 + `rusqlite` 实现，落 `.zephyr/improve.db`  | ✅ `src/improve/store.rs` |
+| prompt 从常量改为**可加载 + 常量 fallback**                    | `prompts.rs` 保留为默认；磁盘层 `prompt_store.rs`   | ✅ `src/improve/prompt_store.rs` |
+| 应用层接线                                                    | `src/app/improve_runner.rs`；`/status` 显示自定义项  | ✅ `src/app/improve_runner.rs` |
+| 开关                                                          | `ZEPHYR_IMPROVE_ENABLED`（默认开启）                | ✅ `src/constant.rs` |
 
-**验收**：`.zephyr/improve.db` 建成；`prompts` 能从磁盘加载；缺文件时行为与今天完全一致。
+**实现中修正的两处设计细节**（与初稿不同，以代码为准）：
+
+1. **`App` 没有加 `improvement` 字段**。改进层当前只需要"读出生效提示词"，
+   这个动作在组装期一次性完成，运行时并不需要持有 store。少一个字段就少一处
+   两份状态可能不一致的地方——与 `AGENTS.md` 里 `Features` 的设计意图一致。
+2. **磁盘内容的优先级低于被接受的改进**。初稿说"磁盘优先"，
+   但那样一次未经评估的手工编辑就能覆盖掉有证据支撑的改进，RSI 循环随时会断。
+   现在的顺序是：内置常量 < 磁盘 < **生效版本**。
+
+**验收**（已通过）：
+
+- `.zephyr/improve.db` 建成 ✅
+- 磁盘提示词能被加载并**真正送进模型** ✅（`the_resolved_prompt_actually_reaches_the_agent_instructions`）
+- 缺文件时行为与今天完全一致 ✅
+- 状态跨进程重启可重载 ✅（`state_survives_reopening_the_store`）
+- `ZEPHYR_IMPROVE_ENABLED=0` 后磁盘提示词确实不生效 ✅（运行时验证）
+- 330 个测试通过、clippy 零警告 ✅
 
 ### 第二期：Proposal + Feedback 打通（L3 达成）
 
 | 任务                           | 交付物                                                                                               |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `Proposal` 结构 + LLM 生成     | 输入 badcase（`eval/cases/examples/known_bad.jsonl` + Langfuse 导出），输出带 `evidence_refs` 的候选 |
-| `evidence_refs` 为空即拒绝     | 单元测试锁定                                                                                         |
+| `evidence_refs` 为空即拒绝     | ✅ **已实现**（`improve::validate`，单元测试锁定）                                                   |
+| 候选内容落库                   | ✅ **已实现**（`store.add_proposal`，含 `parent_version` provenance）                                 |
 | `run_with_instructions` 热替换 | 整棵树一起派生（避开 `Weak` 断链坑）                                                                 |
-| `evaluations` 落库             | 含 `baseline_value` 对比                                                                             |
+| `evaluations` 落库             | ✅ **已实现**（`store.add_evaluation`，含 `baseline_value` 对比）                                     |
 
 **验收**：一次完整的 "propose → 跑候选 → 落证据" 能在本地跑通，且候选跑出来的 traces 与基线 traces 格式一致（能被同一个 `eval/` 脚本消费）。
 
 ### 第三期：Optimization + 回滚（L4 前置）
 
-| 任务                   | 交付物                               |
-| ---------------------- | ------------------------------------ |
-| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  |
-| `active_versions` 切换 | 一条命令提升/回滚                    |
-| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` |
+| 任务                   | 交付物                               | 状态 |
+| ---------------------- | ------------------------------------ | ---- |
+| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ⏳ 未开始 |
+| `active_versions` 切换 | 一条命令提升/回滚                    | ✅ `store.promote` / `store.rollback_to` 已实现，**但缺 CLI 入口** |
+| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ⏳ 未开始 |
 
 **验收**：能演示"提出一个改动 → 证据不足被拒 → 补充样本 → 提升 → 再回滚"。
 

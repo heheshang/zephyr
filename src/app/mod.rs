@@ -42,6 +42,7 @@ pub mod builder;
 pub mod commands;
 pub mod evaluation;
 pub mod help;
+pub mod improve_runner;
 pub mod input;
 pub mod prompts;
 pub mod render;
@@ -149,4 +150,10 @@ pub struct App {
     /// 服务端来不及被调用。这个标记让 `/a2a` 能解释原因，
     /// 而不是含糊地说"未启动"。
     pub one_shot: bool,
+    /// 哪些 agent 的系统提示词用了非内置默认值。
+    ///
+    /// 由改进层解析得出（磁盘提示词或被接受的改进版本）。
+    /// `/status` 展示它，让用户知道"现在跑的不是内置提示词"——
+    /// 否则提示词被改过这件事完全不可见。
+    pub customized_prompts: Vec<String>,
 }

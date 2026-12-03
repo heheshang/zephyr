@@ -177,6 +177,25 @@ pub const ZEPHYR_OTEL_RECORD_CONTENT_ENV: &str = "ZEPHYR_OTEL_RECORD_CONTENT";
 /// 值必须是 32 位十六进制；非法值会被忽略并回退到随机生成。
 pub const ZEPHYR_OTEL_TRACE_ID_ENV: &str = "ZEPHYR_OTEL_TRACE_ID";
 
+// ---------------------------------------------------------------------------
+// RSI 改进层
+// ---------------------------------------------------------------------------
+//
+// 这些常量属于"递归自改进"能力的开关与路径。集中管理的原因与上面
+// 的遥测常量一样：env 名与路径都是易漂移的字符串。
+
+/// 改进状态仓库的数据库文件。
+///
+/// 与记忆库、知识库同在 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
+/// **不清空**：数据跨会话保留，这是 RSI 状态继承的前提。
+pub const IMPROVE_DB: &str = ".zephyr/improve.db";
+
+/// 启用改进层（读取可版本化的提示词等）的环境变量名。
+///
+/// **默认开启**：改进层是"装了就能用"的能力。设为 `0` / `false` 才关闭，
+/// 关闭后提示词完全回退到 `src/app/prompts.rs` 的内置常量。
+pub const ZEPHYR_IMPROVE_ENABLED_ENV: &str = "ZEPHYR_IMPROVE_ENABLED";
+
 pub const SYSTEM_INSTRUCTION: &str = r#"你是一名面向儿童(尤其是中国儿童)的学习助手。
 
 你的主要目标不是简单地告诉孩子答案，而是帮助孩子**理解、记忆和运用知识**。

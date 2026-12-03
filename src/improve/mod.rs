@@ -1,0 +1,64 @@
+//! 改进层（Improvement Layer）：RSI 循环的编排。
+//!
+//! # 它在整体架构里的位置
+//!
+//! ```text
+//!   ┌────────────────────────────────────────────────────────┐
+//!   │  src/improve/     ← 改进循环（Proposal→Feedback→Optimize）│
+//!   │      ▲            ★ 站在采集层**上层**（消费者）           │
+//!   │      │                                                │
+//!   │  src/eval/        ← 采集层：Transcript / Outcome（只记录） │
+//!   │      ▲                                                │
+//!   │  src/agent/       ← 编排层（零 opentelemetry 依赖）       │
+//!   └────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! # 依赖方向为什么是这样
+//!
+//! `src/improve/` 是 [`crate::eval`] 的**消费者**，不是它的依赖。
+//! 采集层保持"薄而稳定"是本项目已有的设计意图——评判侧的智能可以
+//! 随时替换而不动业务代码。如果改进层自己往 span 里塞东西、
+//! 自己埋点，就会出现**两套轨迹口径**，改进前后的 trace 无法对比，
+//! 于是"改进到底有没有用"这个问题就永远无法回答。
+//!
+//! 所以本模块：
+//!
+//! - **不依赖** `opentelemetry`；
+//! - **不自己**产生 Transcript / Outcome，只消费已有的 JSONL 与快照；
+//! - **不重新实现**评测指标——判定交给现有的 `eval/` 门禁。
+//!
+//! # 与 Agent 层的关系
+//!
+//! `src/agent/` 是库层，不打印、不做应用组装。改进循环是**应用层编排**，
+//! 因此改进循环的入口在 `src/app/`（见 [`crate::app::improve_runner`]），
+//! 本模块只提供"可编辑目标 + 状态仓库 + 提示词读写"这些**纯能力**。
+//!
+//! # 子模块
+//!
+//! ```text
+//!   improve/
+//!   ├── mod.rs          ── 模块入口与总览
+//!   ├── target.rs       ── 可编辑目标 τ 的抽象与候选校验
+//!   ├── store.rs        ── 改进状态仓库（版本 + provenance + 证据）
+//! └── prompt_store.rs  ── 提示词目标（τ1）的磁盘读写
+//! ```
+//!
+//! # 当前进度
+//!
+//! | 阶段 | 状态 |
+//! |------|------|
+//! | 可编辑目标（τ） | ✅ 提示词（τ1） |
+//! | 状态继承载体 | ✅ `ImprovementStore` |
+//! | Proposal 生成 | ⏳ 下一期 |
+//! | Feedback 编排 | ⏳ 下一期 |
+//! | Optimization 决策 | ⏳ 再下一期 |
+
+pub mod prompt_store;
+pub mod store;
+pub mod target;
+
+pub use prompt_store::{PromptStore, resolve_prompts};
+pub use store::{ActiveVersion, EvaluationRecord, ImprovementStore, ProposalRecord, Verdict};
+pub use target::{
+    Candidate, EditableTarget, TargetContents, TargetKind, ValidationError, validate,
+};

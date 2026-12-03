@@ -33,12 +33,12 @@ use crate::{
     app::{
         App, Features,
         a2a::{A2AConfig, attach_peers, discover_peers, start_server},
-        prompts::{
-            CODER_INSTRUCTIONS, MATH_INSTRUCTIONS, RESEARCHER_INSTRUCTIONS, ROOT_INSTRUCTIONS,
-        },
+        improve_runner::{self, ResolvedPrompts},
+        prompts::defaults as default_prompts,
         render::styled,
     },
-    constant::{GPT_6_LUNA_PRO_MODEL, TEXT_EMBEDDING_3_SMALL_MODEL},
+    constant::{GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, TEXT_EMBEDDING_3_SMALL_MODEL},
+    improve::PromptStore,
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::memory_manager::TaskMemoryManager,
     tool::{
@@ -171,10 +171,19 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 
     let callbacks = Callbacks::new(memory.clone());
 
+    // ---- 提示词解析（改进层） ----
+    //
+    // 优先级：内置常量 < 磁盘提示词 < 被接受的改进版本。
+    //
+    // 改进层是**可选能力**：打不开数据库或磁盘有问题时只 warning，
+    // 提示词回退到内置常量——行为与改进层不存在时完全一致。
+    let prompts = resolve_prompts(&default_prompts());
+    let customized_prompts = prompts.customized.clone();
+
     let researcher = Arc::new(callbacks.decorate(make_agent(
         "researcher",
         "联网检索与 GitHub 数据专家",
-        RESEARCHER_INSTRUCTIONS.to_owned(),
+        instruction_for(&prompts, "researcher"),
         researcher_tools,
         12,
         observer.clone(),
@@ -182,13 +191,13 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     let math = Arc::new(callbacks.decorate(make_agent(
         "math",
         "数学计算专家",
-        MATH_INSTRUCTIONS.to_owned(),
+        instruction_for(&prompts, "math"),
         math_tools,
         6,
         observer.clone(),
     )));
 
-    let mut coder_instructions = CODER_INSTRUCTIONS.to_owned();
+    let mut coder_instructions = instruction_for(&prompts, "coder");
     if !sandbox_prompt.is_empty() {
         coder_instructions.push_str("\n\n");
         coder_instructions.push_str(&sandbox_prompt);
@@ -205,7 +214,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     let root = Arc::new(callbacks.decorate(make_agent(
         "assistant",
         "通用助手，负责理解任务并分派专家",
-        ROOT_INSTRUCTIONS.to_owned(),
+        instruction_for(&prompts, "assistant"),
         available_tools,
         24,
         observer.clone(),
@@ -260,6 +269,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         a2a_peer_names,
         evaluator,
         one_shot,
+        customized_prompts,
         features: Features {
             mcp,
             code,
@@ -344,6 +354,53 @@ fn add_knowledge_tools(toolbox: &mut ToolBox, knowledge: &Option<Arc<KnowledgeBa
     if let Some(manager) = knowledge {
         toolbox.insert(Box::new(SearchKnowledgeTool::new(manager.clone())));
     }
+}
+
+/// 解析最终生效的提示词。
+///
+/// # 失败策略
+///
+/// 改进层是**可选能力**——打不开数据库、磁盘读失败都只 warning，
+/// 提示词回退到内置常量。这样"改进层坏了"不会让整个 agent 起不来，
+/// 与记忆库、知识库的处理方式一致。
+///
+/// # 返回
+///
+/// `(最终提示词, 哪些 agent 用了非默认值)`
+fn resolve_prompts(defaults: &std::collections::BTreeMap<String, String>) -> ResolvedPrompts {
+    // 改进层可以被显式关闭。关闭后提示词**完全**回退到内置常量——
+    // 连磁盘上的文件都不读，这样"关掉之后一定不会生效"是可验证的。
+    if !crate::env::env_flag(crate::constant::ZEPHYR_IMPROVE_ENABLED_ENV, true) {
+        return ResolvedPrompts {
+            contents: defaults.clone(),
+            customized: Vec::new(),
+        };
+    }
+
+    let prompt_store = PromptStore::new(".zephyr");
+    let store = improve_runner::open_store(IMPROVE_DB);
+
+    match improve_runner::resolve(defaults, store.as_ref(), &prompt_store) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            eprintln!(
+                "{} 改进层提示词解析失败，使用内置默认值: {error:#}",
+                styled("!", "1;33")
+            );
+            ResolvedPrompts {
+                contents: defaults.clone(),
+                customized: Vec::new(),
+            }
+        }
+    }
+}
+
+/// 取某个 agent 的提示词。
+///
+/// 解析结果里没有这个 agent 时返回空串——调用点会把它拼进
+/// `instructions`，空串意味着"没有额外指令"，不会让 agent 起不来。
+fn instruction_for(prompts: &ResolvedPrompts, agent_name: &str) -> String {
+    prompts.get(agent_name).unwrap_or_default().to_owned()
 }
 
 /// 构造一个 agent。

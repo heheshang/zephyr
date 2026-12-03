@@ -4,6 +4,19 @@
 //!
 //! - 提示词是**内容**，不是逻辑——放在代码流程里会被淹没；
 //! - 便于整体审阅"模型到底被要求做什么"。
+//!
+//! # 与改进层（RSI）的关系
+//!
+//! 这里的常量是提示词的**内置兜底值**。改进层会把它们作为
+//! 「默认可编辑目标」登记，使得提示词可以被：
+//!
+//! 1. 磁盘覆盖（`.zephyr/prompts/<agent>.md`）；
+//! 2. 被**评估通过**的候选改动替换（版本化继承）。
+//!
+//! 因此这些常量**必须继续保留**——改进层不可用、或磁盘/数据库里
+//! 都没有对应内容时，行为要与今天完全一致。
+
+use std::collections::BTreeMap;
 
 /// 根助手（协调员）的系统提示词。
 pub const ROOT_INSTRUCTIONS: &str = "\
@@ -47,3 +60,20 @@ pub const CODER_INSTRUCTIONS: &str = "\
 2. 需要读取文件时使用 read_file / list_file；需要上传文件时使用 upload_file。
 3. 代码出错时先分析错误，再修正并重新运行。
 4. 返回可运行的代码和真实执行结果，不要编造输出。";
+
+/// 全部 agent 的内置默认提示词。
+///
+/// key 是 **agent 名**（与 `src/agent/tree.rs` 里的节点名一致），
+/// 改进层用它把提示词登记成可编辑目标。
+///
+/// # 为什么用 `BTreeMap`
+///
+/// 顺序稳定——落库与序列化后的字节可比，便于 diff 与回归比对。
+pub fn defaults() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("assistant".to_owned(), ROOT_INSTRUCTIONS.to_owned()),
+        ("researcher".to_owned(), RESEARCHER_INSTRUCTIONS.to_owned()),
+        ("math".to_owned(), MATH_INSTRUCTIONS.to_owned()),
+        ("coder".to_owned(), CODER_INSTRUCTIONS.to_owned()),
+    ])
+}

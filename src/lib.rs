@@ -5,6 +5,7 @@ pub mod constant;
 pub mod env;
 pub mod eval;
 pub mod gaia;
+pub mod improve;
 pub mod knowledge;
 pub mod llm;
 pub mod memory;

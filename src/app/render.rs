@@ -84,8 +84,13 @@ pub fn status_text(app: &App) -> String {
     } else {
         app.context.transfer_history.join(", ")
     };
+    let customized_prompts = if app.customized_prompts.is_empty() {
+        "(none)".to_owned()
+    } else {
+        app.customized_prompts.join(", ")
+    };
     format!(
-        "model: {}\nsession: {}\nevents: {}\nlast step: {}\ntransfers: {}\nfeatures: mcp={} code={} memory={} knowledge={} skills={} a2a_server={} a2a_peers={}\na2a: {}",
+        "model: {}\nsession: {}\nevents: {}\nlast step: {}\ntransfers: {}\nfeatures: mcp={} code={} memory={} knowledge={} skills={} a2a_server={} a2a_peers={}\na2a: {}\ncustomized prompts: {}",
         app.model,
         app.session_id,
         app.context.session.events.len(),
@@ -99,6 +104,7 @@ pub fn status_text(app: &App) -> String {
         app.a2a_addr.is_some(),
         app.a2a_peer_names.len(),
         app.a2a_addr.as_deref().unwrap_or("(disabled)"),
+        customized_prompts,
     )
 }
 
