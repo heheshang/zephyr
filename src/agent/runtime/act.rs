@@ -7,8 +7,8 @@ use crate::{
         model::Agent,
         tool_confirmation::PendingToolCall,
     },
-    constant::TRANSFER_TOOL_NAME,
-    tool::TransferTool,
+    constant::{REFLECTION_TOOL_NAME, TRANSFER_TOOL_NAME},
+    tool::{TransferTool, reflection::ReflectionArgs},
 };
 
 impl Agent {
@@ -24,6 +24,18 @@ impl Agent {
                     // 它不执行外部操作，只把目标写入 context.transfer_to。
                     if tool_call.function.name == TRANSFER_TOOL_NAME {
                         self.act_transfer(tool_call, context).await?;
+                        continue;
+                    }
+
+                    // 反思工具同样需要拦截——但**不是**因为它不属于 toolbox，
+                    // 而是因为它的 `need_replan` 参数带**控制流含义**：
+                    // 工具本身只返回一句文本，副作用必须由运行时写入 context。
+                    //
+                    // 这与 `transfer_to_agent` 是同一个模式：
+                    // `Tool::execute` 收到的是只读上下文，
+                    // 「修改执行状态」这件事集中到运行时里做。
+                    if tool_call.function.name == REFLECTION_TOOL_NAME {
+                        self.act_reflection(tool_call, context).await?;
                         continue;
                     }
 
@@ -128,6 +140,90 @@ impl Agent {
                 tool_call_id,
                 TRANSFER_TOOL_NAME.to_owned(),
                 status,
+                content,
+            ))],
+        ));
+
+        Ok(())
+    }
+
+    /// 处理 `reflection` 调用。
+    ///
+    /// # 为什么单独处理
+    ///
+    /// `ReflectionTool` 本身**只返回一句文本**——它没有副作用，
+    /// 所以以前 `need_replan` 只是一个被解析出来、从不被消费的字段。
+    ///
+    /// 现在它带**控制流含义**：模型说"需要重新规划"，
+    /// 运行时就真的会安排一次重规划。
+    ///
+    /// # 与 `act_transfer` 的对照
+    ///
+    /// 两者是同一个模式——工具负责"表达意图"，运行时负责"落实意图"：
+    ///
+    /// ```text
+    ///   工具（只读 context）──▶ 解析参数 ──▶ 运行时写 context
+    /// ```
+    ///
+    /// # 解析失败怎么办
+    ///
+    /// 参数解析失败时**照常记录这次调用**（工具调用/结果都进事件流），
+    /// 但不请求重规划。理由：一个坏参数不该触发控制流突变——
+    /// 那会让一次格式错误变成一次行为改写。
+    async fn act_reflection(
+        &self,
+        tool_call: &ChatCompletionMessageToolCall,
+        context: &mut ExecutionContext,
+    ) -> anyhow::Result<()> {
+        let tool_call_id = tool_call.id.clone();
+        let args_json = tool_call.function.arguments.clone();
+        let arguments = serde_json::from_str(&args_json).unwrap_or(serde_json::Value::Null);
+
+        context.session.add_event(AgentEvent::new(
+            context.execution_id.clone(),
+            self.name().to_owned(),
+            vec![ContentItem::ToolCall(ToolCall::new(
+                tool_call_id.clone(),
+                REFLECTION_TOOL_NAME.to_owned(),
+                arguments.clone(),
+            ))],
+        ));
+
+        // 解析 `need_replan`——用工具自己的解析规则，保证只有一份。
+        let need_replan = ReflectionArgs::needs_replan(&args_json);
+        let analysis = ReflectionArgs::analysis_or_placeholder(&args_json);
+
+        let accepted = if need_replan {
+            context.request_replan()
+        } else {
+            false
+        };
+
+        let content = if need_replan && accepted {
+            tracing::info!(
+                "Replan requested by {} (replan #{})",
+                self.name(),
+                context.replan_count
+            );
+            format!(
+                "Reflection recorded (REPLAN NEEDED): {analysis}. The plan will be reconsidered."
+            )
+        } else if need_replan {
+            format!(
+                "Reflection recorded (REPLAN NEEDED): {analysis}. Replan limit reached; \
+                 continuing with the current plan."
+            )
+        } else {
+            format!("Reflection recorded: {analysis}")
+        };
+
+        context.session.add_event(AgentEvent::new(
+            context.execution_id.clone(),
+            self.name().to_owned(),
+            vec![ContentItem::ToolResult(ToolResult::new(
+                tool_call_id,
+                REFLECTION_TOOL_NAME.to_owned(),
+                ToolResultStatus::Success,
                 content,
             ))],
         ));

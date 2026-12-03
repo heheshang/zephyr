@@ -12,7 +12,6 @@ use crate::{
         },
         mcp::{client::McpClient, mcp_tool::McpTool},
         planning::CreateTasksTool,
-        reflection::ReflectionTool,
         web_search::WebSearchTool,
     },
 };
@@ -33,6 +32,7 @@ pub mod web_search;
 
 pub use agent_tool::AgentTool;
 pub use github_stars::GithubStarsTool;
+pub use reflection::ReflectionTool;
 pub use transfer::TransferTool;
 
 #[async_trait::async_trait]

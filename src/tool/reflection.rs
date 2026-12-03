@@ -51,10 +51,41 @@ WHEN NOT TO USE:
         args_json: &str,
         _context: &ExecutionContext,
     ) -> anyhow::Result<String> {
-        let args: ReflectionArgs =
-            serde_json::from_str(args_json).context("invalid reflection arguments")?;
-        let result = reflection(&args.analysis, args.need_replan);
-        Ok(result)
+        let args = ReflectionArgs::parse(args_json)?;
+        Ok(reflection(&args.analysis, args.need_replan))
+    }
+}
+
+impl ReflectionArgs {
+    /// 解析反思参数。
+    ///
+    /// # 为什么要有这个方法
+    ///
+    /// 运行时要读 `need_replan` 来决定**是否重规划**，
+    /// 工具本身要读 `analysis` 来生成文案。
+    /// 两处都解析同一份 JSON——解析规则必须只有一份，
+    /// 否则将来加了字段就会两边不一致。
+    pub fn parse(args_json: &str) -> anyhow::Result<Self> {
+        serde_json::from_str(args_json).context("invalid reflection arguments")
+    }
+
+    /// 反思的分析文本。
+    ///
+    /// 解析失败时返回占位符——失败不该让整条消息消失。
+    pub fn analysis_or_placeholder(args_json: &str) -> String {
+        Self::parse(args_json)
+            .map(|args| args.analysis)
+            .unwrap_or_else(|_| "(no analysis provided)".to_owned())
+    }
+
+    /// 这份参数是否请求了重新规划。
+    ///
+    /// 解析失败时返回 `false`——**一个坏参数不该触发控制流突变**。
+    /// 那会让一次格式错误变成一次行为改写。
+    pub fn needs_replan(args_json: &str) -> bool {
+        Self::parse(args_json)
+            .map(|args| args.need_replan)
+            .unwrap_or(false)
     }
 }
 

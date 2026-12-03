@@ -491,14 +491,16 @@ pub enum Verdict {
 
 **Rollback 必须是一等公民**。`active_versions` 表的设计让回滚 = 把 `version` 指回旧版本 + 在 `evaluations` 里记一笔 `verdict=rollback`。阿里综述把 "rollback versions, safety alerts, incident logs, and human review" 列为递归自修改下的必要安全设施——本项目应该把 rollback 做成**一条命令**，而不是一次手工改文件。
 
-### 建议 7：把 `ReflectionTool` 接进控制流（低成本的 Evolution→Self-Evolution 升级）
+### 建议 7：把 `ReflectionTool` 接进控制流 ✅ 已实现
 
 这是**投入最小、见效最快**的一条。
 
-现状：`src/tool/reflection.rs` 的 `need_replan: bool` 被解析出来，但 `reflection()` 只是把标志拼进一句话返回给模型看，**没有任何代码消费这个标志**。
+#### 之前的问题
+
+`src/tool/reflection.rs` 的 `need_replan: bool` 被解析出来，但 `reflection()` 只是把标志拼进一句话返回给模型看，**没有任何代码消费这个标志**。
 
 ```rust
-// src/tool/reflection.rs
+// src/tool/reflection.rs（之前）
 pub fn reflection(analysis: &str, need_replan: bool) -> String {
     if need_replan {
         format!("Reflection recorded (REPLAN NEEDED): {analysis}")
@@ -508,9 +510,76 @@ pub fn reflection(analysis: &str, need_replan: bool) -> String {
 }
 ```
 
-**建议**：让 `need_replan` 真正触发规划重置。这需要 `ExecutionContext` 增加一个字段（如 `replan_requested: bool`），`ReflectionTool::execute` 写入它，`src/planning/` 或 `src/agent/runtime/step.rs` 在下一步消费它。
+模型说"需要重新规划"，系统只当成一串文本——那时的 reflection 是**装饰性工具**。
 
-这不构成 RSI（仍是单轮内的局部修订 = Evolution 阶段），但它把「自我诊断」从**装饰性工具**变成**有控制流后果的机制**，是后续接入 Proposal 的天然入口。
+#### 现在的实现
+
+沿用 `transfer_to_agent` 的既有模式：**工具表达意图，运行时落实意图**。
+
+```text
+  工具（只读 context）──▶ 解析参数 ──▶ 运行时写 context
+```
+
+`Tool::execute` 收到的是 `&ExecutionContext`（只读），
+所以「修改执行状态」集中到运行时里做——与转移工具完全同构。
+
+关键改动：
+
+| 位置 | 改动 |
+|------|------|
+| `src/constant.rs` | 新增 `REFLECTION_TOOL_NAME`（工具名会出现在控制流判断里，不能散成字面量） |
+| `src/agent/context.rs` | 新增 `replan_requested` / `replan_count` 字段、`request_replan()` 与 `replan()` 方法 |
+| `src/agent/runtime/act.rs` | 新增 `act_reflection()`——拦截反思调用并写入上下文 |
+| `src/agent/runtime.rs` | 消费 `replan_requested`，在转移**之前**触发重规划 |
+| `src/tool/reflection.rs` | 抽出 `ReflectionArgs::parse` / `needs_replan` / `analysis_or_placeholder` |
+
+#### 三个关键设计决策
+
+**1. 重规划 = 清空旧轨迹，不是追加一句提示**
+
+```rust
+// 保留：用户的原始请求（role == "user"）
+// 丢弃：assistant 消息 + 工具调用 + 工具结果
+```
+
+留着旧轨迹，模型会在旧思路上打补丁——那是**修订**（revision），
+不是**重规划**（replan）。但**用户的原始请求必须留下**——
+它是任务的定义，丢掉它就变成"重新编一个任务"。
+
+**2. 重规划优先于转移**
+
+反思说的是"这条路走不通"，转移说的是"换个人走"。
+前者是**思路**问题，后者是**分工**问题——思路不对时换个专家多半还是不对。
+所以先处理重规划。
+
+**3. 重规划次数有上限（`MAX_REPLANS = 2`）**
+
+没有上限时"反思 → 重规划 → 又反思 → 再重规划"会无限循环。
+达到上限后**继续走完当前路径**——一个走不通但能出结果的答案，
+优于一个永远走不到的答案。
+
+#### 边界：什么**不**触发重规划
+
+- **参数解析失败** → 不触发。一个坏参数不该造成行为改写；
+- **`need_replan` 缺省为 `false`** → 不触发；
+- **待审批的工具调用** → 不受影响。待审批是**用户的事**，
+  重规划不该让用户的审批队列消失。
+
+#### 这不构成 RSI
+
+它仍是单轮内的局部修订 = **Evolution 阶段**。
+但它把「自我诊断」从装饰性工具变成**有控制流后果的机制**，
+是后续接入 Proposal 的天然入口。
+
+#### 验收（已通过）
+
+- `need_replan=true` 真的请求重规划 ✅
+- `need_replan=false` 不请求 ✅
+- 参数损坏不触发重规划 ✅
+- 反思调用/结果仍进事件流（轨迹不丢）✅
+- 重规划丢掉 assistant/tool 轨迹但**保留用户请求** ✅
+- 重规划次数被上限约束 ✅
+- 420 个测试通过、clippy 零警告 ✅
 
 ### 建议 8：记忆从「任务事实」升级为「策略规则」（对齐 Expel）
 

@@ -90,6 +90,23 @@ impl Agent {
                 StepResult::Continue => {
                     context.increment_step();
 
+                    // ---- 重规划优先于转移 ----
+                    //
+                    // 反思说的是"这条路走不通"，转移说的是"换个人走"。
+                    // 前者是**思路**问题，后者是**分工**问题——
+                    // 思路不对的时候换个专家来走，多半还是不对。
+                    //
+                    // 所以先处理重规划：它会让当前 agent 清空思路重来。
+                    if context.replan_requested {
+                        context.replan_requested = false;
+                        let dropped = context.replan();
+                        tracing::info!(
+                            "Replanning in {} (dropped {dropped} messages)",
+                            self.name()
+                        );
+                        continue;
+                    }
+
                     // 审批优先于转移：如果同一步里既请求了危险工具又请求了
                     // transfer，当前 agent 必须先处理审批，否则 pending 会
                     // 留在错误的 agent 上。

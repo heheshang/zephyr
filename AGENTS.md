@@ -81,6 +81,14 @@
   - **CI 门禁回写**：`zephyr-improve write-back <report.json> <proposal-id>` 把 CI 判定转成 `EvaluationRecord` 写进 `evaluations`，让改进历史与 CI 历史**对得上账**。三档口径与 promotion 门槛一致（全过 `accept` / 有失败 `reject` / pass^k 样本不足 `needs_more_evidence`）。Makefile 目标 `make eval-writeback REPORT=... PROPOSAL=...`。
   - ⚠️ **`eval/test_deepeval_gate.py` 的 `--json` 输出必须只有 JSON**——之前有三条 print 混进 stdout（"已加载 N 条回归用例"、"跳过不存在的用例文件"、"门禁通过。"），导致 `json.load` 根本解析不了，CI 回写注定失败。提示信息一律走 **stderr**；"没有轨迹"那条路径改为输出**合法的空报告 JSON**。有集成测试 `the_gate_json_output_is_machine_parseable` 锁定 stdout 纯净性。
   - ⚠️ **通过率必须从 `metric.passed` 算，不是从 `case.success` 算**：`success` 是采集层记录的**事实**，指标才是门禁断言的**判定结果**；回归用例里 `success` 常为空（记录"期望"而非"实际"）。实测 22 条用例 `success=true` 仅 18 条但**无一条指标失败**——按 `success` 算得 0.82，按指标算是 1.00，后者才对。**没有指标的用例不算失败**（与门禁 `any(not metric.passed ...)` 在空列表为假的逻辑一致）。
+- **重规划控制流**（`src/agent/context.rs` + `src/agent/runtime/act.rs` + `src/agent/runtime.rs`，`tests/replan_control_flow.rs`）：
+  - `ReflectionTool` 的 `need_replan` 以前被解析出来却**无人消费**——reflection 是装饰性工具。现在它有**控制流后果**。
+  - 沿用 `transfer_to_agent` 的既有模式：**工具表达意图，运行时落实意图**。`Tool::execute` 收到的是 `&ExecutionContext`（只读），所以状态修改集中到 `runtime/act.rs` 的 `act_reflection()`。
+  - `ExecutionContext` 新增 `replan_requested` / `replan_count` / `request_replan()` / `replan()`；工具名常量为 `REFLECTION_TOOL_NAME`（会出现在控制流判断里，不能散成字面量）。
+  - **重规划 = 清空 assistant/tool 轨迹，但保留 `role == "user"` 的原始请求**。留着旧轨迹模型只会在旧思路上打补丁——那是修订不是重规划；但用户请求是任务定义，丢掉就变成"重新编一个任务"。
+  - **重规划优先于转移**：反思是思路问题，转移是分工问题——思路不对时换个专家多半还是不对。
+  - `MAX_REPLANS = 2`：没有上限会无限循环；达上限后继续走完当前路径（走不通但能出结果的答案优于永远走不到的答案）。
+  - **边界**：参数解析失败**不**触发重规划（坏参数不该造成行为改写）；待审批工具调用不受影响（那是用户的事）。解析规则只有一份，在 `ReflectionArgs::parse` / `needs_replan` / `analysis_or_placeholder`。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。

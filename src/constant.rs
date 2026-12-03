@@ -10,6 +10,11 @@ pub const TEXT_EMBEDDING_3_SMALL_MODEL: &str = "text-embedding-v3";
 pub const AGENT_NAME: &str = "zephyr";
 pub const FINAL_ANSWER_TOOL_NAME: &str = "final_answer";
 pub const TRANSFER_TOOL_NAME: &str = "transfer_to_agent";
+/// 反思工具名。
+///
+/// 常量化而非字面量：工具名会出现在控制流判断里，
+/// 散落的字面量迟早会与实际工具名对不上。
+pub const REFLECTION_TOOL_NAME: &str = "reflection";
 
 // ---------------------------------------------------------------------------
 // A2A 协议配置
