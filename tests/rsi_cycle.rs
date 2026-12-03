@@ -855,3 +855,155 @@ fn meta_state_is_separate_from_regular_improvement_state() -> anyhow::Result<()>
 
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// 集成：CLI 入口与 CI 门禁回写
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_gate_json_output_is_machine_parseable() -> anyhow::Result<()> {
+    // `--json` 的 stdout 必须是**纯 JSON**。
+    //
+    // 之前有三条 print 混进了 stdout（"已加载 N 条回归用例"、
+    // "跳过不存在的用例文件"、"门禁通过。"），让 CI 的回写步骤
+    // 解析失败。这条测试锁定 stdout 的纯净性。
+    use std::process::Command;
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("python3")
+        .arg(repo_root.join("eval/test_deepeval_gate.py"))
+        .arg("--tool-threshold")
+        .arg("0.8")
+        .arg("--json")
+        .current_dir(&repo_root)
+        .output()?;
+
+    let stdout = String::from_utf8(output.stdout)?;
+
+    // 必须能整体解析成一个 JSON 值。
+    let parsed: serde_json::Value = serde_json::from_str(&stdout)
+        .map_err(|error| anyhow::anyhow!("stdout is not valid JSON: {error}\n---\n{stdout}"))?;
+
+    assert!(
+        parsed.get("deterministic_passed").is_some(),
+        "JSON must carry the deterministic verdict"
+    );
+    assert!(parsed.get("cases").is_some(), "JSON must carry the cases");
+
+    Ok(())
+}
+
+#[test]
+fn the_gate_writeback_lands_in_the_evaluation_history() -> anyhow::Result<()> {
+    // 端到端：门禁 JSON → 回写 → 能从状态仓库读回来。
+    use zephyr::improve::ImprovementStore;
+
+    let dir = tempfile::tempdir()?;
+    let report_path = dir.path().join("gate.json");
+    std::fs::write(
+        &report_path,
+        r#"{
+            "deterministic_passed": false,
+            "cases": [
+                {"trace_id": "t1", "success": false,
+                 "metrics": [{"name": "tool_correctness", "passed": false, "score": 0.0}]},
+                {"trace_id": "t2", "success": true,
+                 "metrics": [{"name": "tool_correctness", "passed": true, "score": 1.0}]}
+            ]
+        }"#,
+    )?;
+
+    let store = ImprovementStore::open(":memory:")?;
+    let records = zephyr::app::gate_writeback::write_back(
+        &store,
+        &report_path,
+        "proposal-math-1",
+        "ci-run-1",
+    )?
+    .expect("the report should be written back");
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].metric_name, "deterministic");
+    // 一半通过 → 通过率 0.5，门禁整体判负 → Reject。
+    assert_eq!(records[0].metric_value, 0.5);
+    assert_eq!(records[0].verdict, zephyr::improve::store::Verdict::Reject);
+
+    // 落库了——改进历史与 CI 历史对得上账。
+    let stored = store.list_evaluations("proposal-math-1")?;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].run_id, "ci-run-1");
+
+    Ok(())
+}
+
+#[test]
+fn the_improve_cli_parses_every_documented_command() -> anyhow::Result<()> {
+    // CLI 的参数解析——包括文档里承诺的那几条。
+    use zephyr::app::improve_cli::{self, Command};
+    use zephyr::app::prompts::defaults;
+
+    let defaults = defaults();
+    let args = |values: &[&str]| -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    };
+
+    assert_eq!(
+        improve_cli::parse(&args(&["propose", "math"]), &defaults)?,
+        Command::Propose {
+            agent: "math".to_owned()
+        }
+    );
+    assert_eq!(
+        improve_cli::parse(&args(&["list", "math"]), &defaults)?,
+        Command::List {
+            agent: "math".to_owned()
+        }
+    );
+    assert_eq!(
+        improve_cli::parse(&args(&["show", "p1"]), &defaults)?,
+        Command::Show {
+            proposal: "p1".to_owned()
+        }
+    );
+    assert_eq!(
+        improve_cli::parse(&args(&["promote", "p1"]), &defaults)?,
+        Command::Promote {
+            proposal: "p1".to_owned()
+        }
+    );
+    assert_eq!(
+        improve_cli::parse(&args(&["rollback", "math"]), &defaults)?,
+        Command::Rollback {
+            agent: "math".to_owned()
+        }
+    );
+    assert_eq!(
+        improve_cli::parse(&args(&["run", "math", "5"]), &defaults)?,
+        Command::Run {
+            agent: "math".to_owned(),
+            rounds: 5
+        }
+    );
+
+    // write-back 带三个参数。
+    match improve_cli::parse(&args(&["write-back", "gate.json", "p1", "ci-1"]), &defaults)? {
+        Command::WriteBack {
+            report,
+            proposal,
+            run_id,
+        } => {
+            assert_eq!(report, "gate.json");
+            assert_eq!(proposal, "p1");
+            assert_eq!(run_id, "ci-1");
+        }
+        other => anyhow::bail!("expected WriteBack, got {other:?}"),
+    }
+
+    // write-back 的 run_id 可省——默认用时间戳。
+    match improve_cli::parse(&args(&["write-back", "gate.json", "p1"]), &defaults)? {
+        Command::WriteBack { run_id, .. } => assert!(run_id.starts_with("ci-")),
+        other => anyhow::bail!("expected WriteBack, got {other:?}"),
+    }
+
+    Ok(())
+}

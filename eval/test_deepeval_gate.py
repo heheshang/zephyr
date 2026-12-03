@@ -147,7 +147,8 @@ def load_regression_cases(
     cases: list[TraceCase] = []
     for path in paths:
         if not path.exists():
-            print(f"跳过不存在的用例文件：{path}")
+            # 提示走 stderr——stdout 要留给 `--json` 的 JSON 输出。
+            print(f"跳过不存在的用例文件：{path}", file=sys.stderr)
             continue
         cases.extend(load_trace_file(path))
     return cases
@@ -319,10 +320,14 @@ def main() -> int:
     # 它们和实时轨迹一起进同一道门禁——回归用例是"曾经真的坏过"的
     # 那些 case，重构后必须仍然是绿的。
     regression_cases = load_regression_cases(args.cases, args.no_regression_cases)
-    if regression_cases:
+    if regression_cases and not args.json:
+        # `--json` 时**不能**往 stdout 打别的东西——
+        # 那会让调用方（CI 的回写步骤）解析 JSON 失败。
+        # 提示信息走 stderr，stdout 只留 JSON。
         print(
             f"已加载 {len(regression_cases)} 条回归用例"
-            f"（来自 {len(args.cases) or 1} 个来源）"
+            f"（来自 {len(args.cases) or 1} 个来源）",
+            file=sys.stderr,
         )
     cases = cases + regression_cases
 
@@ -331,14 +336,31 @@ def main() -> int:
         return 0
 
     if not cases:
-        print("没有找到轨迹文件——采集层没开或还没跑过。")
-        print(
-            f"提示：设置 ZEPHYR_EVAL_TRACE_ENABLED=1 后运行 agent，"
-            f"轨迹会落到 {args.trace_dir}"
-        )
         # 没有轨迹不等于通过。但 CI 里第一次跑（还没产生轨迹）不该直接红，
         # 否则新克隆的仓库永远无法通过 CI。用退出码 0 + 明确提示，
         # 让"没跑"和"跑失败"在日志里可区分。
+        #
+        # `--json` 时必须输出**合法 JSON**——否则调用方
+        # （CI 的回写步骤）会解析失败。一条"没跑"的空报告
+        # 正是回写层要能处理的输入。
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "deterministic_passed": True,
+                        "cases": [],
+                        "note": "没有找到轨迹文件——采集层没开或还没跑过",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print("没有找到轨迹文件——采集层没开或还没跑过。")
+            print(
+                f"提示：设置 ZEPHYR_EVAL_TRACE_ENABLED=1 后运行 agent，"
+                f"轨迹会落到 {args.trace_dir}"
+            )
         return 0
 
     passed, results = run_deterministic_gate(
@@ -397,9 +419,9 @@ def main() -> int:
 
     overall = passed and pass_k_passed
     if not overall:
-        print("\n门禁失败：本次 PR 不能合并。")
+        print("\n门禁失败：本次 PR 不能合并。", file=sys.stderr)
     else:
-        print("\n门禁通过。")
+        print("\n门禁通过。", file=sys.stderr)
 
     return 0 if overall else 1
 

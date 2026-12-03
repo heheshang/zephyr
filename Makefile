@@ -76,7 +76,7 @@ STRICT ?=
 .PHONY: help build build-release run repl ask check fmt fmt-check clippy \
         test test-all doc \
         eval-contract eval-gate eval-passk eval-observe eval-badcase \
-        eval-native eval-venv trace trace-list \
+        eval-native eval-writeback eval-venv trace trace-list \
         langfuse-up langfuse-down langfuse-logs langfuse-env langfuse-ready \
         langfuse-keys \
         pipeline pipeline-local \
@@ -117,6 +117,7 @@ help:
 	@echo "  eval-gate       运行确定性门禁（零 LLM 调用，CI 同款）"
 	@echo "  eval-passk      运行 pass^k 稳定性判定，例：make eval-passk PASS_K=3"
 	@echo "  eval-native     运行 DeepEval 原生断言（需先 make eval-venv）"
+	@echo "  eval-writeback  把门禁结果回写进改进状态仓库"
 	@echo "  eval-observe    从 Langfuse 拉取指标生成观测报告"
 	@echo "  eval-badcase    把失败轨迹固化为回归用例"
 	@echo "  trace           回看最近一次运行的 span 树（加 FULL=1 看全文）"
@@ -303,6 +304,21 @@ eval-passk:
 			--tool-threshold "$(TOOL_THRESHOLD)" \
 			--pass-k "$(PASS_K)"; \
 	fi
+
+## eval-writeback: 把门禁结果回写进改进状态仓库
+#
+# 让「改进历史」与「CI 历史」对得上账：
+# 否则 CI 判负了，但 zephyr-improve show 看不到任何记录。
+#
+# 用法：
+#   make eval-writeback REPORT=path/to/gate.json PROPOSAL=proposal-math-123
+eval-writeback:
+	@if [ -z "$(REPORT)" ] || [ -z "$(PROPOSAL)" ]; then \
+		echo "⚠️  需要 REPORT=<gate.json> 与 PROPOSAL=<proposal-id>"; \
+		exit 1; \
+	fi; \
+	$(PYTHON) eval/test_deepeval_gate.py --tool-threshold "$(TOOL_THRESHOLD)" --json > "$(REPORT)"; \
+	$(CARGO) run --quiet --bin zephyr-improve -- write-back "$(REPORT)" "$(PROPOSAL)"
 
 ## eval-native: 运行 DeepEval 原生断言（可选增强路径）
 eval-native:

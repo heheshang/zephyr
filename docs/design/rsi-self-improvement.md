@@ -651,9 +651,10 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 | 任务                   | 交付物                               | 状态                                                               |
 | ---------------------- | ------------------------------------ | ------------------------------------------------------------------ |
-| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ⏳ 未开始                                                          |
-| `active_versions` 切换 | 一条命令提升/回滚                    | ✅ `store.promote` / `store.rollback_to` 已实现，**但缺 CLI 入口** |
-| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ⏳ 未开始                                                          |
+| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ✅ `eval/promotion_gate.py`（三档判定，复用 `pass_k.py`）          |
+| `active_versions` 切换 | 一条命令提升/回滚                    | ✅ `zephyr-improve promote` / `rollback`                          |
+| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ✅ `zephyr-improve write-back` + `make eval-writeback`            |
+| 改进循环触发入口       | 一条命令跑完整循环                   | ✅ `zephyr-improve run <agent>`                                    |
 
 **验收**：能演示"提出一个改动 → 证据不足被拒 → 补充样本 → 提升 → 再回滚"。
 
@@ -739,6 +740,98 @@ src/eval/      ← 采集层（保持薄而稳定）
 - 元改进跨重启生效 ✅（`an_accepted_meta_change_survives_a_restart_and_changes_the_template`）
 - 元状态与普通状态互不干扰 ✅（`meta_state_is_separate_from_regular_improvement_state`）
 - 388 个测试通过、clippy 零警告 ✅
+
+### 集成层：CLI 入口与 CI 回写 ✅ 已实现
+
+前三/四期把能力都造出来了，但缺**入口**。这一节补上。
+
+#### 为什么是独立的 CLI 而不是斜杠命令
+
+REPL 里的 `/improve` **只读**。原因是提升动作的语义：
+
+```text
+  提升 → 改掉生效的提示词 → 但**已构造的 agent 不会变** → 必须重启才生效
+```
+
+在 REPL 里执行提升会造成"我执行了提升但看起来没变化"的困惑——
+用户会以为功能坏了。所以：**查看在 REPL 里，动作在 CLI 里**。
+
+CLI 的命令集：
+
+```text
+  zephyr-improve propose  <agent>          生成候选提案
+  zephyr-improve list     <agent>          列出该目标的提案
+  zephyr-improve show    <proposal-id>    查看提案详情与评估记录
+  zephyr-improve promote <proposal-id>    提升为生效版本
+  zephyr-improve rollback <agent>          回滚到上一版
+  zephyr-improve run     <agent> [rounds] 跑完整改进循环（含回放与门槛）
+  zephyr-improve write-back <report.json> <proposal-id> [run-id]
+                                         把 CI 门禁结果回写进评估记录
+```
+
+#### 提升永远是独立的、人工的动作
+
+`run` 跑完**只记录**判定结果，**不自动提升**——即使门槛判定为 `accept`。
+要提升必须再单独执行 `promote`。
+
+这与 RSI 综述的 *"favorable evidence does not by itself authorize a
+persistent change"* 一致，也与 `auto_promote` 默认 `false` 的既有约定一致。
+
+#### CI 门禁回写：让两套历史对得上账
+
+之前有**两套**判定：
+
+- 改进循环的判定 → 进 `evaluations`；
+- CI 门禁的判定 → 只体现在 CI 的红绿上，**改进状态仓库里什么都没有**。
+
+结果是 CI 判负了，但 `zephyr-improve show <proposal>` 看不到任何记录。
+`write-back` 把 CI 的 JSON 结果转成 `EvaluationRecord` 写进去，
+三档结论的口径与 promotion 门槛**一致**（全过 `accept` / 有失败 `reject` /
+pass^k 样本不足 `needs_more_evidence`）。
+
+#### ⚠️ 顺带修掉的一个真 bug：`--json` 的输出不是合法 JSON
+
+`eval/test_deepeval_gate.py` 有**三条 print 混进了 stdout**：
+
+```text
+  "已加载 N 条回归用例（来自 1 个来源）"
+  "跳过不存在的用例文件：..."
+  "门禁通过。"
+```
+
+这让 `--json` 的输出**根本无法被 `json.load` 解析**——CI 的回写步骤
+注定失败。修法：提示信息一律走 **stderr**，stdout 只留 JSON；
+"没有轨迹"那条路径改为输出**合法的空报告 JSON**。
+
+集成测试 `the_gate_json_output_is_machine_parseable` 锁定 stdout 的纯净性。
+
+#### 另一处口径修正：通过率必须从**指标**算，不是从 `success` 字段算
+
+门禁断言的是**指标**（`metric.passed`），而 `case.success` 是轨迹里
+**记录的**结果。两者含义不同：
+
+- `success` 是采集层写下的事实；
+- 指标是**判定结果**——门禁真正断言的东西。
+
+回归用例里 `success` 常常是空的（它记录的是"期望"，不是"实际"）。
+按 `success` 算，通过率会与门禁自己的判定**对不上账**。
+
+实测证据：22 条用例里 `success=true` 的只有 18 条，但**没有一条**
+有失败的指标——门禁判 `deterministic_passed: true`。
+按 `success` 算会得到 0.82，按指标算是 1.00。**后者才是对的**。
+
+另外，**没有指标的用例不算失败**——门禁自己的逻辑是
+`any(not metric.passed for metric in metrics)`，空列表上为假。
+
+#### 验收（已通过）
+
+- CLI 六条命令的参数解析 ✅（`the_improve_cli_parses_every_documented_command`）
+- `--json` 输出是合法 JSON ✅（`the_gate_json_output_is_machine_parseable`）
+- 门禁结果能落进评估历史 ✅（`the_gate_writeback_lands_in_the_evaluation_history`）
+- **真实运行验证**：`propose math` 生成提案（正确引用了三个证据 id）→
+  `list` 标出生效版本 → `show` 展示详情 → `promote` 提升到第 1 版 →
+  `/improve` 确认生效 → `rollback` 在无上一版时**明确报错**而非静默失败
+- 412 个测试通过、clippy 零警告 ✅
 
 ### 四期之后：还差什么才算 L5
 
