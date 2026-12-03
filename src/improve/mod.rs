@@ -69,16 +69,20 @@
 pub mod cycle;
 pub mod evidence;
 pub mod feedback;
+pub mod gate;
 pub mod prompt_store;
 pub mod proposal;
+pub mod replay;
 pub mod store;
 pub mod target;
 
 pub use cycle::{ImprovementCycle, ImprovementError, ImprovementOutcome};
 pub use evidence::{Evidence, EvidenceKind, load_all_evidence, load_evidence_file};
 pub use feedback::{FeedbackError, FeedbackResult, FeedbackRunner};
+pub use gate::{CaseOutcome, GateError, PromotionDecision, PromotionGate};
 pub use prompt_store::{PromptStore, resolve_prompts};
 pub use proposal::{ProposalError, ProposalGenerator};
+pub use replay::{ReplayResult, ReplayRunner, replay_to_evidence};
 pub use store::{ActiveVersion, EvaluationRecord, ImprovementStore, ProposalRecord, Verdict};
 pub use target::{
     Candidate, EditableTarget, TargetContents, TargetKind, ValidationError, validate,

@@ -248,5 +248,13 @@ fn print_improve() -> anyhow::Result<()> {
     );
 
     println!("\n改进循环默认不自动提升：评估通过的候选需要人工确认后才会生效。");
+    println!(
+        "  promotion 门槛: {}",
+        if crate::improve::PromotionGate::new().is_available() {
+            "可用（三档判定：accept / needs_more_evidence / reject）"
+        } else {
+            "(缺失——无法做 promotion 门槛判定)"
+        }
+    );
     Ok(())
 }

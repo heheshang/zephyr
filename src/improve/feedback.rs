@@ -39,10 +39,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::improve::{
-    evidence::Evidence,
-    store::{EvaluationRecord, Verdict},
-};
+use crate::improve::store::{EvaluationRecord, Verdict};
 
 /// 一次评估的结果。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,15 +153,21 @@ impl FeedbackRunner {
     ///
     /// # 参数
     ///
-    /// - `evidences`：失败证据——同时也是**评估用例**。
-    /// - `candidate_instructions`：候选提示词全文。
+    /// - `evidences`：**回放结果**——必须是用候选提示词真的跑出来的。
+    /// - `candidate_instructions`：候选提示词全文（供脚本做提示词层面的检查）。
+    ///
+    /// # 为什么参数是回放结果而不是证据
+    ///
+    /// 判定器要看的必须是"候选跑出来的轨迹"。
+    /// 喂历史轨迹进去，判定结果与候选提示词**完全无关**——
+    /// 那样的判定器是一盏永远亮的红灯，无法区分好坏候选。
     ///
     /// # 返回
     ///
     /// 判定结果。**判定由 Python 侧完成**，本方法只负责编排与解析。
     pub fn evaluate(
         &self,
-        evidences: &[Evidence],
+        evidences: &[serde_json::Value],
         candidate_instructions: &str,
     ) -> Result<FeedbackResult, FeedbackError> {
         if !self.gate_available() {
@@ -236,7 +239,7 @@ impl FeedbackRunner {
     /// 调用判定脚本。
     fn run_gate(
         &self,
-        evidences: &[Evidence],
+        evidences: &[serde_json::Value],
         candidate_instructions: &str,
     ) -> Result<String, FeedbackError> {
         let payload = serde_json::json!({
@@ -290,21 +293,6 @@ pub fn gate_available(gate_script: impl AsRef<Path>) -> bool {
 mod tests {
     use super::*;
 
-    fn evidence(id: &str) -> Evidence {
-        Evidence {
-            id: id.to_owned(),
-            kind: crate::improve::evidence::EvidenceKind::KnownBad,
-            input: "计算 127 * 89".to_owned(),
-            tools_called: vec![],
-            expected_tools: vec!["calculator".to_owned()],
-            expected_tool_arguments: serde_json::Map::new(),
-            actual_output: "11303".to_owned(),
-            success_criteria: "必须调用 calculator".to_owned(),
-            agent_name: "math".to_owned(),
-            source_trace_id: "trace-1".to_owned(),
-        }
-    }
-
     #[test]
     fn a_missing_gate_script_is_reported_as_unavailable() {
         let runner = FeedbackRunner::new().with_gate_script("/nonexistent/gate.py");
@@ -314,7 +302,7 @@ mod tests {
     #[test]
     fn evaluating_without_a_gate_script_fails_cleanly() {
         let runner = FeedbackRunner::new().with_gate_script("/nonexistent/gate.py");
-        let result = runner.evaluate(&[evidence("e1")], "候选提示词");
+        let result = runner.evaluate(&[], "候选提示词");
         assert!(matches!(result, Err(FeedbackError::Gate(_))));
     }
 

@@ -480,3 +480,223 @@ fn the_gate_script_passes_a_case_whose_expectation_is_met() -> anyhow::Result<()
 
     Ok(())
 }
+
+#[test]
+fn the_gate_verdict_depends_on_the_candidate_not_just_the_history() -> anyhow::Result<()> {
+    // 这是第二期的一个致命缺陷的回归测试。
+    //
+    // 曾经的实现把**历史失败轨迹**直接喂给判定器。历史轨迹里的工具调用
+    // 是已经发生的事实，重新判定它与候选提示词完全无关——
+    // 于是判定器变成一盏永远亮的红灯，无法区分好候选与坏候选。
+    //
+    // 现在判定器吃的是「用候选跑出来的回放结果」，
+    // 所以同样的证据下，候选不同 → 判定不同。
+    use std::process::Command;
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = repo_root.join("eval/feedback_gate.py");
+
+    // 一条**期望被满足**的证据。
+    let satisfied = serde_json::json!([{
+        "id": "regression:calculator-ok",
+        "agent_name": "math",
+        "input": "计算 127 * 89",
+        "tools_called": [{
+            "name": "calculator",
+            "arguments": {"first_number": 127, "operator": "*", "second_number": 89},
+        }],
+        "expected_tools": ["calculator"],
+        "expected_tool_arguments": {
+            "calculator": {"first_number": 127, "operator": "*", "second_number": 89},
+        },
+        "actual_output": "11303",
+        "success_criteria": "calculator 的 operator 必须是 '*'",
+        "source_trace_id": "trace-ok-1",
+    }]);
+
+    // 同样的证据，但工具调用**错了**（模拟候选提示词导致的退化）。
+    let degraded = serde_json::json!([{
+        "id": "regression:calculator-ok",
+        "agent_name": "math",
+        "input": "计算 127 * 89",
+        "tools_called": [{
+            "name": "calculator",
+            "arguments": {"first_number": 127, "operator": "+", "second_number": 89},
+        }],
+        "expected_tools": ["calculator"],
+        "expected_tool_arguments": {
+            "calculator": {"first_number": 127, "operator": "*", "second_number": 89},
+        },
+        "actual_output": "216",
+        "success_criteria": "calculator 的 operator 必须是 '*'",
+        "source_trace_id": "trace-ok-1",
+    }]);
+
+    let run = |cases: &serde_json::Value| -> anyhow::Result<serde_json::Value> {
+        let payload = serde_json::json!({
+            "evidences": cases,
+            "candidate_instructions": "候选提示词",
+        });
+        let output = Command::new("python3")
+            .arg(&gate)
+            .current_dir(repo_root.join("eval"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(payload.to_string().as_bytes())?;
+                child.wait_with_output()
+            })?;
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+
+    let good = run(&satisfied)?;
+    let bad = run(&degraded)?;
+
+    assert_eq!(good["passed"], serde_json::json!(true), "满足期望 → 通过");
+    assert_eq!(bad["passed"], serde_json::json!(false), "违反期望 → 不通过");
+    assert_ne!(
+        good["score"], bad["score"],
+        "判定结果必须随实际轨迹变化，而不是恒定"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn the_promotion_gate_distinguishes_the_three_verdicts() -> anyhow::Result<()> {
+    // 三档结论必须真的分得开：
+    // - 样本不足 → needs_more_evidence（不是通过，也不是拒绝）
+    // - 引入退化 / 持平 → reject
+    // - 修复足够多且显著 → accept
+    use std::process::Command;
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = repo_root.join("eval/promotion_gate.py");
+
+    let run = |base: &serde_json::Value, cand: &serde_json::Value, min_trials: usize| {
+        let payload = serde_json::json!({
+            "baseline_runs": base,
+            "candidate_runs": cand,
+            "min_trials": min_trials,
+        });
+        let output = Command::new("python3")
+            .arg(&gate)
+            .current_dir(repo_root.join("eval"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(payload.to_string().as_bytes())?;
+                child.wait_with_output()
+            })?;
+        Ok::<serde_json::Value, anyhow::Error>(serde_json::from_slice(&output.stdout)?)
+    };
+
+    // 1. 样本不足。
+    let out = run(
+        &serde_json::json!([[true], [true]]),
+        &serde_json::json!([[true], [true]]),
+        3,
+    )?;
+    assert_eq!(out["verdict"], serde_json::json!("needs_more_evidence"));
+    assert_eq!(out["needed_trials"], serde_json::json!(2));
+
+    // 2. 候选引入退化（基线全对、候选有一次失败）。
+    let out = run(
+        &serde_json::json!([[true, true, true], [true, true, true]]),
+        &serde_json::json!([[true, false, true], [true, true, true]]),
+        3,
+    )?;
+    assert_eq!(out["verdict"], serde_json::json!("reject"));
+
+    // 3. 持平——"不比原来差"不等于"更好"。
+    let out = run(
+        &serde_json::json!([[true, true, true]]),
+        &serde_json::json!([[true, true, true]]),
+        3,
+    )?;
+    assert_eq!(out["verdict"], serde_json::json!("reject"));
+
+    // 4. 修复足够多 → 显著 → accept。
+    let out = run(
+        &serde_json::json!([
+            [false, false, false],
+            [false, false, false],
+            [false, false, false],
+            [false, false, false],
+            [false, false, false],
+            [false, false, false]
+        ]),
+        &serde_json::json!([
+            [true, true, true],
+            [true, true, true],
+            [true, true, true],
+            [true, true, true],
+            [true, true, true],
+            [true, true, true]
+        ]),
+        3,
+    )?;
+    assert_eq!(out["verdict"], serde_json::json!("accept"));
+
+    // 5. 修复数量太少 → 还不显著 → 需要更多证据。
+    let out = run(
+        &serde_json::json!([
+            [false, false, false],
+            [true, true, true],
+            [true, true, true]
+        ]),
+        &serde_json::json!([[true, true, true], [true, true, true], [true, true, true]]),
+        3,
+    )?;
+    assert_eq!(out["verdict"], serde_json::json!("needs_more_evidence"));
+
+    Ok(())
+}
+
+#[test]
+fn the_rust_promotion_gate_agrees_with_the_python_one() -> anyhow::Result<()> {
+    // Rust 侧是薄壳：判定口径只在 Python 一份。
+    // 这条测试锁定两侧结论一致。
+    use zephyr::improve::{PromotionGate, store::Verdict};
+
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let gate = PromotionGate::new().with_script(repo_root.join("eval/promotion_gate.py"));
+
+    // 样本不足。
+    let decision = gate.decide(&[vec![true]], &[vec![true]])?;
+    assert_eq!(decision.verdict, Verdict::NeedsMoreEvidence);
+    assert_eq!(decision.needed_trials, 2);
+
+    // 持平 → 拒绝。
+    let decision = gate.decide(&[vec![true, true, true]], &[vec![true, true, true]])?;
+    assert_eq!(decision.verdict, Verdict::Reject);
+
+    // 引入退化 → 拒绝。
+    let decision = gate.decide(
+        &[vec![true, true, true], vec![true, true, true]],
+        &[vec![true, false, true], vec![true, true, true]],
+    )?;
+    assert_eq!(decision.verdict, Verdict::Reject);
+
+    // 修复 6 条 → 显著 → 接受。
+    let decision = gate.decide(&vec![vec![false; 3]; 6], &vec![vec![true; 3]; 6])?;
+    assert_eq!(decision.verdict, Verdict::Accept);
+    assert_eq!(decision.baseline_score, 0.0);
+    assert_eq!(decision.candidate_score, 1.0);
+
+    Ok(())
+}

@@ -48,8 +48,10 @@ use serde::{Deserialize, Serialize};
 use crate::improve::{
     evidence::Evidence,
     feedback::{FeedbackError, FeedbackResult, FeedbackRunner},
+    gate::{PromotionDecision, PromotionGate},
     proposal::{ProposalError, ProposalGenerator},
-    store::{ImprovementStore, Verdict},
+    replay::{ReplayRunner, replay_to_evidence},
+    store::{EvaluationRecord, ImprovementStore, Verdict},
     target::EditableTarget,
 };
 
@@ -75,10 +77,16 @@ pub struct ImprovementCycle {
     store: std::sync::Arc<ImprovementStore>,
     generator: ProposalGenerator,
     feedback: FeedbackRunner,
+    /// 回放器——用候选提示词真的跑一遍。
+    ///
+    /// 为 `None` 时跳过回放，直接拿历史证据去判定。
+    /// 那样得到的结论**与候选提示词无关**，所以它只适合调试，
+    /// 不适合做提升决策。
+    replay: Option<ReplayRunner>,
 }
 
 impl ImprovementCycle {
-    /// 组装改进循环。
+    /// 组装改进循环（不回放）。
     pub fn new(
         store: std::sync::Arc<ImprovementStore>,
         generator: ProposalGenerator,
@@ -88,6 +96,24 @@ impl ImprovementCycle {
             store,
             generator,
             feedback,
+            replay: None,
+        }
+    }
+
+    /// 组装改进循环（带回放）。
+    ///
+    /// **这是唯一有意义的组装方式**——没有回放就没有真正的评估。
+    pub fn with_replay(
+        store: std::sync::Arc<ImprovementStore>,
+        generator: ProposalGenerator,
+        feedback: FeedbackRunner,
+        replay: ReplayRunner,
+    ) -> Self {
+        Self {
+            store,
+            generator,
+            feedback,
+            replay: Some(replay),
         }
     }
 
@@ -134,7 +160,46 @@ impl ImprovementCycle {
         self.store.add_proposal(&proposal_id, &target, &candidate)?;
 
         // ---- Feedback ----
-        let feedback = self.feedback.evaluate(evidences, &candidate.content)?;
+        //
+        // 必须**回放**出候选的新轨迹，再拿新轨迹去判定。
+        //
+        // 直接拿历史证据去判定是错的：历史轨迹里的工具调用是
+        // 已经发生的事实，重新判定它与候选提示词完全无关——
+        // 那样得到的结论无法区分好候选与坏候选。
+        let judged_cases = match &self.replay {
+            Some(replay) => {
+                let replays = replay.replay_all(evidences, &candidate.content).await?;
+                evidences
+                    .iter()
+                    .zip(replays.iter())
+                    .map(|(evidence, result)| replay_to_evidence(evidence, result))
+                    .collect::<Vec<_>>()
+            }
+            None => {
+                tracing::warn!(
+                    "no replay runner configured; judging historical traces instead of \
+                     fresh candidate runs — the verdict will not depend on the candidate"
+                );
+                evidences
+                    .iter()
+                    .map(|evidence| {
+                        serde_json::json!({
+                            "id": evidence.id,
+                            "agent_name": evidence.agent_name,
+                            "input": evidence.input,
+                            "tools_called": evidence.tools_called,
+                            "expected_tools": evidence.expected_tools,
+                            "expected_tool_arguments": evidence.expected_tool_arguments,
+                            "actual_output": evidence.actual_output,
+                            "success_criteria": evidence.success_criteria,
+                            "source_trace_id": evidence.source_trace_id,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        let feedback = self.feedback.evaluate(&judged_cases, &candidate.content)?;
 
         let record = self.feedback.to_evaluation_record(
             &proposal_id,
@@ -169,6 +234,145 @@ impl ImprovementCycle {
             reason,
         })
     }
+
+    /// 跑一轮改进，并**用 promotion 门槛**判定是否生效。
+    ///
+    /// # 与 [`Self::run`] 的区别
+    ///
+    /// [`Self::run`] 只做单次评估——"这一次跑对了没有"。
+    /// 那不足以支撑自动提升：agent 是非确定性系统，单次通过可能只是运气。
+    ///
+    /// 本方法跑**多轮**，把每条用例的多次运行结果交给 promotion 门槛，
+    /// 由门槛给出三档结论：
+    ///
+    /// - `Accept`——证据充分，确实更好；
+    /// - `NeedsMoreEvidence`——样本不足，**明确承认不知道**；
+    /// - `Reject`——没带来改进或引入了退化。
+    ///
+    /// # 参数
+    ///
+    /// - `evidences`：失败证据。
+    /// - `current_instructions`：被改进 agent 当前的提示词。
+    /// - `rounds`：每条用例跑几次。低于门槛的 `min_trials` 会得到
+    ///   `NeedsMoreEvidence`。
+    /// - `auto_promote`：门槛判定为 `Accept` 时是否自动提升。
+    ///
+    /// # 基线怎么来
+    ///
+    /// 基线用**当前生效的提示词**跑同样的轮次。基线与候选跑的是
+    /// 同一批用例，因此可以做配对比较——这正是 McNemar 检验的前提。
+    pub async fn run_gated(
+        &self,
+        evidences: &[Evidence],
+        current_instructions: &str,
+        rounds: usize,
+        auto_promote: bool,
+    ) -> Result<GatedOutcome, ImprovementError> {
+        if evidences.is_empty() {
+            return Ok(GatedOutcome {
+                proposal_id: None,
+                decision: None,
+                promoted: false,
+                reason: "没有证据，跳过本轮改进".to_owned(),
+            });
+        }
+
+        let Some(replay) = &self.replay else {
+            return Err(ImprovementError::MissingReplay);
+        };
+
+        // ---- Proposal ----
+        let (target, candidate) = self
+            .generator
+            .propose(evidences, current_instructions)
+            .await?;
+
+        let proposal_id = new_proposal_id(&target);
+        self.store.add_proposal(&proposal_id, &target, &candidate)?;
+
+        // ---- 多轮回放：基线与候选 ----
+        //
+        // 基线用当前生效的提示词，候选用提案的提示词。
+        // 两者跑的是同一批用例，因此可以配对比较。
+        let mut baseline_runs: Vec<Vec<bool>> = vec![Vec::new(); evidences.len()];
+        let mut candidate_runs: Vec<Vec<bool>> = vec![Vec::new(); evidences.len()];
+
+        for round in 0..rounds {
+            // 基线。
+            let baseline_replays = replay.replay_all(evidences, current_instructions).await?;
+            for (index, result) in baseline_replays.iter().enumerate() {
+                baseline_runs[index].push(result.success);
+            }
+
+            // 候选。
+            let candidate_replays = replay.replay_all(evidences, &candidate.content).await?;
+            for (index, result) in candidate_replays.iter().enumerate() {
+                candidate_runs[index].push(result.success);
+            }
+
+            tracing::debug!("improvement round {round} done");
+        }
+
+        // ---- Promotion 门槛 ----
+        let gate = PromotionGate::new();
+        let decision = gate.decide(&baseline_runs, &candidate_runs)?;
+
+        let record = EvaluationRecord {
+            proposal_id: proposal_id.clone(),
+            run_id: proposal_id.clone(),
+            metric_name: "promotion_gate".to_owned(),
+            metric_value: decision.candidate_score,
+            baseline_value: Some(decision.baseline_score),
+            verdict: decision.verdict,
+            evidence_ref: evidences.first().map(|e| e.id.clone()),
+            evaluated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.store.add_evaluation(&record)?;
+
+        // ---- Optimization ----
+        let promoted = if auto_promote && decision.verdict == Verdict::Accept {
+            self.store.promote(&proposal_id)?;
+            true
+        } else {
+            false
+        };
+
+        let reason = match (decision.verdict, promoted) {
+            (Verdict::Accept, true) => format!("门槛通过，已提升：{}", decision.reason),
+            (Verdict::Accept, false) => format!(
+                "门槛通过，但未自动提升（采纳与否应由人决定）：{}",
+                decision.reason
+            ),
+            (Verdict::NeedsMoreEvidence, _) => format!(
+                "证据不足，需要再攒 {} 次：{}",
+                decision.needed_trials, decision.reason
+            ),
+            (Verdict::Reject, _) => format!("门槛拒绝：{}", decision.reason),
+            // `Rollback` 是**回滚**的结论，不是提升的结论——
+            // 它由 `store::rollback_to` 产生，不会出现在这里。
+            (Verdict::Rollback, _) => "判定为回滚".to_owned(),
+        };
+
+        Ok(GatedOutcome {
+            proposal_id: Some(proposal_id),
+            decision: Some(decision),
+            promoted,
+            reason,
+        })
+    }
+}
+
+/// 带 promotion 门槛的改进结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GatedOutcome {
+    /// 提案 id。
+    pub proposal_id: Option<String>,
+    /// 门槛判定。
+    pub decision: Option<PromotionDecision>,
+    /// 是否提升了新版本。
+    pub promoted: bool,
+    /// 说明。
+    pub reason: String,
 }
 
 /// 改进循环的错误。
@@ -178,8 +382,18 @@ pub enum ImprovementError {
     Proposal(#[from] ProposalError),
     #[error(transparent)]
     Feedback(#[from] FeedbackError),
+    #[error(transparent)]
+    Gate(#[from] crate::improve::gate::GateError),
     #[error("improvement store error: {0:#}")]
     Store(#[from] anyhow::Error),
+    /// 缺少回放器。
+    ///
+    /// promotion 门槛**必须**基于回放结果——没有回放就没有真正的评估，
+    /// 门槛会变成永远亮的红灯。
+    #[error(
+        "promotion gating requires a replay runner; build the cycle with ImprovementCycle::with_replay"
+    )]
+    MissingReplay,
 }
 
 /// 生成一个提案 id。

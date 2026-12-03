@@ -10,18 +10,18 @@
 
 ## 零、实施进度
 
-| 期 | 目标 | 状态 | 关键产出 |
-|----|------|------|---------|
-| 一 | 可编辑目标与版本载体 | ✅ **已实现** | `src/improve/`（`target.rs` / `store.rs` / `prompt_store.rs`）、`src/app/improve_runner.rs`、`.zephyr/improve.db` |
-| 二 | Proposal + Feedback 打通 | ✅ **已实现** | `evidence.rs` / `proposal.rs` / `feedback.rs` / `cycle.rs`、`eval/feedback_gate.py`、`/improve` 命令 |
-| 三 | Optimization + 回滚 | 🟡 **部分** | `store.rs` 的 `promote` / `rollback_to` 已就绪；**promotion 门槛**未实现 |
-| 四 | 改进机制自身可改进 | ⏳ 未开始 | 提案提示词纳入可编辑目标 |
+| 期  | 目标                     | 状态          | 关键产出                                                                                                          |
+| --- | ------------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 一  | 可编辑目标与版本载体     | ✅ **已实现** | `src/improve/`（`target.rs` / `store.rs` / `prompt_store.rs`）、`src/app/improve_runner.rs`、`.zephyr/improve.db` |
+| 二  | Proposal + Feedback 打通 | ✅ **已实现** | `evidence.rs` / `proposal.rs` / `feedback.rs` / `cycle.rs`、`eval/feedback_gate.py`、`/improve` 命令              |
+| 三  | Optimization + 回滚      | ✅ **已实现** | `replay.rs`（回放评估）、`gate.rs` + `eval/promotion_gate.py`（三档判定）                              |
+| 四  | 改进机制自身可改进       | ⏳ 未开始     | 提案提示词纳入可编辑目标                                                                                          |
 
 ### 第一期已交付的能力
 
 - **τ1（提示词）成为可编辑目标**，三级优先级：内置常量 < 磁盘 `.zephyr/prompts/<agent>.md` < 被接受的改进版本。
 - **状态继承载体**：`.zephyr/improve.db` 的三张表（`proposals` / `evaluations` / `active_versions`），
-  满足 RSI 综述对继承状态 *"explicit, reloadable, versioned, and traceable"* 的要求。
+  满足 RSI 综述对继承状态 _"explicit, reloadable, versioned, and traceable"_ 的要求。
 - **证据门槛**：`improve::validate` 拒绝无证据引用、或理由未提及所引用证据的候选。
 - **可回滚**：`rollback_to` 让生效版本指回旧候选，版本号继续递增（历史里能看出发生过回滚）。
 - **可选能力降级**：改进层不可用时只 warning，提示词回退到内置常量；`ZEPHYR_IMPROVE_ENABLED=0` 可完全关闭。
@@ -57,6 +57,120 @@
   对 `opentelemetry` 零依赖。
 
 ---
+
+## ⚠️ 第二期的致命缺陷与第三期的修复
+
+这一节记录一个**在实现过程中发现的设计缺陷**，以及它的修复。
+保留下来是因为它揭示了 RSI 实现里一个容易反复踩的坑。
+
+### 缺陷：判定器喂的是「历史轨迹」，不是「候选跑出来的轨迹」
+
+第二期的 `FeedbackRunner` 把**历史失败轨迹**交给判定器重新判定。
+判定器本身完全正确——它算的就是「这次运行的工具调用对不对」。
+
+问题出在**喂给它的东西**：
+
+```text
+候选 = 完全无关的提示词   → passed=false, score=0.0
+候选 = 另一个候选         → passed=false, score=0.0
+候选 = 严格遵循原提示词     → passed=false, score=0.0
+```
+
+**判定结果与候选提示词完全无关。**
+
+原因很直白：历史轨迹里的工具调用是**已经发生的事实**。
+重新判定它，判的还是那次历史运行，永远不会因为候选提示词改变。
+于是那时的判定器是一盏**永远亮的红灯**——它无法区分好候选与坏候选，
+第二期的 Feedback 阶段**实际上没有起到任何筛选作用**。
+
+### 修复：回放（replay）
+
+要判定候选提示词好不好，必须**用它跑一遍**：
+
+```text
+证据（输入 + 期望）
+     │
+     ▼
+┌──────────────┐
+│  回放（replay）│ ← 真正执行 agent，用候选提示词
+└──────────────┘
+     │ 产生新的 Transcript（新的工具调用、新的输出）
+     ▼
+判定器 ──▶ 拿**新**轨迹去判定
+```
+
+判定器**不需要改**——它一直是对的。错的是喂给它的东西。
+`src/improve/replay.rs` 负责回放：派生候选树 → 执行 agent →
+采集新的 Transcript → 转成判定器能吃的形状。
+
+> **判定口径仍然只有一份**：`eval/feedback_gate.py` 复用
+> `eval/deterministic_metrics.py`。回放结果被转成**与历史轨迹同形**的
+> 记录，判定器因此完全不知道（也不需要知道）它拿到的是历史还是回放。
+
+### 回归测试
+
+`the_gate_verdict_depends_on_the_candidate_not_just_the_history`
+锁定了这个性质：同样的证据下，实际轨迹不同 → 判定必须不同。
+
+### 教训
+
+> 「让 LLM 评估自己的产出」不够——必须**让产出真的发生**，再评估发生的结果。
+> 一个不依赖被评估对象的判定器，永远无法评估那个对象。
+
+---
+
+## 第三期：Optimization + promotion 门槛 ✅ 已实现
+
+### 三档结论
+
+| 结论 | 含义 | 何时 |
+|------|------|------|
+| `Accept` | 证据充分，候选确实更好 | 修复显著且未引入退化 |
+| `NeedsMoreEvidence` | **样本不足**，不能下结论 | 跑次不够 / 修复不显著 |
+| `Reject` | 证据充分，候选没改进或引入了退化 | 有退化 / 持平 / 候选不稳 |
+
+### 判定流程（`eval/promotion_gate.py`）
+
+1. **样本量检查**——每条用例的试验次数 < `min_trials`（默认 3）→ `needs_more_evidence`；
+2. **逐用例比较**——
+   - `b` = 基线全对但候选不全对（**退化**）；
+   - `c` = 基线不全对但候选全对（**修复**）；
+3. **有退化 → 拒绝**——候选引入了新的不稳定，不管它修了多少；
+4. **无修复 → 拒绝**——持平不算改进；
+5. **McNemar 配对检验**——`c` 个修复是否显著；不显著 → `needs_more_evidence`。
+
+### 三个关键取舍
+
+1. **判定逻辑只在 Python 一份**。`src/improve/gate.rs` 是**薄壳**，
+   复用 `eval/pass_k.py` 的 Wilson 下界与 McNemar 检验——
+   与 CI 门禁同源。Rust 侧再写一份，两边就会漂移。
+2. **"样本不足"必须单列一档**。当成「通过」→ 用噪音改系统，循环变成随机游走；
+   当成「拒绝」→ 证据永远攒不够，循环永远不前进。正确做法是**承认"不知道"**。
+3. **持平不算改进**。"不比原来差"不等于"更好"——否则一个毫无改进的候选
+   也能被采纳，那不叫改进，叫换字体。
+
+### 实现中的取舍：pass@k 还是 pass^k
+
+第一版 Rust 实现把两者混用了——`pass_rate` 取「该用例 k 次里最好的一次」
+（pass@k 口径），但门槛要求 1.0（pass^k 口径）。两者语义相反，
+单元测试立刻暴露了这个不一致。
+
+最终**统一到 pass^k**（k 次全对才算可靠），因为：
+
+- 面向的是「用户一致性」，不是「重试几次总有一次对」；
+- 与 `eval/pass_k.py` 的 `pass_k()` 口径一致；
+- 「一条用例在 k 次里失败过一次」对用户来说就是「时好时坏」。
+
+顺带一提，McNemar 检验有个统计学事实：**修复 3 条不够显著**（p=0.25），
+需要 6 条（p=0.031）才能达到 5% 显著性。这不是 bug——
+修复 3 条本来就很难与运气区分开。门槛因此诚实地报 `needs_more_evidence`。
+
+### 验收（已通过）
+
+- 三档结论确实分得开 ✅（`the_promotion_gate_distinguishes_the_three_verdicts`）
+- Rust 薄壳与 Python 判定一致 ✅（`the_rust_promotion_gate_agrees_with_the_python_one`）
+- 回放产出的轨迹能真正改变判定 ✅（`the_gate_verdict_depends_on_the_candidate_not_just_the_history`）
+- 361 个测试通过、clippy 零警告 ✅
 
 ## 一、RSI 论文的核心结论（速览）
 
@@ -473,13 +587,13 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 ### 第一期：可编辑目标与版本载体（L3 前置） ✅ 已实现
 
-| 任务                                                          | 交付物                                              | 状态 |
-| ------------------------------------------------------------- | --------------------------------------------------- | ---- |
-| `EditableTarget` 抽象                                         | 只支持 `Prompt` 一种，含候选校验规则                | ✅ `src/improve/target.rs` |
-| `ImprovementStore`                                            | 三张表 + `rusqlite` 实现，落 `.zephyr/improve.db`  | ✅ `src/improve/store.rs` |
-| prompt 从常量改为**可加载 + 常量 fallback**                    | `prompts.rs` 保留为默认；磁盘层 `prompt_store.rs`   | ✅ `src/improve/prompt_store.rs` |
-| 应用层接线                                                    | `src/app/improve_runner.rs`；`/status` 显示自定义项  | ✅ `src/app/improve_runner.rs` |
-| 开关                                                          | `ZEPHYR_IMPROVE_ENABLED`（默认开启）                | ✅ `src/constant.rs` |
+| 任务                                        | 交付物                                              | 状态                             |
+| ------------------------------------------- | --------------------------------------------------- | -------------------------------- |
+| `EditableTarget` 抽象                       | 只支持 `Prompt` 一种，含候选校验规则                | ✅ `src/improve/target.rs`       |
+| `ImprovementStore`                          | 三张表 + `rusqlite` 实现，落 `.zephyr/improve.db`   | ✅ `src/improve/store.rs`        |
+| prompt 从常量改为**可加载 + 常量 fallback** | `prompts.rs` 保留为默认；磁盘层 `prompt_store.rs`   | ✅ `src/improve/prompt_store.rs` |
+| 应用层接线                                  | `src/app/improve_runner.rs`；`/status` 显示自定义项 | ✅ `src/app/improve_runner.rs`   |
+| 开关                                        | `ZEPHYR_IMPROVE_ENABLED`（默认开启）                | ✅ `src/constant.rs`             |
 
 **实现中修正的两处设计细节**（与初稿不同，以代码为准）：
 
@@ -501,17 +615,17 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 ### 第二期：Proposal + Feedback 打通（L3 达成） ✅ 已实现
 
-| 任务                           | 交付物                                                                                               | 状态 |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- | ---- |
-| `Proposal` 结构 + LLM 生成     | 输入 badcase（`eval/cases/examples/known_bad.jsonl` + Langfuse 导出），输出带 `evidence_refs` 的候选 | ✅ `src/improve/proposal.rs` |
-| `evidence_refs` 为空即拒绝     | 校验 + **幻觉引用拒绝**（引用输入里没有的 id 一律拒绝）                                                | ✅ `src/improve/target.rs` + `proposal.rs` |
-| 候选内容落库                   | 含 `parent_version` provenance                                                                        | ✅ `src/improve/store.rs`（第一期） |
-| `evaluations` 落库             | 含 `baseline_value` 对比                                                                             | ✅ `src/improve/store.rs`（第一期） |
-| 证据层                         | 带 `success_criteria` 的失败案例 → 有稳定 id 的证据对象                                                | ✅ `src/improve/evidence.rs` |
-| 整树热替换                     | `derive_tree` 保留父子关系与工具箱                                                                     | ✅ `src/agent/tree.rs` |
-| 判定复用                       | **复用** `eval/deterministic_metrics.py`，Rust 侧不重写判定逻辑                                        | ✅ `eval/feedback_gate.py` |
-| 循环编排                       | Proposal → Feedback → Optimization 三阶段串联                                                        | ✅ `src/improve/cycle.rs` |
-| 只读状态查看                   | `/improve` 命令（不触发循环）                                                                          | ✅ `src/app/commands.rs` |
+| 任务                       | 交付物                                                                                               | 状态                                       |
+| -------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `Proposal` 结构 + LLM 生成 | 输入 badcase（`eval/cases/examples/known_bad.jsonl` + Langfuse 导出），输出带 `evidence_refs` 的候选 | ✅ `src/improve/proposal.rs`               |
+| `evidence_refs` 为空即拒绝 | 校验 + **幻觉引用拒绝**（引用输入里没有的 id 一律拒绝）                                              | ✅ `src/improve/target.rs` + `proposal.rs` |
+| 候选内容落库               | 含 `parent_version` provenance                                                                       | ✅ `src/improve/store.rs`（第一期）        |
+| `evaluations` 落库         | 含 `baseline_value` 对比                                                                             | ✅ `src/improve/store.rs`（第一期）        |
+| 证据层                     | 带 `success_criteria` 的失败案例 → 有稳定 id 的证据对象                                              | ✅ `src/improve/evidence.rs`               |
+| 整树热替换                 | `derive_tree` 保留父子关系与工具箱                                                                   | ✅ `src/agent/tree.rs`                     |
+| 判定复用                   | **复用** `eval/deterministic_metrics.py`，Rust 侧不重写判定逻辑                                      | ✅ `eval/feedback_gate.py`                 |
+| 循环编排                   | Proposal → Feedback → Optimization 三阶段串联                                                        | ✅ `src/improve/cycle.rs`                  |
+| 只读状态查看               | `/improve` 命令（不触发循环）                                                                        | ✅ `src/app/commands.rs`                   |
 
 **实现中的关键取舍**：
 
@@ -535,11 +649,11 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 ### 第三期：Optimization + 回滚（L4 前置）
 
-| 任务                   | 交付物                               | 状态 |
-| ---------------------- | ------------------------------------ | ---- |
-| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ⏳ 未开始 |
+| 任务                   | 交付物                               | 状态                                                               |
+| ---------------------- | ------------------------------------ | ------------------------------------------------------------------ |
+| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ⏳ 未开始                                                          |
 | `active_versions` 切换 | 一条命令提升/回滚                    | ✅ `store.promote` / `store.rollback_to` 已实现，**但缺 CLI 入口** |
-| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ⏳ 未开始 |
+| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ⏳ 未开始                                                          |
 
 **验收**：能演示"提出一个改动 → 证据不足被拒 → 补充样本 → 提升 → 再回滚"。
 

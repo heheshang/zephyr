@@ -58,6 +58,14 @@
   - **候选提示词必须整树替换**：`src/agent/tree.rs::derive_tree` 保留父子关系与工具箱/模型/步数/callback（变量隔离）。只替换根节点会得到**断链的树**——子 agent 消失、转移能力静默失效，这类 bug 编译与测试都通过、运行时才显形。
   - `Agent::toolbox()` 改返回 `Arc<ToolBox>`（原为 `&ToolBox`），让派生树与基线**共享**同一工具箱。
   - `/improve` 命令**只读**（展示生效版本与证据数量），**不触发**改进循环——改进要调 LLM、要跑评估，不该被随手敲的命令触发。
+- **RSI 第三期**（`src/improve/replay.rs` + `src/improve/gate.rs` + `eval/promotion_gate.py`）：
+  - ⚠️ **第二期的致命缺陷（已修复）**：`FeedbackRunner` 曾把**历史失败轨迹**直接喂给判定器，而历史轨迹里的工具调用是**已发生的事实**，重新判定它与候选提示词**完全无关**——判定结果恒为 `passed=false, score=0.0`，等于一盏**永远亮的红灯**，Feedback 阶段形同虚设。修复靠**回放**（`replay.rs`）：用候选提示词**真的跑一遍** agent，采集新的 Transcript 再判定。判定器本身一直是对的，错的是喂给它的东西。回归测试 `the_gate_verdict_depends_on_the_candidate_not_just_the_history` 锁定该性质。
+  - **回放必须整树派生**（`derive_tree`），只换目标 agent 的 instructions，工具箱/模型/步数/callback 全部继承——否则差异会混入别的东西，指标不可比。
+  - **promotion 门槛三档**（`eval/promotion_gate.py`，复用 `eval/pass_k.py` 的 Wilson 下界与 McNemar 配对检验）：`accept` / `needs_more_evidence` / `reject`。判定顺序：样本量不足 → `needs_more_evidence`；候选引入退化 → `reject`；持平（无修复）→ `reject`（"不比原来差"≠"更好"）；修复数经 McNemar 不显著 → `needs_more_evidence`。
+  - **「样本不足」必须单列一档**：当成「通过」→ 用噪音改系统，循环变成随机游走；当成「拒绝」→ 证据永远攒不够，循环永远不前进。正确做法是**明确承认"不知道"**。
+  - **统一到 pass^k 口径**（k 次全对才算可靠），不是 pass@k（k 次里好一次）。面向用户一致性，与 `pass_k.py` 的 `pass_k()` 一致；"一条用例在 k 次里失败过一次"对用户就是"时好时坏"。
+  - **McNemar 的统计学事实**：修复 3 条不够显著（p=0.25），需 6 条（p=0.031）才达 5% 显著性。这不是 bug——修复 3 条本就难与运气区分，门槛因此诚实报 `needs_more_evidence`。
+  - `src/improve/gate.rs` 是**薄壳**（只编排调用 + 解析 + 落库），判定逻辑只在 Python 一份，与 CI 门禁同源，避免"改进说显著、CI 说没证据"。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。
