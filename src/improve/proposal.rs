@@ -83,16 +83,42 @@ pub enum ProposalError {
 }
 
 /// 提案生成器。
+///
+/// `Clone` 是为了对照实验：基线循环与候选循环要并存。
+#[derive(Clone)]
 pub struct ProposalGenerator {
     model: String,
+    /// 提案提示词模板。
+    ///
+    /// 默认是 [`crate::improve::meta::DEFAULT_PROPOSAL_PROMPT`]。
+    /// 第四期允许用**被接受的元改进**替换它——这就是 \(P_k\) 可编辑。
+    template: String,
 }
 
 impl ProposalGenerator {
-    /// 用一个 chat 模型构造。
+    /// 用一个 chat 模型构造（使用默认提案提示词）。
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
+            template: crate::improve::meta::DEFAULT_PROPOSAL_PROMPT.to_owned(),
         }
+    }
+
+    /// 替换提案提示词模板。
+    ///
+    /// # 这是第四期的入口
+    ///
+    /// 模板里可以用 `{evidence_text}` 与 `{current_instructions}` 两个占位符。
+    /// 模板来自**被接受的元改进**时，改进机制本身就变了——
+    /// 这正是 \(\Phi_k\) 里 \(P_k\) 的变化。
+    pub fn with_template(mut self, template: impl Into<String>) -> Self {
+        self.template = template.into();
+        self
+    }
+
+    /// 当前使用的模板。
+    pub fn template(&self) -> &str {
+        &self.template
     }
 
     /// 基于证据生成一个候选改动。
@@ -131,7 +157,7 @@ impl ProposalGenerator {
             return Err(ProposalError::Unattributable);
         }
 
-        let prompt = build_prompt(evidences, current_instructions);
+        let prompt = build_prompt(evidences, current_instructions, &self.template);
         let raw: RawProposal = ask(&self.model, &prompt).await?;
 
         // 证据引用必须真实存在——模型幻觉出一个 id 就是在作弊。
@@ -171,37 +197,27 @@ impl ProposalGenerator {
 /// **当前提示词放在证据之后**是有意的：先看"错在哪"，
 /// 再看"原来是怎么说的"，模型更容易提出针对性的改动，
 /// 而不是脱离现状重写。
-fn build_prompt(evidences: &[Evidence], current_instructions: &str) -> String {
+///
+/// # 模板可替换
+///
+/// `template` 是提案提示词的模板（含 `{evidence_text}` 与
+/// `{current_instructions}` 两个占位符）。传入 [`crate::improve::meta::DEFAULT_PROPOSAL_PROMPT`]
+/// 即为默认行为；传入**被接受的元改进**即为第四期的行为。
+///
+/// # 模板里的占位符
+///
+/// - `{evidence_text}`——渲染好的证据块；
+/// - `{current_instructions}`——当前提示词全文。
+///
+/// 缺少占位符不会 panic——`format!` 会把不认识的占位符原样留下。
+/// 这对元改进是**刻意的**：一个改坏了的模板，最坏结果是提案质量下降，
+/// 而不是一个 panic 把整个改进循环搞崩。
+fn build_prompt(evidences: &[Evidence], current_instructions: &str, template: &str) -> String {
     let evidence_text = render_evidences(evidences);
 
-    format!(
-        r#"你是一个 agent 系统的改进者。你的任务是：根据失败证据，为出错的 agent 提出一份**系统提示词**的修改方案。
-
-# 失败证据
-
-{evidence_text}
-
-# 当前系统提示词
-
-```text
-{current_instructions}
-```
-
-# 要求
-
-1. 分析这些失败案例的**共同根因**——不是逐个案例打补丁，而是找到提示词里
-   缺失或含糊的规则。
-2. 给出修改后的**完整系统提示词**（不是 diff，是可直接使用的全文）。
-3. `rationale` 必须明确说明：改动的哪一条规则，能防止上面哪个证据里的失败。
-   **必须原样提到至少一个证据 id**（例如 `known-bad:calculator-wrong-operator`）。
-4. `evidence_refs` 必须只包含上面证据里真实出现过的 id。
-5. 修改要**克制**：只加必要的规则，不要重写整个提示词的风格。
-   过度的提示词会挤占上下文，还可能让 agent 在别的场景下行为退化。
-6. 保留当前提示词里仍然有效的规则，不要因为修一个错误就删掉别的约束。
-"#,
-        evidence_text = evidence_text,
-        current_instructions = current_instructions,
-    )
+    template
+        .replace("{evidence_text}", &evidence_text)
+        .replace("{current_instructions}", current_instructions)
 }
 
 #[cfg(test)]
@@ -226,7 +242,11 @@ mod tests {
     #[test]
     fn the_prompt_contains_evidence_current_prompt_and_requirements() {
         let evidences = vec![evidence("known-bad:x", "math")];
-        let prompt = build_prompt(&evidences, "你是数学专家。");
+        let prompt = build_prompt(
+            &evidences,
+            "你是数学专家。",
+            crate::improve::meta::DEFAULT_PROPOSAL_PROMPT,
+        );
 
         assert!(prompt.contains("known-bad:x"));
         assert!(prompt.contains("你是数学专家。"));
@@ -238,7 +258,11 @@ mod tests {
     fn the_prompt_shows_the_current_instructions_after_the_evidence() {
         // 先看错误、再看现状——顺序影响提案质量。
         let evidences = vec![evidence("known-bad:x", "math")];
-        let prompt = build_prompt(&evidences, "MARKER");
+        let prompt = build_prompt(
+            &evidences,
+            "MARKER",
+            crate::improve::meta::DEFAULT_PROPOSAL_PROMPT,
+        );
 
         let evidence_at = prompt.find("known-bad:x").expect("evidence present");
         let current_at = prompt.find("MARKER").expect("current prompt present");

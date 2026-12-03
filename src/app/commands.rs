@@ -256,5 +256,29 @@ fn print_improve() -> anyhow::Result<()> {
             "(缺失——无法做 promotion 门槛判定)"
         }
     );
+
+    // 元改进（第四期）：改进机制自身的生效状态。
+    if let Some(meta_store) =
+        crate::app::improve_runner::open_meta_store(crate::constant::IMPROVE_DB)
+    {
+        println!("\n== 改进机制自身 ==");
+        for (label, target) in [
+            (
+                "提案提示词",
+                crate::improve::MetaTarget::proposal_prompt("default"),
+            ),
+            ("预算轮数", crate::improve::MetaTarget::budget("default")),
+        ] {
+            match meta_store.active_version(&target)? {
+                Some(active) => println!(
+                    "  {label}: 第 {} 版（提案 {}，生效于 {}）",
+                    active.version, active.proposal_id, active.activated_at
+                ),
+                None => println!("  {label}: 使用内置默认值"),
+            }
+        }
+        println!("  元改进一律需人工确认——改进机制不能自己给自己发奖牌。");
+    }
+
     Ok(())
 }

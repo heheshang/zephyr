@@ -86,6 +86,7 @@ pub struct ReplayToolCall {
 /// 回放用的 agent 树由**基线树**派生，只替换目标 agent 的 instructions。
 /// 工具箱、模型、步数、callback 全部继承——否则差异会混入别的东西，
 /// 指标就不可比了。
+#[derive(Clone)]
 pub struct ReplayRunner {
     /// 基线 agent 树（根节点）。
     baseline_root: Arc<Agent>,

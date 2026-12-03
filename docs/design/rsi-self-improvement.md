@@ -15,7 +15,7 @@
 | 一  | 可编辑目标与版本载体     | ✅ **已实现** | `src/improve/`（`target.rs` / `store.rs` / `prompt_store.rs`）、`src/app/improve_runner.rs`、`.zephyr/improve.db` |
 | 二  | Proposal + Feedback 打通 | ✅ **已实现** | `evidence.rs` / `proposal.rs` / `feedback.rs` / `cycle.rs`、`eval/feedback_gate.py`、`/improve` 命令              |
 | 三  | Optimization + 回滚      | ✅ **已实现** | `replay.rs`（回放评估）、`gate.rs` + `eval/promotion_gate.py`（三档判定）                              |
-| 四  | 改进机制自身可改进       | ⏳ 未开始     | 提案提示词纳入可编辑目标                                                                                          |
+| 四  | 改进机制自身可改进       | ✅ **已实现** | `meta.rs` / `meta_store.rs` / `meta_cycle.rs`、`meta_prompt.txt`、`resolve_meta`                          |
 
 ### 第一期已交付的能力
 
@@ -657,21 +657,100 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 **验收**：能演示"提出一个改动 → 证据不足被拒 → 补充样本 → 提升 → 再回滚"。
 
-### 第四期：改进机制自身可改进（L4 → L5 前置）
+### 第四期：改进机制自身可改进（L4） ✅ 已实现
 
 这是最难也最有价值的一期。RSI 综述的判据：
 
 \[
-\Phi*k(s*{t+1}, m\_{t+1}) \neq \Phi_k(s_t, m_t), \quad \Phi_k = (P_k, E_k, V_k, U_k, B_k)
+\Phi_k(s_{t+1}, m_{t+1}) \neq \Phi_k(s_t, m_t), \quad \Phi_k = (P_k, E_k, V_k, U_k, B_k)
 \]
 
-要让 `src/improve/` 改自己，需要：
+#### 开放范围：只开放 \(P_k\) 与 \(B_k\)
 
-- **提案提示词**（\(P_k\)）本身变成可编辑目标；
-- **promotion 门槛**（\(V_k\)）本身变成可编辑目标（但必须有更高的安全门槛——改门禁的改动不能自证通过，须走人工）；
-- **预算/迭代次数**（\(B_k\)）本身变成可编辑目标。
+| 组件 | 内容 | 开放？ | 理由 |
+|------|------|--------|------|
+| \(P_k\) | 提案提示词 | ✅ | 低风险：改坏了最坏是"提案质量下降" |
+| \(B_k\) | 预算（轮数） | ✅ | 低风险：改坏了最坏是"多花点钱" |
+| \(V_k\) | promotion 门槛 | ❌ | **高风险**：改门槛 = 改裁判 |
+| \(E_k\) | 执行环境 | ❌ | 高风险：改环境 = 改实验条件 |
+| \(U_k\) | 更新策略 | ❌ | 高风险：改策略 = 改"接受什么" |
 
-建议：**只开放 \(P_k\) 与 \(B_k\)**（低风险），\(V_k\) 保持人工门控（高风险）。这是有界递归（L4）的合理边界。
+> **改门槛绝不能自证通过。** 如果 \(V_k\) 可以自己改自己，
+> 那么"改进循环通过了门槛"这句话就失去意义——裁判可以自己给自己发奖牌。
+> 这不是风险管理，是**逻辑必然**。
+
+实现上，`MetaTargetKind` 只有两个变体，**没有门槛**——
+`MetaTargetKind::from_str("meta.promotion_gate")` 返回 `None`，
+这被集成测试 `the_gate_target_cannot_be_edited_through_the_meta_layer` 锁定。
+
+#### 元改进必须跑过普通改进才能评估
+
+这是本期的核心约束。「提案机制变好了」意味着：
+**用新提案机制跑出来的候选，比用旧机制跑出来的更好。**
+
+```text
+元改进候选（新的提案提示词 / 预算）
+     │
+     ▼
+用它跑一整轮普通改进 ──▶ 得到候选质量指标
+     │
+     ▼
+与基线（默认提案提示词）的候选质量对比
+     │
+     ▼
+门槛判定 → 三档结论
+```
+
+没有跑过普通改进，就无从判断提案机制变好了还是变坏了。
+这意味着元改进的评估**天然昂贵**——它要跑完整轮次。
+
+#### 提案质量怎么量化
+
+用**候选的可验证性**作为代理指标，分过程与结果两层：
+
+- **过程指标**：候选是否通过 `validate`（有证据、理由提及证据）；
+- **结果指标**：候选的回放是否通过判定。
+
+**只有结果指标才能作为「机制变好了」的证据**——
+过程指标变好但结果没变好，说明只是"提案更花哨了"。
+
+#### 关键实现决策
+
+1. **元改进一律不自动生效**。
+   `MetaTargetKind::allows_auto_promote()` 对**所有**种类返回 `false`。
+   能被自动采纳的元改进，会让"改进通过了门槛"在下一轮变成
+   "改进自己声明自己通过"。
+2. **提升必须显式传 `confirmed: true`**（`MetaStore::promote`）。
+   这让"谁批准了这个改动"变成**调用点必须回答的问题**。
+3. **元状态与普通状态分表存**（`meta_proposals` / `meta_evaluations` /
+   `meta_active_versions` vs `proposals` / `evaluations` / `active_versions`）。
+   两类状态的**安全等级不同**——分开存则由**表本身**承担这个区分，
+   而不是变成一个容易漏掉的运行时判断。
+4. **预算目标不参与提案质量评估**，如实返回 `NeedsMoreEvidence`。
+   预算影响的是**成本**，需要独立的成本指标——不编数字。
+5. **非法预算回退默认值，不 clamp**。预算为 0 会让门槛永远无法下结论，
+   那不是"更保守"，是**坏了**。
+
+#### 验收（已通过）
+
+- 提案模板可替换 ✅（`the_proposal_template_can_be_replaced`）
+- 元改进未确认不得提升 ✅（`a_meta_proposal_cannot_be_promoted_without_human_confirmation`）
+- 门槛目标不可通过元层编辑 ✅（`the_gate_target_cannot_be_edited_through_the_meta_layer`）
+- 元改进跨重启生效 ✅（`an_accepted_meta_change_survives_a_restart_and_changes_the_template`）
+- 元状态与普通状态互不干扰 ✅（`meta_state_is_separate_from_regular_improvement_state`）
+- 388 个测试通过、clippy 零警告 ✅
+
+### 四期之后：还差什么才算 L5
+
+| 维度 | 当前 | L5 要求 |
+|------|------|---------|
+| 自主提案 / 实现 / 验证 | ✅ | ✅ |
+| 改进改进机制 | ✅ \(P_k, B_k\) | ✅ 全部五项 |
+| **领域泛化** | ❌ 只在 Zephyr 的用例上改进 | 改进机制能迁移到新领域 |
+
+**L5 的关键缺口是领域泛化**：当前的证据全部来自 Zephyr 自己的 badcase。
+要让改进机制泛化，需要证据源本身是可迁移的——
+这也是「建议 9：回归集升级为评测数据系统」想解决的问题。
 
 ---
 

@@ -42,7 +42,7 @@
 - callback 按**注册顺序**执行；`src/app/builder.rs` 的 `Callbacks::decorate` 已修正为先注册 `MemoryInjectionCallback`、后注册 `ContextOptimizer`（记忆注入必须计入 token 阈值），并有单元测试锁定该顺序。
 - **RSI 改进层**（`src/improve/`，分支 `feature/rsi-improve-loop`，ep20 起）：实现「可编辑目标 → 状态继承 → 提升/回滚」的骨架，是 RSI 综述里 Proposal→Feedback→Optimization 循环的落地。
   - `src/improve/target.rs`：可编辑目标抽象（**目前只支持提示词 τ1**）+ 候选校验（**强制要求证据引用，且理由中必须提及所引证据**）。
-  - `src/improve/store.rs`：状态继承载体，`.zephyr/improve.db` 三张表——`proposals`（提案 + `parent_version` provenance）/ `evaluations`（评估证据 + `baseline_value`）/ `active_versions`（当前生效版本）。满足 RSI 综述对继承状态 *explicit / reloadable / versioned / traceable* 的四项要求。
+  - `src/improve/store.rs`：状态继承载体，`.zephyr/improve.db` 三张表——`proposals`（提案 + `parent_version` provenance）/ `evaluations`（评估证据 + `baseline_value`）/ `active_versions`（当前生效版本）。满足 RSI 综述对继承状态 _explicit / reloadable / versioned / traceable_ 的四项要求。
   - `src/improve/prompt_store.rs`：提示词磁盘读写（`.zephyr/prompts/<agent>.md`）。
   - **提示词三级优先级：内置常量 < 磁盘 < 被接受的改进版本**。生效版本最高——未经评估的手工编辑**不应**覆盖有证据的继承状态，否则改进循环随时会断。
   - **依赖方向**：`src/improve/` 站在 `src/eval/` **上层**（消费者），对 `opentelemetry` 零依赖、**不自己埋点**。否则改进前后会出现两套轨迹口径，「改进到底有没有用」就永远无法回答。
@@ -66,6 +66,15 @@
   - **统一到 pass^k 口径**（k 次全对才算可靠），不是 pass@k（k 次里好一次）。面向用户一致性，与 `pass_k.py` 的 `pass_k()` 一致；"一条用例在 k 次里失败过一次"对用户就是"时好时坏"。
   - **McNemar 的统计学事实**：修复 3 条不够显著（p=0.25），需 6 条（p=0.031）才达 5% 显著性。这不是 bug——修复 3 条本就难与运气区分，门槛因此诚实报 `needs_more_evidence`。
   - `src/improve/gate.rs` 是**薄壳**（只编排调用 + 解析 + 落库），判定逻辑只在 Python 一份，与 CI 门禁同源，避免"改进说显著、CI 说没证据"。
+- **RSI 第四期**（`src/improve/meta.rs` / `meta_store.rs` / `meta_cycle.rs` + `src/improve/meta_prompt.txt`）：
+  - **只开放 \(P_k\)（提案提示词）与 \(B_k\)（预算）**，\(V_k\)（promotion 门槛）/ \(E_k\) / \(U_k\) **不开放**——改门槛 = 改裁判，裁判能自己改自己就会自己给自己发奖牌。`MetaTargetKind` 只有两个变体，`from_str("meta.promotion_gate")` 返回 `None`（有测试锁定）。
+  - **元改进一律不自动生效**：`MetaTargetKind::allows_auto_promote()` 对所有种类返回 `false`；`MetaStore::promote` 必须显式传 `confirmed: true`，让"谁批准了这个改动"成为调用点必须回答的问题。
+  - **元状态与普通状态分表存**（`meta_proposals`/`meta_evaluations`/`meta_active_versions` vs `proposals`/`evaluations`/`active_versions`），同一个 `.zephyr/improve.db` 文件内并存。两类状态安全等级不同，分表则由表本身承担区分，而非容易漏掉的运行时判断。
+  - **元改进必须跑过普通改进才能评估**：用新提案模板跑一整轮普通改进，与基线模板的候选质量对比，**只有结果指标**（回放是否通过）才能作为"机制变好了"的证据——过程指标（`validate` 是否通过）变好但结果没变好，说明只是提案更花哨了。
+  - **预算目标不参与提案质量评估**，如实返回 `NeedsMoreEvidence`（预算影响的是成本，需要独立成本指标，不编数字）。
+  - **非法预算回退默认值，不 clamp**——预算为 0 会让门槛永远无法下结论，那不是"更保守"是"坏了"。
+  - 默认提案模板从 `build_prompt` 里的内联字符串提取到 `src/improve/meta_prompt.txt`（`include_str!`），使代码基线与可替换模板共用**同一份**内容；模板占位符 `{evidence_text}` / `{current_instructions}` 缺失时不 panic（最坏是提案质量下降而非循环崩溃）。
+  - `ImprovementCycle`/`ProposalGenerator`/`FeedbackRunner`/`ReplayRunner` 都实现了 `Clone`——元改进对照实验需要基线循环与候选循环**并存**。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。

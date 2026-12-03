@@ -70,6 +70,9 @@ pub mod cycle;
 pub mod evidence;
 pub mod feedback;
 pub mod gate;
+pub mod meta;
+pub mod meta_cycle;
+pub mod meta_store;
 pub mod prompt_store;
 pub mod proposal;
 pub mod replay;
@@ -80,6 +83,11 @@ pub use cycle::{ImprovementCycle, ImprovementError, ImprovementOutcome};
 pub use evidence::{Evidence, EvidenceKind, load_all_evidence, load_evidence_file};
 pub use feedback::{FeedbackError, FeedbackResult, FeedbackRunner};
 pub use gate::{CaseOutcome, GateError, PromotionDecision, PromotionGate};
+pub use meta::{
+    DEFAULT_BUDGET_ROUNDS, DEFAULT_PROPOSAL_PROMPT, MetaTarget, MetaTargetKind, parse_budget,
+};
+pub use meta_cycle::{MetaCycle, MetaOutcome, ProposalQuality};
+pub use meta_store::{MetaActiveVersion, MetaProposalRecord, MetaStore};
 pub use prompt_store::{PromptStore, resolve_prompts};
 pub use proposal::{ProposalError, ProposalGenerator};
 pub use replay::{ReplayResult, ReplayRunner, replay_to_evidence};

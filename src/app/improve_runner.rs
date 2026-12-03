@@ -22,7 +22,8 @@
 use std::collections::BTreeMap;
 
 use crate::improve::{
-    EditableTarget, ImprovementStore, PromptStore, TargetContents, resolve_prompts,
+    EditableTarget, ImprovementStore, MetaStore, MetaTarget, PromptStore, TargetContents,
+    resolve_prompts,
 };
 
 /// 提示词解析结果。
@@ -76,6 +77,95 @@ pub fn resolve(
     })
 }
 
+/// 元改进的生效配置。
+///
+/// # 字段
+///
+/// - `proposal_template`：提案提示词模板（\(P_k\)）。
+///   没有生效版本时是内置默认模板。
+/// - `budget_rounds`：每轮改进的试验次数（\(B_k\)）。
+///   没有生效版本时是内置默认预算。
+///
+/// # 为什么元改进**不**参与提示词解析
+///
+/// 元改进改的是"改进机制怎么工作"，不是"agent 的系统提示词"。
+/// 两者是完全不同的作用域，混在一起会让 `/status` 的展示失真。
+#[derive(Debug, Clone)]
+pub struct ResolvedMeta {
+    /// 提案提示词模板。
+    pub proposal_template: String,
+    /// 预算轮数。
+    pub budget_rounds: usize,
+}
+
+impl ResolvedMeta {
+    /// 只用内置默认值。
+    pub fn defaults() -> Self {
+        Self {
+            proposal_template: crate::improve::DEFAULT_PROPOSAL_PROMPT.to_owned(),
+            budget_rounds: crate::improve::DEFAULT_BUDGET_ROUNDS,
+        }
+    }
+}
+
+/// 解析元改进的生效配置。
+///
+/// # 失败策略
+///
+/// 元状态仓库不可用时回退到**内置默认值**——不是报错。
+/// 元改进是可选能力，它的缺失不该影响 agent 的正常运行。
+///
+/// # 预算的容错
+///
+/// 生效版本里的预算值如果非法（超出上下界），**回退到默认值**
+/// 而不是 clamp。理由见 [`crate::improve::meta::parse_budget`]——
+/// 非法预算比默认预算更危险。
+pub fn resolve_meta(store: Option<&MetaStore>) -> ResolvedMeta {
+    let mut resolved = ResolvedMeta::defaults();
+
+    let Some(store) = store else {
+        return resolved;
+    };
+
+    // 提案模板。
+    let template_target = MetaTarget::proposal_prompt("default");
+    if let Ok(Some(content)) = store.active_content(&template_target)
+        && !content.trim().is_empty()
+    {
+        resolved.proposal_template = content;
+    }
+
+    // 预算。
+    let budget_target = MetaTarget::budget("default");
+    if let Ok(Some(content)) = store.active_content(&budget_target)
+        && let Some(rounds) = crate::improve::meta::parse_budget(&content)
+    {
+        resolved.budget_rounds = rounds;
+    }
+
+    resolved
+}
+
+/// 打开元改进状态仓库。
+///
+/// 与 [`open_store`] 一样：失败只 warning，不阻止启动。
+pub fn open_meta_store(db_path: &str) -> Option<MetaStore> {
+    if let Some(parent) = std::path::Path::new(db_path).parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!("failed to create improve directory: {error:#}");
+        return None;
+    }
+
+    match MetaStore::open(db_path) {
+        Ok(store) => Some(store),
+        Err(error) => {
+            tracing::warn!("meta improvement store unavailable: {error:#}");
+            None
+        }
+    }
+}
+
 /// 打开改进状态仓库。
 ///
 /// 目录不存在时会被创建。数据库打不开**不阻止应用启动**——
@@ -101,6 +191,106 @@ pub fn open_store(db_path: &str) -> Option<ImprovementStore> {
 mod tests {
     use super::*;
     use crate::improve::{Candidate, EditableTarget, ImprovementStore};
+
+    #[test]
+    fn meta_defaults_are_used_when_there_is_no_store() {
+        let resolved = resolve_meta(None);
+        assert_eq!(
+            resolved.proposal_template,
+            crate::improve::DEFAULT_PROPOSAL_PROMPT
+        );
+        assert_eq!(
+            resolved.budget_rounds,
+            crate::improve::DEFAULT_BUDGET_ROUNDS
+        );
+    }
+
+    #[test]
+    fn an_accepted_meta_proposal_changes_the_proposal_template() -> anyhow::Result<()> {
+        let store = MetaStore::open(":memory:")?;
+        let target = MetaTarget::proposal_prompt("default");
+        store.add_proposal(
+            "meta-p1",
+            &target,
+            "新的提案模板 {evidence_text} {current_instructions}",
+            "因为提案质量不够高",
+            &["case-1".to_owned()],
+            None,
+        )?;
+        store.promote("meta-p1", true)?;
+
+        let resolved = resolve_meta(Some(&store));
+        assert_eq!(
+            resolved.proposal_template,
+            "新的提案模板 {evidence_text} {current_instructions}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_accepted_meta_proposal_changes_the_budget() -> anyhow::Result<()> {
+        let store = MetaStore::open(":memory:")?;
+        let target = MetaTarget::budget("default");
+        store.add_proposal(
+            "meta-p1",
+            &target,
+            "7",
+            "因为 case-1 需要更多轮次",
+            &["case-1".to_owned()],
+            None,
+        )?;
+        store.promote("meta-p1", true)?;
+
+        let resolved = resolve_meta(Some(&store));
+        assert_eq!(resolved.budget_rounds, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn an_illegal_budget_falls_back_to_the_default() -> anyhow::Result<()> {
+        // 非法预算比默认预算更危险——回退默认值，不 clamp。
+        let store = MetaStore::open(":memory:")?;
+        let target = MetaTarget::budget("default");
+        store.add_proposal(
+            "meta-p1",
+            &target,
+            "0",
+            "因为 case-1 需要更多轮次",
+            &["case-1".to_owned()],
+            None,
+        )?;
+        store.promote("meta-p1", true)?;
+
+        let resolved = resolve_meta(Some(&store));
+        assert_eq!(
+            resolved.budget_rounds,
+            crate::improve::DEFAULT_BUDGET_ROUNDS
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_template_falls_back_to_the_default() -> anyhow::Result<()> {
+        // 空模板会让提案彻底失去上下文——回退默认值。
+        let store = MetaStore::open(":memory:")?;
+        let target = MetaTarget::proposal_prompt("default");
+        store.add_proposal(
+            "meta-p1",
+            &target,
+            "   ",
+            "因为提案质量不够高",
+            &["case-1".to_owned()],
+            None,
+        )?;
+        store.promote("meta-p1", true)?;
+
+        let resolved = resolve_meta(Some(&store));
+        assert_eq!(
+            resolved.proposal_template,
+            crate::improve::DEFAULT_PROPOSAL_PROMPT
+        );
+        Ok(())
+    }
 
     #[test]
     fn without_a_store_the_defaults_are_used() -> anyhow::Result<()> {

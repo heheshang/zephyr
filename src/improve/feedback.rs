@@ -113,6 +113,9 @@ pub enum FeedbackError {
 }
 
 /// 反馈阶段：评估一个候选改动。
+///
+/// `Clone` 是为了对照实验：基线循环与候选循环要并存。
+#[derive(Clone)]
 pub struct FeedbackRunner {
     /// 判定脚本路径。
     gate_script: PathBuf,

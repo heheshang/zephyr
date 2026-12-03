@@ -524,7 +524,7 @@ impl ImprovementStore {
 /// 当前时间的 ISO-8601 字符串。
 ///
 /// 与 [`crate::eval::jsonl`] 用同一套格式，两边的时间戳才能直接排序比较。
-fn now_iso8601() -> String {
+pub fn now_iso8601() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 

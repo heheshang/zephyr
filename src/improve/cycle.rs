@@ -73,6 +73,9 @@ pub struct ImprovementOutcome {
 }
 
 /// 改进循环。
+///
+/// `Clone` 是为了对照实验：元改进要同时跑「基线机制」与「候选机制」。
+#[derive(Clone)]
 pub struct ImprovementCycle {
     store: std::sync::Arc<ImprovementStore>,
     generator: ProposalGenerator,
@@ -114,6 +117,24 @@ impl ImprovementCycle {
             generator,
             feedback,
             replay: Some(replay),
+        }
+    }
+
+    /// 换掉提案提示词模板，返回一个新的循环。
+    ///
+    /// # 这是第四期的入口
+    ///
+    /// 元改进改的就是 \(P_k\)——提案机制本身。
+    /// 用新的模板跑一轮，就能比较出"新机制 vs 旧机制"的提案质量差异。
+    ///
+    /// 返回**新循环**而不是修改自身：对照实验需要两个循环并存
+    /// （基线用一个、候选用一个）。
+    pub fn with_proposal_template(self, template: impl Into<String>) -> Self {
+        Self {
+            store: self.store,
+            generator: self.generator.with_template(template),
+            feedback: self.feedback,
+            replay: self.replay,
         }
     }
 

@@ -700,3 +700,158 @@ fn the_rust_promotion_gate_agrees_with_the_python_one() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// 第四期：改进机制自身可改进
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_proposal_template_can_be_replaced() -> anyhow::Result<()> {
+    // $P_k$（提案机制）可编辑——这是第四期的核心能力。
+    use zephyr::improve::proposal::ProposalGenerator;
+
+    let default = ProposalGenerator::new("test-model");
+    assert_eq!(default.template(), zephyr::improve::DEFAULT_PROPOSAL_PROMPT);
+
+    let customized = ProposalGenerator::new("test-model")
+        .with_template("自定义模板 {evidence_text} {current_instructions}");
+    assert_eq!(
+        customized.template(),
+        "自定义模板 {evidence_text} {current_instructions}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_meta_proposal_cannot_be_promoted_without_human_confirmation() -> anyhow::Result<()> {
+    // 关键不变量：元改进永远走人工确认。
+    //
+    // 一个能被自动采纳的元改进，会让"改进通过了门槛"在下一轮
+    // 变成"改进自己声明自己通过"——裁判给自己发奖牌。
+    use zephyr::improve::{MetaStore, MetaTarget};
+
+    let store = MetaStore::open(":memory:")?;
+    let target = MetaTarget::proposal_prompt("default");
+    store.add_proposal(
+        "meta-p1",
+        &target,
+        "新模板",
+        "因为 case-1 提案质量不够高",
+        &["case-1".to_owned()],
+        None,
+    )?;
+
+    // 未确认 → 拒绝。
+    assert!(store.promote("meta-p1", false).is_err());
+    assert!(store.active_version(&target)?.is_none());
+
+    // 确认 → 生效。
+    store.promote("meta-p1", true)?;
+    assert!(store.active_version(&target)?.is_some());
+
+    Ok(())
+}
+
+#[test]
+fn no_meta_target_kind_allows_auto_promotion() -> anyhow::Result<()> {
+    // 逐个种类验证，而不只是验证一个。
+    use zephyr::improve::MetaTargetKind;
+
+    assert!(!MetaTargetKind::ProposalPrompt.allows_auto_promote());
+    assert!(!MetaTargetKind::Budget.allows_auto_promote());
+
+    Ok(())
+}
+
+#[test]
+fn an_accepted_meta_change_survives_a_restart_and_changes_the_template() -> anyhow::Result<()> {
+    // 状态继承：元改进的生效版本必须能跨重启加载——
+    // 否则它就不是"可版本化的继承状态"，只是临时状态。
+    use zephyr::improve::{MetaStore, MetaTarget};
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("improve.db");
+    let db = db_path.to_str().unwrap();
+
+    let target = MetaTarget::proposal_prompt("default");
+    {
+        let store = MetaStore::open(db)?;
+        store.add_proposal(
+            "meta-p1",
+            &target,
+            "重启后仍生效的模板 {evidence_text}",
+            "因为 case-1 提案质量不够高",
+            &["case-1".to_owned()],
+            None,
+        )?;
+        store.promote("meta-p1", true)?;
+    }
+
+    // 重新打开（模拟重启）。
+    let store = MetaStore::open(db)?;
+    let resolved = zephyr::app::improve_runner::resolve_meta(Some(&store));
+    assert_eq!(
+        resolved.proposal_template,
+        "重启后仍生效的模板 {evidence_text}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn the_gate_target_cannot_be_edited_through_the_meta_layer() -> anyhow::Result<()> {
+    // $V_k$（验证器 / promotion 门槛）**不开放**编辑。
+    //
+    // 改门槛 = 改裁判。裁判可以自己给自己发奖牌的话，
+    // "改进通过了门槛"这句话就失去意义。
+    use zephyr::improve::MetaTargetKind;
+
+    // 元目标只有两种：提案提示词与预算。没有门槛。
+    let kinds = [MetaTargetKind::ProposalPrompt, MetaTargetKind::Budget];
+    assert_eq!(kinds.len(), 2);
+
+    // 且门槛不属于可编辑目标的种类集合。
+    assert_eq!(MetaTargetKind::from_str("meta.promotion_gate"), None);
+    assert_eq!(MetaTargetKind::from_str("meta.verifier"), None);
+
+    Ok(())
+}
+
+#[test]
+fn meta_state_is_separate_from_regular_improvement_state() -> anyhow::Result<()> {
+    // 两类状态的**安全等级不同**，必须分表存——
+    // 否则"能不能自动生效"就变成一个容易漏掉的运行时判断。
+    use zephyr::improve::{MetaStore, MetaTarget};
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("improve.db");
+    let db = db_path.to_str().unwrap();
+
+    {
+        let _regular = zephyr::improve::ImprovementStore::open(db)?;
+        let meta = MetaStore::open(db)?;
+        meta.add_proposal(
+            "meta-p1",
+            &MetaTarget::budget("default"),
+            "7",
+            "因为 case-1 需要更多轮次",
+            &["case-1".to_owned()],
+            None,
+        )?;
+        meta.promote("meta-p1", true)?;
+    }
+
+    let conn = rusqlite::Connection::open(db)?;
+    let meta_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM meta_active_versions", [], |row| {
+            row.get(0)
+        })?;
+    let regular_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM active_versions", [], |row| row.get(0))?;
+
+    assert_eq!(meta_count, 1);
+    assert_eq!(regular_count, 0);
+
+    Ok(())
+}
