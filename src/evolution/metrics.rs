@@ -368,7 +368,8 @@ pub fn tool_accuracy(case: &EvolutionCase, calls: &[ToolCall]) -> f64 {
         checked += 1;
         if let serde_json::Value::Object(declared) = declared {
             for (key, want) in declared {
-                if call.arguments.get(key) != Some(want) {
+                let got = call.arguments.get(key);
+                if !argument_matches(got, want) {
                     issues += 1;
                 }
             }
@@ -385,6 +386,93 @@ pub fn tool_accuracy(case: &EvolutionCase, calls: &[ToolCall]) -> f64 {
         score = score.min(0.0);
     }
     score.clamp(0.0, 1.0)
+}
+
+/// 判断一次工具调用的入参是否符合期望。
+///
+/// # 为什么自由文本不能按「完全相等」比
+///
+/// 真实进化记录里的 42 次失败说明了问题：`capability:multi-hop-retrieval`
+/// 期望 `search_knowledge(query="向量索引 关键词召回")`，而 agent 实际传的是
+/// `"向量索引构建方法 关键词召回技术"`——**语义更具体、答案完全正确**
+/// （`answer_accuracy = 1.0`），却因为字符串不等被判 `tool_accuracy = 0.0`，
+/// 于是这条用例从第 4 代起**永远过不了门槛**，进化被一条措辞差异锁死。
+///
+/// 自由文本（查询词、摘要）没有唯一正确答案，按完全相等判定等于
+/// 要求 agent 逐字复述夹具——那是在测「记不记得原文」，不是「做没做对」。
+///
+/// 判定分两档：
+///
+/// - **结构化值**（数字、布尔、null、数组、对象）→ 仍然要求**完全相等**；
+///   `{"first_number": 2}` 与 `{"first_number": 3}` 是不同的计算，不能放宽。
+/// - **自由文本**（字符串）→ 要求**分词覆盖**：期望里的每个词都被实际
+///   文本覆盖即算通过。实际文本可以更具体、可以有额外词，
+///   但不能丢掉期望里的任何词。
+///
+/// 覆盖判定用**字符 bigram** 集合：中文没有空格分词，按空白切分会把
+/// 整句当一个 token，期望串永远匹配不上。
+pub fn argument_matches(got: Option<&serde_json::Value>, want: &serde_json::Value) -> bool {
+    let Some(got) = got else {
+        return false;
+    };
+    match (got, want) {
+        // 结构化值：完全相等，没有商量余地。
+        (serde_json::Value::Object(_), _)
+        | (serde_json::Value::Array(_), _)
+        | (serde_json::Value::Number(_), _)
+        | (serde_json::Value::Bool(_), _)
+        | (serde_json::Value::Null, _) => got == want,
+        // 自由文本：分词覆盖。
+        (serde_json::Value::String(got), serde_json::Value::String(want)) => text_covers(want, got),
+        _ => got == want,
+    }
+}
+
+/// 文本覆盖判定：期望文本的每个 bigram 都出现在实际文本里。
+///
+/// 允许实际文本**更长、更具体**（覆盖率的常见形态），
+/// 但不允许**丢失**期望里的内容——那才是真的没做到。
+fn text_covers(want: &str, got: &str) -> bool {
+    if want.trim().is_empty() {
+        return true;
+    }
+    if want == got {
+        return true;
+    }
+    let want_grams = bigrams(want);
+    if want_grams.is_empty() {
+        return got.contains(want.trim());
+    }
+    let got_grams = bigrams(got);
+    want_grams.iter().all(|gram| got_grams.contains(gram))
+}
+
+/// 字符 bigram 集合；单字符 token 退化为该字符本身。
+///
+/// **按空白切分后逐 token 取 bigram**，不跨 token 边界。
+///
+/// 这一点是必要的：期望串 `"向量索引 关键词召回"` 若整体取 bigram，
+/// 会产生一个跨词边界的 `引关`——它在期望里是「索引」的尾字加「关键词」的首字，
+/// 纯属切分产物。而实际串 `"向量索引构建方法 关键词召回技术"` 里 `索` 接的是 `构`，
+/// 于是 `引关` 不存在，判定误判为「没覆盖」。
+///
+/// 跨词边界的 bigram 衡量的是**切分方式**，不是**内容**。
+/// 逐 token 取 bigram 只比较真正的字符内容。
+fn bigrams(text: &str) -> std::collections::BTreeSet<String> {
+    let mut grams = std::collections::BTreeSet::new();
+    for token in text.split_whitespace() {
+        let chars: Vec<char> = token.chars().collect();
+        match chars.len() {
+            0 => continue,
+            1 => {
+                grams.insert(chars[0].to_string());
+            }
+            _ => {
+                grams.extend(chars.windows(2).map(|pair| pair.iter().collect()));
+            }
+        }
+    }
+    grams
 }
 
 /// 工具调用链路：期望顺序与实际顺序的 LCS F1。
@@ -475,6 +563,81 @@ mod tests {
             arguments: serde_json::json!({}),
             success: true,
         }
+    }
+
+    /// 一条带自由文本入参（检索 query）的用例。
+    fn search_case() -> EvolutionCase {
+        let mut case = case();
+        case.expected_tools = vec!["search_knowledge".to_owned()];
+        case.expected_tool_arguments = BTreeMap::from([(
+            "search_knowledge".to_owned(),
+            serde_json::json!({"query": "向量索引 关键词召回"}),
+        )]);
+        case
+    }
+
+    #[test]
+    fn a_more_specific_query_still_covers_the_expected_terms() {
+        // 真实进化记录：42 次运行答案全对，却因查询词措辞不同被判 tool_accuracy=0，
+        // 从第 4 代起这条用例永远过不了门槛。覆盖判定让它重新能被评价。
+        let case = search_case();
+        let calls = vec![ToolCall {
+            name: "search_knowledge".to_owned(),
+            arguments: serde_json::json!({"query": "向量索引构建方法 关键词召回技术"}),
+            success: true,
+        }];
+        assert_eq!(tool_accuracy(&case, &calls), 1.0);
+    }
+
+    #[test]
+    fn a_query_that_drops_the_expected_terms_still_fails() {
+        // 放宽的是「措辞」，不是「内容」：丢掉期望里的词照样判失败。
+        let case = search_case();
+        let calls = vec![ToolCall {
+            name: "search_knowledge".to_owned(),
+            arguments: serde_json::json!({"query": "向量索引"}),
+            success: true,
+        }];
+        assert_eq!(tool_accuracy(&case, &calls), 0.0);
+    }
+
+    #[test]
+    fn structured_arguments_still_require_exact_equality() {
+        // 数字是「不同的计算」，不能因为「差不多」就放过。
+        let mut case = case();
+        case.expected_tools = vec!["calculator".to_owned()];
+        case.expected_tool_arguments = BTreeMap::from([(
+            "calculator".to_owned(),
+            serde_json::json!({"first_number": 2, "second_number": 2}),
+        )]);
+        let calls = vec![ToolCall {
+            name: "calculator".to_owned(),
+            arguments: serde_json::json!({"first_number": 2, "second_number": 3}),
+            success: true,
+        }];
+        assert_eq!(tool_accuracy(&case, &calls), 0.0);
+    }
+
+    #[test]
+    fn an_exactly_matching_query_passes() {
+        let case = search_case();
+        let calls = vec![ToolCall {
+            name: "search_knowledge".to_owned(),
+            arguments: serde_json::json!({"query": "向量索引 关键词召回"}),
+            success: true,
+        }];
+        assert_eq!(tool_accuracy(&case, &calls), 1.0);
+    }
+
+    #[test]
+    fn a_missing_argument_is_a_failure() {
+        let case = search_case();
+        let calls = vec![ToolCall {
+            name: "search_knowledge".to_owned(),
+            arguments: serde_json::json!({}),
+            success: true,
+        }];
+        assert_eq!(tool_accuracy(&case, &calls), 0.0);
     }
 
     fn candidate(quality: f64, latency: u64, tokens: u64) -> AggregateMetrics {
