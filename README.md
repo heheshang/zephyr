@@ -1830,12 +1830,12 @@ mindmap
         ToolConfirmation
     回调层
       before_llm
-        MemoryInjectionCallback
-          历史经验自动注入
-          查询词缓存
         StrategyInjectionCallback
           策略规则注入 instructions
           按 agent 分桶 + 60s 缓存
+        MemoryInjectionCallback
+          历史经验自动注入
+          查询词缓存
         ContextOptimizer
           token 计数
           compaction 压缩
@@ -3352,8 +3352,8 @@ flowchart TD
 
 | 回调                      | 类型       | 触发条件                                 | 行为                                                                     |
 | ------------------------- | ---------- | ---------------------------------------- | ------------------------------------------------------------------------ |
-| `MemoryInjectionCallback` | before_llm | 每轮 LLM 请求                            | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
 | `StrategyInjectionCallback` | before_llm | 每轮 LLM 请求                          | 按 `agent_name` 注入策略规则到 instructions（不包标签，60 秒缓存）       |
+| `MemoryInjectionCallback` | before_llm | 每轮 LLM 请求                            | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
 | `ContextOptimizer`        | before_llm | 每轮 LLM 请求                            | 统计 token，超阈值时做压缩/摘要                                          |
 | `SearchCompressor`        | after_tool | 工具名 == `web_search` 且结果长度 ≥ 2000 | 切片后向量检索，压缩为 top-3 相关片段                                    |
 
@@ -3362,11 +3362,11 @@ flowchart TD
 `src/app/builder.rs` 的 `Callbacks::decorate` 按固定顺序注册（注册顺序即执行顺序）：
 
 ```rust
-// 先注册记忆注入 → 它先跑。
+// 先注册策略注入（指令）→ 它先跑；按当前 agent 名构造，规则落进正确的桶。
+agent = agent.with_before_llm_callbacks(strategy_callback_for(agent.name()));
+// 再注册记忆注入（参考）。
 agent = agent.with_before_llm_callbacks(memory_injection.clone());
-// 再注册策略注入。
-agent = agent.with_before_llm_callbacks(strategy_injection.clone());
-// 后注册上下文压缩 → 它后跑。
+// 最后注册上下文压缩 → 它最后跑，统计到前两段注入。
 agent
     .with_before_llm_callbacks(optimizer.clone())
     .with_after_tool_callbacks(search_compressor.clone())
@@ -3390,7 +3390,7 @@ flowchart LR
     style RIGHT fill:#e8f8f0
 ```
 
-原因：记忆注入会往 `instructions` 里追加文本，若先做上下文优化再注入，注入的内容不会被计入优化时的 token 统计，可能导致真实请求体超出预期阈值。
+原因：策略规则与记忆都会往 `instructions` 里追加文本，若先做上下文优化再注入，注入的内容不会被计入优化时的 token 统计，可能导致真实请求体超出预期阈值。策略排在记忆之前，则是因为**指令应先于参考**出现——模型先看到"该怎么做"，再看到"别人怎么做过"。
 
 ### 工具审批：`requires_confirmation` + 终端交互
 

@@ -40,8 +40,8 @@ use crate::{
         render::styled,
     },
     constant::{
-        AGENT_NAME, GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, KNOWLEDGE_DB, MEMORY_DB, SESSION_DB,
-        STRATEGY_DB, TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
+        GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, KNOWLEDGE_DB, MEMORY_DB, SESSION_DB, STRATEGY_DB,
+        TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
     },
     improve::PromptStore,
     knowledge::knowledge_base::KnowledgeBaseManager,
@@ -187,7 +187,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         }
     };
 
-    let callbacks = Callbacks::new(memory.clone(), strategy.clone());
+    let callbacks = Callbacks::new(memory.clone(), strategy);
 
     // ---- 提示词解析（改进层） ----
     //
@@ -304,7 +304,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 struct Callbacks {
     optimizer: Arc<ContextOptimizer>,
     memory_injection: Option<Arc<MemoryInjectionCallback>>,
-    strategy_injection: Option<Arc<StrategyInjectionCallback>>,
+    strategy_manager: Option<Arc<StrategyRuleManager>>,
     search_compressor: Arc<SearchCompressor>,
 }
 
@@ -316,24 +316,27 @@ impl Callbacks {
         Self {
             optimizer: Arc::new(ContextOptimizer::new(GPT_6_LUNA_PRO_MODEL)),
             memory_injection: memory.map(|manager| Arc::new(MemoryInjectionCallback::new(manager))),
-            // 策略规则按 **agent 名**分桶注入，所以回调要知道 agent 名。
-            // 这里用默认的 root agent 名——具体 agent 的规则会在
-            // `decorate` 时按 agent 重挂。
-            strategy_injection: strategy
-                .map(|manager| Arc::new(StrategyInjectionCallback::new(manager, AGENT_NAME))),
+            // 策略规则按 **agent 名**分桶，所以回调必须在 `decorate` 时
+            // 按当前 agent 重新构造——不能在这里提前绑定一个默认名，
+            // 否则所有 agent 都会读到同一个桶的规则。
+            strategy_manager: strategy,
             search_compressor: Arc::new(SearchCompressor),
         }
     }
 
-    /// 把三个 callback 挂到一个 agent 上。
+    /// 把回调挂到一个 agent 上。
     ///
     /// # 顺序为什么重要
     ///
     /// 回调按**注册顺序**执行，因此"谁先注册谁先跑"。
     ///
-    /// 记忆注入必须排在上下文压缩**之前**：
+    /// 策略注入（指令）排在记忆注入（参考）**之前**：
+    /// 模型先看到"该怎么做"，再看到"别人怎么做过"，
+    /// 后者不会冲淡前者。
+    ///
+    /// 两者都必须排在上下文压缩**之前**：
     /// `ContextOptimizer` 按 token 阈值决定要不要压缩，
-    /// 而刚注入的记忆也是上下文的一部分——
+    /// 而刚注入的规则与记忆也是上下文的一部分——
     /// 如果先压缩再注入，注入的内容就绕过了阈值，
     /// token 统计会失准，上下文也可能撑爆窗口。
     ///
@@ -341,19 +344,20 @@ impl Callbacks {
     /// 但会导致"压缩阈值算的是压缩前的数据"，阈值形同虚设。
     fn decorate(&self, agent: Agent) -> Agent {
         let mut agent = agent;
-        // 先注册记忆注入 → 它先跑。
+        // 先注册策略注入（指令）→ 它先跑。
+        // 按当前 agent 名构造，让规则落进正确的桶。
+        if let Some(manager) = &self.strategy_manager {
+            let agent_name = agent.name().to_owned();
+            agent = agent.with_before_llm_callbacks(Arc::new(StrategyInjectionCallback::new(
+                manager.clone(),
+                agent_name,
+            )));
+        }
+        // 再注册记忆注入（参考）→ 它后跑。
         if let Some(callback) = &self.memory_injection {
             agent = agent.with_before_llm_callbacks(callback.clone());
         }
-        // 再注册策略注入 → 它也早跑。
-        //
-        // 顺序理由：策略规则是**指令**，事实是**参考**。
-        // 指令在前、参考在后——模型先看到"该怎么做"，
-        // 再看到"别人怎么做过"，后者不会冲淡前者。
-        if let Some(callback) = &self.strategy_injection {
-            agent = agent.with_before_llm_callbacks(callback.clone());
-        }
-        // 后注册上下文压缩 → 它后跑。
+        // 最后注册上下文压缩 → 它最后跑，能统计到上面两段注入。
         agent
             .with_before_llm_callbacks(self.optimizer.clone())
             .with_after_tool_callbacks(self.search_compressor.clone())
@@ -518,35 +522,103 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn memory_injection_is_registered_before_context_optimizer() {
-        // 记忆注入必须排在上下文压缩**之前**：
-        // 否则刚注入的记忆绕过了 token 阈值，压缩阈值形同虚设。
+    async fn callbacks_run_strategy_then_memory_then_optimizer() {
+        // 复刻 `Callbacks::decorate` 的顺序：
+        // 策略（指令）→ 记忆（参考）→ 上下文压缩。
         //
-        // 这里用两个记录型 callback 代替真实的两个 callback——
-        // 断言的是**注册顺序**，也就是实际执行顺序。
+        // 前两者都必须在压缩**之前**：否则刚注入的内容绕过了 token 阈值，
+        // 压缩阈值形同虚设。策略在记忆之前，是因为指令应先于参考出现。
         let log = Arc::new(Mutex::new(Vec::new()));
 
         let mut agent = Agent::new("test-model".to_owned(), vec![], Arc::new(ToolBox::new()));
-        // 复刻 `Callbacks::decorate` 的顺序：先记忆注入，后上下文压缩。
-        agent = agent.with_before_llm_callbacks(Arc::new(RecordingCallback {
-            tag: "memory_injection",
-            log: log.clone(),
-        }));
-        agent = agent.with_before_llm_callbacks(Arc::new(RecordingCallback {
-            tag: "context_optimizer",
-            log: log.clone(),
-        }));
+        for tag in [
+            "strategy_injection",
+            "memory_injection",
+            "context_optimizer",
+        ] {
+            agent = agent.with_before_llm_callbacks(Arc::new(RecordingCallback {
+                tag,
+                log: log.clone(),
+            }));
+        }
 
         run_before_llm_callbacks(&agent, &log).await;
 
-        let recorded = log.lock().unwrap().clone();
-        let memory_idx = recorded.iter().position(|tag| *tag == "memory_injection");
-        let optimizer_idx = recorded.iter().position(|tag| *tag == "context_optimizer");
-        assert!(memory_idx.is_some(), "记忆注入 callback 未注册");
-        assert!(optimizer_idx.is_some(), "上下文压缩 callback 未注册");
-        assert!(
-            memory_idx < optimizer_idx,
-            "记忆注入必须先于上下文压缩执行，实际顺序：{recorded:?}"
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "strategy_injection",
+                "memory_injection",
+                "context_optimizer"
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn strategy_rules_are_bound_to_each_agent_by_name() {
+        // `decorate` 必须按 agent 名重新构造策略回调。
+        // 如果复用一个固定名字（例如 "zephyr"）的回调，
+        // 所有 agent 都会读到同一个桶的规则。
+        use crate::memory::{strategy::StrategyRule, strategy_store::StrategyRuleStore};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("strategy.db");
+        {
+            let store = StrategyRuleStore::open(&db).unwrap();
+            store
+                .add(
+                    "r-math",
+                    &StrategyRule::new("math", "先化简再计算", "math"),
+                    &[1.0, 0.0],
+                )
+                .unwrap();
+        }
+
+        let manager = Arc::new(
+            StrategyRuleManager::new(
+                db.to_str().unwrap(),
+                GPT_6_LUNA_PRO_MODEL,
+                TEXT_EMBEDDING_3_SMALL_MODEL,
+            )
+            .unwrap(),
+        );
+        let callbacks = Callbacks::new(None, Some(manager));
+
+        let math = callbacks.decorate(
+            Agent::new("test-model".to_owned(), vec![], Arc::new(ToolBox::new()))
+                .with_name("math".to_owned()),
+        );
+        let coder = callbacks.decorate(
+            Agent::new("test-model".to_owned(), vec![], Arc::new(ToolBox::new()))
+                .with_name("coder".to_owned()),
+        );
+
+        let math_instructions = collect_instructions(&math).await;
+        let coder_instructions = collect_instructions(&coder).await;
+
+        assert!(
+            math_instructions
+                .iter()
+                .any(|text| text.contains("先化简再计算")),
+            "math agent 应拿到自己的规则，实际：{math_instructions:?}"
+        );
+        assert!(
+            !coder_instructions
+                .iter()
+                .any(|text| text.contains("先化简再计算")),
+            "coder agent 不应拿到 math 的规则，实际：{coder_instructions:?}"
+        );
+    }
+
+    /// 跑一遍 agent 上的 `before_llm` callback，返回最终 instructions。
+    async fn collect_instructions(agent: &Agent) -> Vec<String> {
+        let mut session = Session::new("s1".to_owned(), None);
+        let mut request = LlmRequest::new(Vec::new(), Vec::new());
+
+        for callback in agent.before_llm_callbacks() {
+            callback.before_llm_call(&mut session, &mut request).await;
+        }
+
+        request.instructions
     }
 }

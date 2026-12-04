@@ -363,5 +363,6 @@ test result: ok. 295 passed; 0 failed; 3 ignored; 0 measured
 | `tool::tests::basic_toolbox_excludes_the_demo_failure_tool` | 生产工具箱不含必然失败的演示工具                |
 | `agent::tool_confirmation::tests::*`（3 条）  | 审批结果往返、取出即清除（一次性）、缺失不 panic              |
 | `app::builder::tests::before_llm_callbacks_run_in_registration_order` | 回调按注册顺序执行                     |
-| `app::builder::tests::memory_injection_is_registered_before_context_optimizer` | 记忆注入先于上下文压缩            |
+| `app::builder::tests::callbacks_run_strategy_then_memory_then_optimizer` | 策略注入 → 记忆注入 → 上下文压缩 |
+| `app::builder::tests::strategy_rules_are_bound_to_each_agent_by_name` | 策略规则按 agent 名分桶，不串桶          |
 

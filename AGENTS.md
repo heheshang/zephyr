@@ -47,7 +47,7 @@
 - `Features`（`src/app/mod.rs`）只保留 `App` 里推不出来的四项：`mcp` / `code` / `skills` / `a2a_auth`；记忆、知识库、A2A 服务端与 peer 数一律从 `App::memory` / `App::knowledge` / `App::a2a_addr` / `App::a2a_peer_names` 按需推导，避免两份状态不一致。
 - 库层（`src/agent/`）**不打印**任何东西；终端回显由 `src/app/turn.rs` 的 `run_turn` 负责，终端输入读取在 `src/app/input.rs`（`main.rs` 只管进程生命周期）。
 - 演示用的必然失败工具 `AlwaysFailingWikipediaTool` **不在** `build_basic_toolbox()` 里（生产路径不该带上它），需要它的示例显式插入（见 `examples/planning.rs`）。
-- callback 按**注册顺序**执行；`src/app/builder.rs` 的 `Callbacks::decorate` 已修正为先注册 `MemoryInjectionCallback`、后注册 `ContextOptimizer`（记忆注入必须计入 token 阈值），并有单元测试锁定该顺序。
+- callback 按**注册顺序**执行；`src/app/builder.rs` 的 `Callbacks::decorate` 固定为 **策略注入 → 记忆注入 → `ContextOptimizer`**（指令先于参考；两者都必须计入 token 阈值）。策略回调按 `agent.name()` 逐 agent 构造，单元测试同时锁定顺序与按 agent 分桶。
 - **RSI 改进层**（`src/improve/`，分支 `feature/rsi-improve-loop`，ep20 起）：实现「可编辑目标 → 状态继承 → 提升/回滚」的骨架，是 RSI 综述里 Proposal→Feedback→Optimization 循环的落地。
   - `src/improve/target.rs`：可编辑目标抽象（**目前只支持提示词 τ1**）+ 候选校验（**强制要求证据引用，且理由中必须提及所引证据**）。
   - `src/improve/store.rs`：状态继承载体，`.zephyr/improve.db` 三张表——`proposals`（提案 + `parent_version` provenance）/ `evaluations`（评估证据 + `baseline_value`）/ `active_versions`（当前生效版本）。满足 RSI 综述对继承状态 _explicit / reloadable / versioned / traceable_ 的四项要求。

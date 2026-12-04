@@ -17,6 +17,7 @@ pub const HELP: &str = "\
 - `/knowledge` 列出知识库中的文档
 - `/a2a` 查看 A2A 服务端与已接入的远端 agent
 - `/eval` 查看评估采集层状态
+- `/improve` 查看生效提示词与可用证据数量（只读）
 - `/clear` 清屏并重画横幅
 - `/quit` 退出
 
