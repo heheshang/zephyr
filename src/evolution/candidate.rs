@@ -113,9 +113,16 @@ pub fn generate_candidates(
                         ));
                     }
                     for (tool, owner) in external {
-                        tool_hints.push(format!(
-                            "Even if you can complete the task yourself, the tool '{tool}' belongs to agent '{owner}'. For tasks that require '{tool}', you MUST transfer to '{owner}' and let it call '{tool}'. This rule overrides the default 'do not transfer tasks you can do yourself' policy."
-                        ));
+                        let rule = if tool == "calculator" {
+                            format!(
+                                "Even if you can calculate it yourself, the tool '{tool}' belongs to agent '{owner}'. For ANY arithmetic task — including simple one-digit addition — you MUST transfer to '{owner}' and let it call '{tool}'. Do not answer calculations from memory or mental math. This rule overrides the default 'do not transfer tasks you can do yourself' policy."
+                            )
+                        } else {
+                            format!(
+                                "Even if you can complete the task yourself, the tool '{tool}' belongs to agent '{owner}'. For tasks that require '{tool}', you MUST transfer to '{owner}' and let it call '{tool}'. This rule overrides the default 'do not transfer tasks you can do yourself' policy."
+                            )
+                        };
+                        tool_hints.push(rule);
                     }
                 }
                 if case_metrics.chain_score < 0.8 && !case.expected_tools.is_empty() {
@@ -583,6 +590,8 @@ mod tests {
             prompt_hints.iter().any(|hint| {
                 hint.contains("belongs to agent 'math'")
                     && hint.contains("calculator")
+                    && hint.contains("ANY arithmetic")
+                    && hint.contains("mental math")
                     && hint.contains("overrides")
             }),
             "缺失工具属于 math 时，应生成可覆盖默认策略的 transfer 提示：{prompt_hints:?}"
