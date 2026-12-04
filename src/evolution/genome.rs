@@ -230,6 +230,64 @@ impl Genome {
         collect_index(root, &mut agents);
         agents
     }
+
+    /// 某个工具属于哪个 agent（**排除** `current` 自身）。
+    ///
+    /// 「工具归属」是跨 agent 提示词的关键事实：告诉 assistant「调用 calculator」
+    /// 没用——calculator 在 math 的工具箱里。归属信息让提示能写成
+    /// 「先 transfer 给 owner，再由它调用」这种**可执行**的规则。
+    ///
+    /// 语义与 `candidate.rs` 的确定性提示生成保持同源，避免两条路径
+    /// 对同一事实给出不同说法。
+    pub fn tool_owner(&self, current: &str, tool: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .filter(|(name, gene)| name.as_str() != current && gene.available_tools.contains(tool))
+            .map(|(name, _)| name.as_str())
+            .next()
+    }
+
+    /// 工具归属表：工具名 → owner agent 名（**排除** `current` 自身）。
+    ///
+    /// 一个工具可能被多个 agent 共享；这里取基因组里**排序后的第一个**
+    /// 作为 owner，与 `tool_owner` 一致——同一个工具不该在两处得到不同的归属。
+    ///
+    /// `current` 不在基因组里时返回空表：「相对谁的归属」这个问题本身
+    /// 没有答案，返回整张团队表会误导调用方。
+    pub fn tool_owners(&self, current: &str) -> BTreeMap<String, String> {
+        if !self.agents.contains_key(current) {
+            return BTreeMap::new();
+        }
+        let mut owners = BTreeMap::new();
+        for tool in self.all_tools(current) {
+            if let Some(owner) = self.tool_owner(current, &tool) {
+                owners.insert(tool, owner.to_owned());
+            }
+        }
+        owners
+    }
+
+    /// 当前 agent 工具箱里的全部工具（不含他人拥有的）。
+    pub fn own_tools(&self, current: &str) -> BTreeSet<String> {
+        self.agents
+            .get(current)
+            .map(|gene| gene.available_tools.clone())
+            .unwrap_or_default()
+    }
+
+    /// 团队里出现过的全部工具名（去重，排序；不含当前 agent 自己的）。
+    ///
+    /// `current` 必须是基因组里真实存在的 agent——否则「他人工具」无从定义，
+    /// 归属表会退化成整张团队表，对不存在的 agent 毫无意义。
+    fn all_tools(&self, current: &str) -> BTreeSet<String> {
+        let mut tools = BTreeSet::new();
+        for (name, gene) in &self.agents {
+            if name.as_str() != current {
+                tools.extend(gene.available_tools.iter().cloned());
+            }
+        }
+        tools
+    }
 }
 
 fn collect_agents(agent: &Arc<Agent>, out: &mut BTreeMap<String, AgentGenome>) {
@@ -318,5 +376,79 @@ mod tests {
         let mut genome = Genome::from_tree(&baseline);
         genome.agents.remove("math");
         assert!(genome.validate(&baseline).is_err());
+    }
+
+    /// 构造一棵带工具归属的基因组：assistant 持有 reflection，
+    /// math 持有 calculator，researcher 持有 web_search。
+    fn owned_genome() -> Genome {
+        let mut genome = Genome {
+            id: "g".to_owned(),
+            parent_id: None,
+            generation: 0,
+            created_at: "now".to_owned(),
+            rationale: String::new(),
+            evidence: Vec::new(),
+            cost: Default::default(),
+            agents: BTreeMap::new(),
+        };
+        for (name, tools) in [
+            ("assistant", vec!["reflection", "transfer_to_agent"]),
+            ("math", vec!["calculator"]),
+            ("researcher", vec!["web_search"]),
+        ] {
+            genome.agents.insert(
+                name.to_owned(),
+                AgentGenome {
+                    agent: name.to_owned(),
+                    instructions: vec![format!("{name} rules")],
+                    model: "qwen-plus".to_owned(),
+                    max_steps: 5,
+                    max_tokens: 2048,
+                    temperature: None,
+                    available_tools: tools.into_iter().map(String::from).collect(),
+                    enabled_tools: None,
+                    tool_chain: Vec::new(),
+                },
+            );
+        }
+        genome
+    }
+
+    #[test]
+    fn a_tool_owned_by_another_agent_is_identified() {
+        let genome = owned_genome();
+        assert_eq!(genome.tool_owner("assistant", "calculator"), Some("math"));
+        assert_eq!(genome.tool_owner("assistant", "reflection"), None);
+        assert_eq!(genome.tool_owner("math", "calculator"), None);
+    }
+
+    #[test]
+    fn the_owner_table_excludes_the_current_agents_own_tools() {
+        let genome = owned_genome();
+        let owners = genome.tool_owners("assistant");
+        assert_eq!(owners.get("calculator").map(String::as_str), Some("math"));
+        assert_eq!(
+            owners.get("web_search").map(String::as_str),
+            Some("researcher")
+        );
+        assert!(
+            !owners.contains_key("reflection"),
+            "自有工具不应出现在归属表里：{owners:?}"
+        );
+    }
+
+    #[test]
+    fn own_tools_only_lists_the_current_agents_tools() {
+        let genome = owned_genome();
+        let own = genome.own_tools("assistant");
+        assert!(own.contains("reflection"));
+        assert!(!own.contains("calculator"));
+    }
+
+    #[test]
+    fn an_unknown_agent_has_no_own_tools() {
+        let genome = owned_genome();
+        assert!(genome.own_tools("nobody").is_empty());
+        assert!(genome.tool_owners("nobody").is_empty());
     }
 }

@@ -493,12 +493,12 @@ pub fn generate_candidates(
 }
 
 /// 缺失工具属于哪个 agent（排除当前 agent）。
+///
+/// 委托给 `Genome::tool_owner`——工具归属只有**一份**定义。
+/// 确定性候选与 LLM 提案对同一事实必须给出同一个 owner，
+/// 否则两条路径会产出互相矛盾的规则。
 fn tool_owner<'a>(base: &'a Genome, current: &str, tool: &str) -> Option<&'a str> {
-    base.agents
-        .iter()
-        .filter(|(name, gene)| name.as_str() != current && gene.available_tools.contains(tool))
-        .map(|(name, _)| name.as_str())
-        .next()
+    base.tool_owner(current, tool)
 }
 
 pub(super) fn finish(
@@ -679,6 +679,21 @@ mod tests {
             .into_iter()
             .collect(),
         }
+    }
+
+    #[test]
+    fn the_deterministic_path_and_the_genome_agree_on_tool_ownership() {
+        // 工具归属只有一份定义。确定性候选与 LLM 提案若对同一工具
+        // 给出不同 owner，会产出互相矛盾的规则——两条路径都会因此失准。
+        let genome = two_agent_genome();
+        assert_eq!(
+            tool_owner(&genome, "assistant", "calculator"),
+            genome.tool_owner("assistant", "calculator")
+        );
+        assert_eq!(
+            tool_owner(&genome, "assistant", "reflection"),
+            genome.tool_owner("assistant", "reflection")
+        );
     }
 
     #[test]

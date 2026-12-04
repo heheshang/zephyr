@@ -15,7 +15,7 @@
 //! Rust 侧做三道校验：引用必须是真实失败用例、理由必须提及引用、规则长度受限。
 //! 提案最终仍要经过回放与多目标门槛，LLM 不能直接改变系统。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -64,6 +64,7 @@ Propose at most {max_rules} short, general rules to append to the current instru
 Rules must address the observed failure modes. Do not quote specific test inputs verbatim.
 Cite the case ids you used in evidence_refs. The rationale MUST literally contain at least one of the cited case ids, for example: "capability:reflect-before-calc failed because...".
 Do not propose rules that would break unrelated successful behavior.
+The "Team tools" list marks which agent owns each tool. If a tool belongs to another agent, the rule MUST say to transfer to that agent and let it call the tool, and MUST override any default "do not transfer tasks you can do yourself" policy.
 Return JSON only."#;
 
 /// 元改进的候选模板：更强调规则的形状、可测试性与去重。
@@ -87,8 +88,45 @@ Rules must be general and testable; do not copy numbers, inputs, or outputs from
 Do not duplicate any existing instruction.
 Cite the case ids you used in evidence_refs. The rationale MUST literally contain at least one cited case id.
 Prefer a minimal set of rules; fewer, sharper rules beat many vague ones.
-If a required tool is owned by another agent, the rule MUST say to transfer to that agent and MUST override any default "do not transfer tasks you can do yourself" policy.
+The "Team tools" list marks which agent owns each tool. If a required tool is owned by another agent, the rule MUST say to transfer to that agent and MUST override any default "do not transfer tasks you can do yourself" policy.
 Return JSON only."#;
+
+/// 渲染「团队工具」段落，明确区分**自有工具**与**他人拥有的工具**。
+///
+/// 这段文本是给提案 LLM 看的，形状与确定性候选生成的提示同源：
+/// 自有工具 → 直接调用；他人工具 → 先 transfer 给 owner 再由它调用。
+///
+/// 之所以要区分：第 8 轮真实进化里，提案告诉 assistant「调用 calculator」，
+/// 而 calculator 属于 math——这条规则**无法执行**，于是提案被门槛拒绝。
+/// 归属不是措辞细节，它决定了规则可不可执行。
+pub fn render_team_tools(
+    agent: &str,
+    own_tools: &BTreeSet<String>,
+    owners: &BTreeMap<String, String>,
+) -> String {
+    let mut lines = vec![format!("- {agent} (you): {}", join_tools(own_tools))];
+
+    // 按 owner 分组，让 LLM 一次看到「哪些工具归谁」。
+    let mut by_owner: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (tool, owner) in owners {
+        by_owner
+            .entry(owner.as_str())
+            .or_default()
+            .push(tool.as_str());
+    }
+    for (owner, tools) in by_owner {
+        lines.push(format!("- {owner}: {}", tools.join(", ")));
+    }
+    lines.join("\n")
+}
+
+/// 工具清单的展示形式；空清单显式写明，避免 LLM 误以为「没有工具」。
+fn join_tools(tools: &BTreeSet<String>) -> String {
+    if tools.is_empty() {
+        return "(none)".to_owned();
+    }
+    tools.iter().cloned().collect::<Vec<_>>().join(", ")
+}
 
 /// 渲染提案模板。
 pub fn render_proposal_prompt(
@@ -189,21 +227,13 @@ pub async fn propose_prompt_candidate(
     let gene = base.agents.get(agent)?;
     let allowed_refs: HashSet<String> = failures.iter().map(|run| run.case_id.clone()).collect();
 
-    let team_tools = base
-        .agents
-        .iter()
-        .map(|(name, gene)| {
-            format!(
-                "- {name}: {}",
-                gene.available_tools
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    // 工具归属感知：把「自有工具」与「他人工具」分开渲染。
+    //
+    // 只列一份扁平清单是不够的——LLM 看到「calculator」时无从判断
+    // 该自己调用还是该转移给 math。归属信息让提案能写出可执行的规则。
+    let own_tools = base.own_tools(agent);
+    let owners = base.tool_owners(agent);
+    let team_tools = render_team_tools(agent, &own_tools, &owners);
 
     let mut evidence = String::new();
     for run in failures.iter().take(6) {
@@ -316,5 +346,80 @@ mod tests {
         let mut proposal = proposal();
         proposal.rules = vec!["x".repeat(MAX_RULE_CHARS + 1)];
         assert!(validate(&proposal, &allowed).is_err());
+    }
+
+    #[test]
+    fn the_team_tools_section_separates_own_tools_from_other_agents_tools() {
+        let own = std::collections::BTreeSet::from([
+            "reflection".to_owned(),
+            "transfer_to_agent".to_owned(),
+        ]);
+        let owners = std::collections::BTreeMap::from([
+            ("calculator".to_owned(), "math".to_owned()),
+            ("web_search".to_owned(), "researcher".to_owned()),
+        ]);
+
+        let rendered = render_team_tools("assistant", &own, &owners);
+
+        assert!(
+            rendered.contains("assistant (you): reflection, transfer_to_agent"),
+            "自有工具应标明属于当前 agent：{rendered}"
+        );
+        assert!(
+            rendered.contains("math: calculator"),
+            "他人工具应标明 owner：{rendered}"
+        );
+        assert!(
+            rendered.contains("researcher: web_search"),
+            "他人工具应标明 owner：{rendered}"
+        );
+    }
+
+    #[test]
+    fn an_agent_without_own_tools_says_so_explicitly() {
+        let rendered = render_team_tools("assistant", &Default::default(), &Default::default());
+        assert!(
+            rendered.contains("(none)"),
+            "空工具清单应显式写明，避免被读成「没有工具」：{rendered}"
+        );
+    }
+
+    #[test]
+    fn the_template_tells_the_llm_which_agent_owns_each_tool() {
+        // 第 8 轮的真实教训：提案说「调用 calculator」，但 calculator 属于 math，
+        // 规则无法执行 → 门槛拒绝。模板必须把归属这件事讲清楚。
+        for template in [DEFAULT_PROPOSAL_TEMPLATE, STRICT_PROPOSAL_TEMPLATE] {
+            assert!(
+                template.contains("{tools}"),
+                "模板必须包含团队工具占位符：{template}"
+            );
+            assert!(
+                template.contains("Team tools"),
+                "模板必须有一节说明团队工具归属：{template}"
+            );
+            assert!(
+                template.contains("another agent"),
+                "模板必须说明工具归属规则：{template}"
+            );
+            assert!(
+                template.contains("transfer"),
+                "模板必须提到转移：{template}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tools_placeholder_is_replaced_in_the_rendered_prompt() {
+        let prompt = render_proposal_prompt(
+            DEFAULT_PROPOSAL_TEMPLATE,
+            "assistant",
+            &["rule one".to_owned()],
+            "- assistant (you): reflection\n- math: calculator",
+            "- case_id: cap-1",
+        );
+        assert!(prompt.contains("- assistant (you): reflection"));
+        assert!(prompt.contains("- math: calculator"));
+        assert!(!prompt.contains("{tools}"), "占位符应被替换：{prompt}");
+        assert!(prompt.contains("cap-1"));
     }
 }

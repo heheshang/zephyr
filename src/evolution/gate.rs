@@ -445,4 +445,52 @@ mod tests {
             Decision::Reject { .. }
         ));
     }
+
+    /// 真实进化记录里的那次误判，完整地锁在这里。
+    ///
+    /// 场景（2026-12-04，第 10 轮）：
+    ///
+    /// - 确定性候选的 transfer 规则**修好了**目标用例
+    ///   （`capability:reflect-before-calc` 0/1 → 1/1）；
+    /// - 但回归用例 `regression:calculator-basic` 有一次失败，
+    ///   失败理由是 Judge 因为出现了 `transfer_to_agent` 而判负——
+    ///   而验收条件只要求「calculator 被调用一次」；
+    /// - 于是回归 pass^k 3/3 → 2/3，候选被守卫挡下，**规则永远无法生效**。
+    ///
+    /// 这个测试锁住「Judge 修正后，候选能通过门槛」这条完整链路：
+    /// 它同时覆盖目标守卫、回归守卫与工具指标接受分支。
+    #[test]
+    fn the_routing_tool_judge_fix_unblocks_the_target_fixing_candidate() {
+        // 基线：capability 失败，三条回归全过。
+        let mut baseline = metrics("genesis", 1.0);
+        baseline.tool_accuracy = 0.875;
+        baseline.chain_score = 0.812;
+        baseline.per_case[0].tier = "capability".to_owned();
+        baseline.per_case[0].passes = 0;
+        baseline.per_case[0].pass_at_1 = 0.0;
+        baseline.per_case[0].pass_k = 0.0;
+        baseline.per_case[0].answer_accuracy = 0.5;
+        baseline.per_case[0].tool_accuracy = 0.5;
+        baseline.per_case[0].chain_score = 0.667;
+
+        // 候选：capability 修好，回归在 Judge 修正后仍全过。
+        let mut candidate = metrics("g1-prompt-fixed", 1.0);
+        candidate.tool_accuracy = 1.0;
+        candidate.chain_score = 0.917;
+        candidate.per_case[0].tier = "capability".to_owned();
+        candidate.per_case[0].passes = 3;
+        candidate.per_case[0].pass_at_1 = 1.0;
+        candidate.per_case[0].pass_k = 1.0;
+        candidate.per_case[0].answer_accuracy = 1.0;
+        candidate.per_case[0].tool_accuracy = 1.0;
+        candidate.per_case[0].chain_score = 1.0;
+
+        let decision = decide_with_targets(&baseline, &candidate, 3, &["c1".to_owned()]);
+
+        assert!(
+            decision.is_accept(),
+            "修好目标用例且回归无退化的候选必须被接受：{}",
+            decision.reason()
+        );
+    }
 }
