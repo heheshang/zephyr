@@ -240,10 +240,7 @@ impl ImproveCli {
 
     /// 生成一个候选提案。
     pub async fn propose(&self, agent: &str) -> anyhow::Result<String> {
-        let evidences = crate::improve::load_all_evidence(
-            crate::constant::EVAL_REGRESSION_CASES,
-            crate::constant::EVAL_KNOWN_BAD_CASES,
-        )?;
+        let evidences = crate::improve::zephyr_evidence_source().load_all()?;
 
         // 只用**属于这个 agent** 的证据——别的 agent 的失败与它无关。
         //
@@ -367,10 +364,7 @@ impl ImproveCli {
     /// 门槛判定为 `accept` 也**只记录**，不提升。
     /// 提升是**独立的、人工的**动作——见模块文档。
     pub async fn run(&self, agent: &str, rounds: usize) -> anyhow::Result<()> {
-        let evidences = crate::improve::load_all_evidence(
-            crate::constant::EVAL_REGRESSION_CASES,
-            crate::constant::EVAL_KNOWN_BAD_CASES,
-        )?;
+        let evidences = crate::improve::zephyr_evidence_source().load_all()?;
         let relevant = crate::improve::evidence::filter_by_tier(
             evidences
                 .into_iter()

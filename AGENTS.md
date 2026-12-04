@@ -103,6 +103,12 @@
   - 生成物必须带 `tier`（默认 `regression`）与 `agent_name`（提示词按 agent 分，改进循环靠它归因）。
   - **候选用例写 `eval/cases/candidates.jsonl`，刻意排除在默认门禁外**（`CANDIDATES_FILE_NAME`）——它们缺 `success_criteria` 与 `expected_tools`，断言会被**跳过**、直接显示 PASS。进默认门禁 = 掺"永远绿"的用例。显式 `--cases` 指定时仍可加载。
   - CI 新增 `badcase-refill` job：`schedule`（每 6 小时）+ 手动，只追加候选并**开 PR 让人复核**（不自动合并——候选缺验收条件，自动合会让断言不到位）。本地 `make badcase-refill`。
+- **领域泛化**（`src/improve/evidence.rs` 的 `EvidenceSource`）：
+  - L5 的「改进机制能迁移到新领域」在代码上的精确含义是：**机制不认识任何具体领域**。机制只认 `Evidence` 这个数据结构——不认 "math agent"、"calculator 工具"、"sqlite-vec"。
+  - 真正绑死领域的是**证据从哪来**。所以关键抽象是 `EvidenceSource`：`with_files(...)` + `with_provider(...)`（按 **agent 名**被调用，因为归因需要 agent 名，而 agent 名是领域概念）。`zephyr_evidence_source()` 是**唯一**知道"Zephyr 的证据在哪"的地方——换领域只改它。
+  - **两个刻意的"不是错误"**：文件不存在 = 跳过（"还没有"不是"坏了"）；provider 返回 `None` = 正常（新手领域没证据是常态）。让缺文件卡死迁移反而违背泛化目的。
+  - `EvidenceProvider` 是 type 别名（clippy 的 `type_complexity` 要求）——别退回内联的 `Box<dyn Fn(&str) -> Option<Vec<Evidence>> + Send + Sync>`。
+  - 验收：`tests/domain_generalization.rs`（11 条）用**客服工单**领域（`support_agent` / `refund_lookup`）跑机制，证明可迁移；但这**不等于**「部署到另一个真实系统跑通了」——那需要别的系统真实的 badcase 语料。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。

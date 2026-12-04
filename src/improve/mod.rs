@@ -81,8 +81,8 @@ pub mod target;
 
 pub use cycle::{ImprovementCycle, ImprovementError, ImprovementOutcome};
 pub use evidence::{
-    DEFAULT_IMPROVEMENT_TIERS, Evidence, EvidenceKind, filter_by_tier, load_all_evidence,
-    load_evidence_file,
+    DEFAULT_IMPROVEMENT_TIERS, Evidence, EvidenceKind, EvidenceSource, EvidenceToolCall,
+    filter_by_tier, load_all_evidence, load_evidence_file, zephyr_evidence_source,
 };
 pub use feedback::{FeedbackError, FeedbackResult, FeedbackRunner};
 pub use gate::{CaseOutcome, GateError, PromotionDecision, PromotionGate};

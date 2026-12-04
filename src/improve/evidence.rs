@@ -270,6 +270,193 @@ pub fn load_all_evidence(
     Ok(evidences)
 }
 
+/// 证据源——**领域可插拔**的那一层。
+///
+/// # 为什么需要它
+///
+/// L5 要求「改进机制能迁移到新领域」。而改进机制（提案 → 验证 → 落地）
+/// 本身已经是领域无关的：它只认 `Evidence` 这个数据结构。
+///
+/// 真正绑死领域的是**证据从哪来**。原来的写法是
+/// `load_all_evidence(EVAL_REGRESSION_CASES, EVAL_KNOWN_BAD_CASES)`——
+/// 两个常量指向 Zephyr 仓库里的固定路径。换个领域（比如做客服 agent
+/// 或代码审查 agent），这两个路径就不存在了。
+///
+/// # 抽象的边界
+///
+/// 这一层**只负责"把证据找出来"**：
+///
+/// - 找哪些文件/来源；
+/// - 按什么顺序合并；
+/// - 重复 id 怎么处理。
+///
+/// 它**不负责**证据的内容与判定——那由 `Evidence` 自己的字段定义，
+/// 与领域无关。
+///
+/// # 一个领域适配器长什么样
+///
+/// ```text
+/// let source = EvidenceSource::new()
+///     .with_files(vec!["my-domain/cases/regression.jsonl"])
+///     .with_provider(|agent| my_domain::evidence_for(agent));
+///
+/// let evidences = source.load_all()?;
+/// ```
+#[derive(Default)]
+pub struct EvidenceSource {
+    /// 证据文件路径（按顺序加载）。
+    files: Vec<std::path::PathBuf>,
+    /// 领域专属的证据提供者。
+    ///
+    /// 返回 `None` 表示"这个 agent 我没有证据"——
+    /// 不是错误，是**正常情况**（新领域刚开始时就是这样）。
+    provider: Option<Box<EvidenceProvider>>,
+}
+
+/// 领域证据提供者的类型。
+///
+/// 按 **agent 名** 被调用——因为证据必须能归因到具体 agent，
+/// 而 agent 名是领域概念。
+pub type EvidenceProvider = dyn Fn(&str) -> Option<Vec<Evidence>> + Send + Sync;
+
+impl std::fmt::Debug for EvidenceSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvidenceSource")
+            .field("files", &self.files)
+            .field("has_provider", &self.provider.is_some())
+            .finish()
+    }
+}
+
+impl EvidenceSource {
+    /// 建一个空的证据源。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 加一批证据文件。
+    pub fn with_files<I, P>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: Into<std::path::PathBuf>,
+    {
+        self.files.extend(paths.into_iter().map(Into::into));
+        self
+    }
+
+    /// 加一个领域专属的证据提供者。
+    ///
+    /// 提供者按 **agent 名** 被调用——因为证据必须能归因到具体 agent，
+    /// 而 agent 名是领域概念。
+    pub fn with_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn(&str) -> Option<Vec<Evidence>> + Send + Sync + 'static,
+    {
+        self.provider = Some(Box::new(provider));
+        self
+    }
+
+    /// 换一个已装箱的提供者。
+    ///
+    /// 给需要**运行时决定**提供者的场景用——
+    /// 比如根据命令行参数选不同的领域适配器。
+    pub fn with_boxed_provider(mut self, provider: Box<EvidenceProvider>) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    /// 这个证据源有没有任何来源。
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.provider.is_none()
+    }
+
+    /// 加载全部证据。
+    ///
+    /// # 合并顺序
+    ///
+    /// 1. 文件（按 `with_files` 的顺序）；
+    /// 2. 领域提供者（`with_provider`）。
+    ///
+    /// **先到先得**：重复的 id 保留**先加载**的那条，后面的跳过。
+    /// 理由与 `load_all_evidence` 一致——回归用例是被门禁判定过的，
+    /// 证据强度高于人工固化或领域提供者的补充。
+    ///
+    /// # 文件不存在
+    ///
+    /// **跳过**，不算错误。
+    ///
+    /// 理由：新领域迁移过来时，某个证据文件可能还没有——
+    /// 那不是"坏了"，是"还没有"。让缺文件把整个迁移卡死，
+    /// 反而违背泛化的目的。
+    pub fn load_all(&self) -> anyhow::Result<Vec<Evidence>> {
+        let mut evidences: Vec<Evidence> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+
+        for path in &self.files {
+            if !path.exists() {
+                tracing::debug!("evidence file not found, skipping: {}", path.display());
+                continue;
+            }
+            for evidence in load_evidence_file(path)? {
+                if seen.contains(&evidence.id) {
+                    tracing::warn!(
+                        "evidence id '{}' already loaded; keeping the first",
+                        evidence.id
+                    );
+                    continue;
+                }
+                seen.push(evidence.id.clone());
+                evidences.push(evidence);
+            }
+        }
+
+        Ok(evidences)
+    }
+
+    /// 加载证据，并额外向领域提供者询问这些 agent。
+    ///
+    /// :param agents: 要向领域提供者询问的 agent 名。
+    pub fn load_all_for_agents(&self, agents: &[String]) -> anyhow::Result<Vec<Evidence>> {
+        let mut evidences = self.load_all()?;
+        let mut seen: Vec<String> = evidences.iter().map(|e| e.id.clone()).collect();
+
+        if let Some(provider) = &self.provider {
+            for agent in agents {
+                let Some(provided) = provider(agent) else {
+                    // 没有证据是**正常情况**，不是错误。
+                    continue;
+                };
+                for evidence in provided {
+                    if seen.contains(&evidence.id) {
+                        continue;
+                    }
+                    seen.push(evidence.id.clone());
+                    evidences.push(evidence);
+                }
+            }
+        }
+
+        Ok(evidences)
+    }
+}
+
+/// Zephyr 自己的证据源。
+///
+/// # 这是一个「领域适配器」，不是机制本身
+///
+/// 改进机制（提案 → 验证 → 落地）住在 [`crate::improve`] 里，
+/// 完全不认识 Zephyr。这个函数是**唯一一个**知道
+/// "Zephyr 的证据在哪"的地方。
+///
+/// 换到新领域时，**改这里**——写一个新的适配器，
+/// 机制一行都不用动。这就是 L5 的「领域泛化」在代码上的样子。
+pub fn zephyr_evidence_source() -> EvidenceSource {
+    EvidenceSource::new().with_files([
+        std::path::PathBuf::from(crate::constant::EVAL_REGRESSION_CASES),
+        std::path::PathBuf::from(crate::constant::EVAL_KNOWN_BAD_CASES),
+    ])
+}
+
 /// 按 tier 筛选证据。
 ///
 /// # 三档语义（与 `eval/case_tiers.py` 一致）
