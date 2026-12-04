@@ -68,10 +68,12 @@ impl AnswerJudge {
              ## Agent output\n{output}\n\n\
              ## Tools called\n{tools}\n\n\
              ## Grading rules\n\
-             - The 'Tools called' section is the authoritative record of tool usage.\n\
-             - Tool-call requirements are satisfied by the recorded calls, not by the final answer text.\n\
-             - Do not require the final answer to restate or embed tool calls or their outputs unless the acceptance criteria explicitly say so.\n\
-             - Grade only the stated acceptance criteria; do not invent additional requirements.\n\n\
+             - Tool-call requirements are verified separately by deterministic metrics.\n\
+             - Grade only the final answer content and terminal outcome.\n\
+             - Do not infer a tool call from the answer text; only the 'Tools called' section counts.\n\
+             - Do not fail a run solely because of tool-call order, missing tools, or routing tools like transfer_to_agent.\n\
+             - Do not require the final answer to restate tool calls or their outputs.\n\
+             - Grade only the stated answer/outcome requirements; do not invent additional requirements.\n\n\
              Decide whether the run satisfies the acceptance criteria. \
              Return JSON only.",
             input = case.input,

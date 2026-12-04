@@ -200,6 +200,16 @@ pub fn evolution_max_candidates() -> usize {
     crate::env::env_usize(crate::constant::EVOLUTION_MAX_CANDIDATES_ENV, 4).max(1)
 }
 
+/// 多代搜索的最大代数。
+pub fn evolution_max_generations() -> usize {
+    crate::env::env_usize(crate::constant::EVOLUTION_GENERATIONS_ENV, 1).max(1)
+}
+
+/// 生效版本明显退化时是否自动回滚。
+pub fn evolution_auto_rollback() -> bool {
+    crate::env::env_flag(crate::constant::EVOLUTION_AUTO_ROLLBACK_ENV, true)
+}
+
 impl App {
     /// 回合结束后按节奏触发一次后台进化。
     pub fn schedule_evolution_if_due(&mut self) {
@@ -227,6 +237,8 @@ impl App {
             registry: crate::evolution::load_registry(&self.model),
             config: evolution_experiment_config(&self.model),
             max_candidates: evolution_max_candidates(),
+            max_generations: evolution_max_generations(),
+            auto_rollback: evolution_auto_rollback(),
         };
 
         self.evolution_running.store(true, Ordering::SeqCst);

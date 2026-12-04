@@ -288,6 +288,12 @@ pub const EVOLUTION_MAX_CANDIDATES_ENV: &str = "ZEPHYR_EVOLUTION_MAX_CANDIDATES"
 /// 评估时统一使用的 temperature（默认 0，降低采样方差）。
 pub const EVOLUTION_TEMPERATURE_ENV: &str = "ZEPHYR_EVOLUTION_TEMPERATURE";
 
+/// 多代搜索的最大代数。
+pub const EVOLUTION_GENERATIONS_ENV: &str = "ZEPHYR_EVOLUTION_GENERATIONS";
+
+/// 生效版本明显退化时是否自动回滚。
+pub const EVOLUTION_AUTO_ROLLBACK_ENV: &str = "ZEPHYR_EVOLUTION_AUTO_ROLLBACK";
+
 /// 回归用例文件（改进循环的证据来源之一）。
 ///
 /// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁

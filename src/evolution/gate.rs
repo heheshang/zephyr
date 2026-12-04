@@ -209,6 +209,23 @@ pub fn decide_with_targets(
     }
 }
 
+/// 自动回滚判定：当前生效版本相对父版本是否显著退化。
+///
+/// 只在样本口径一致（case_count / trials 相同）时比较；阈值刻意保守，
+/// 避免小样本波动触发回滚。
+pub fn should_rollback(parent: Option<&AggregateMetrics>, active: &AggregateMetrics) -> bool {
+    let Some(parent) = parent else {
+        return false;
+    };
+    if parent.case_count != active.case_count || parent.trials != active.trials {
+        return false;
+    }
+    let regressed_regression = active.regression_pass_k + 0.20 < parent.regression_pass_k;
+    let regressed_answer = active.answer_accuracy + 0.15 < parent.answer_accuracy;
+    let regressed_tool = active.tool_accuracy + 0.15 < parent.tool_accuracy;
+    regressed_regression || regressed_answer || regressed_tool
+}
+
 /// 精确 McNemar 检验（双侧）。
 pub fn mcnemar_exact(b: usize, c: usize) -> f64 {
     let n = b + c;
@@ -353,6 +370,25 @@ mod tests {
             "1800ms 超出预算，应因延迟拒绝：{}",
             decision.reason()
         );
+    }
+
+    #[test]
+    fn rollback_triggers_only_on_matching_sample_shapes() {
+        let parent = metrics("parent", 1.0);
+        let mut active = metrics("active", 1.0);
+        active.regression_pass_k = 0.5;
+        assert!(should_rollback(Some(&parent), &active));
+
+        active.case_count = 3;
+        assert!(!should_rollback(Some(&parent), &active));
+    }
+
+    #[test]
+    fn small_fluctuation_does_not_trigger_rollback() {
+        let parent = metrics("parent", 1.0);
+        let mut active = metrics("active", 1.0);
+        active.tool_accuracy = 0.90;
+        assert!(!should_rollback(Some(&parent), &active));
     }
 
     #[test]

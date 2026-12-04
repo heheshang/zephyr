@@ -115,6 +115,55 @@ impl AggregateMetrics {
     pub fn quality_score(&self) -> f64 {
         self.answer_accuracy * 0.6 + self.tool_accuracy * 0.25 + self.chain_score * 0.15
     }
+
+    /// 是否 Pareto 支配 `other`。
+    ///
+    /// 目标：回答/工具/链路越大越好，延迟/token/成本越小越好。
+    /// 成本只有双方都有值时才参与比较。
+    pub fn dominates(&self, other: &Self) -> bool {
+        let ge = |a: f64, b: f64| a + 1e-9 >= b;
+        let le = |a: f64, b: f64| a <= b;
+        let better_or_equal = ge(self.answer_accuracy, other.answer_accuracy)
+            && ge(self.tool_accuracy, other.tool_accuracy)
+            && ge(self.chain_score, other.chain_score)
+            && le(self.latency_p95_ms as f64, other.latency_p95_ms as f64)
+            && le(
+                self.mean_total_tokens as f64,
+                other.mean_total_tokens as f64,
+            )
+            && match (self.mean_cost_usd, other.mean_cost_usd) {
+                (Some(a), Some(b)) => le(a, b),
+                _ => true,
+            };
+        let strictly_better = self.answer_accuracy > other.answer_accuracy + 1e-9
+            || self.tool_accuracy > other.tool_accuracy + 1e-9
+            || self.chain_score > other.chain_score + 1e-9
+            || self.latency_p95_ms < other.latency_p95_ms
+            || self.mean_total_tokens < other.mean_total_tokens
+            || matches!(
+                (self.mean_cost_usd, other.mean_cost_usd),
+                (Some(a), Some(b)) if a < b - 1e-9
+            );
+        better_or_equal && strictly_better
+    }
+}
+
+/// 从候选里选 Pareto 前沿中综合质量最高的一个。
+pub fn pareto_best<'a>(candidates: &[&'a AggregateMetrics]) -> Option<&'a AggregateMetrics> {
+    let front: Vec<&AggregateMetrics> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            !candidates
+                .iter()
+                .any(|other| !std::ptr::eq(*other, *candidate) && other.dominates(candidate))
+        })
+        .collect();
+    front.into_iter().max_by(|a, b| {
+        a.quality_score()
+            .partial_cmp(&b.quality_score())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })
 }
 
 /// 给一次运行打分。
@@ -410,6 +459,47 @@ mod tests {
             arguments: serde_json::json!({}),
             success: true,
         }
+    }
+
+    fn candidate(quality: f64, latency: u64, tokens: u64) -> AggregateMetrics {
+        AggregateMetrics {
+            genome_id: "g".to_owned(),
+            trials: 3,
+            case_count: 1,
+            answer_accuracy: quality,
+            tool_accuracy: quality,
+            chain_score: quality,
+            pass_rate: quality,
+            pass_k_rate: quality,
+            regression_pass_k: quality,
+            latency_p50_ms: latency,
+            latency_p95_ms: latency,
+            mean_total_tokens: tokens,
+            mean_cost_usd: None,
+            per_case: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pareto_prefers_a_dominating_candidate() {
+        let a = candidate(0.8, 100, 1000);
+        let b = candidate(0.9, 90, 900);
+        assert!(b.dominates(&a));
+        assert!(!a.dominates(&b));
+        let best = pareto_best(&[&a, &b]).unwrap();
+        assert_eq!(best.genome_id, "g");
+        assert_eq!(best.answer_accuracy, 0.9);
+    }
+
+    #[test]
+    fn pareto_keeps_tradeoffs_on_the_front() {
+        let fast = candidate(0.8, 50, 500);
+        let accurate = candidate(0.9, 200, 2000);
+        assert!(!fast.dominates(&accurate));
+        assert!(!accurate.dominates(&fast));
+        let best = pareto_best(&[&fast, &accurate]).unwrap();
+        // 两者都在前沿，按综合质量选准确率更高的。
+        assert_eq!(best.answer_accuracy, 0.9);
     }
 
     #[test]

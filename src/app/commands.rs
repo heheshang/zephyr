@@ -238,6 +238,8 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         registry,
         config: crate::app::evolution_experiment_config(&app.model),
         max_candidates: crate::app::evolution_max_candidates(),
+        max_generations: crate::app::evolution_max_generations(),
+        auto_rollback: crate::app::evolution_auto_rollback(),
     };
 
     println!("== 进化循环开始 ==");
@@ -252,6 +254,9 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
     app.evolution_running
         .store(false, std::sync::atomic::Ordering::SeqCst);
 
+    if let Some(rolled_back) = &outcome.rolled_back {
+        println!("检测到退化，已自动回滚到父版本：{rolled_back}");
+    }
     println!(
         "基线：质量 {:.3}，回答 {:.3}，工具 {:.3}，链路 {:.3}，p95 {}ms，tokens {}",
         outcome.baseline.quality_score(),
@@ -263,8 +268,9 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
     );
     for candidate in &outcome.candidates {
         println!(
-            "  [{}] {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {}",
+            "  [{}] g{} {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {}",
             candidate.dimension.as_str(),
+            candidate.generation,
             candidate.genome_id,
             candidate.metrics.quality_score(),
             candidate.metrics.answer_accuracy,

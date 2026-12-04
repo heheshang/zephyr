@@ -62,10 +62,6 @@ pub fn generate_candidates(
         .iter()
         .filter(|case| case.pass_k < 1.0)
         .collect();
-    if failing.is_empty() {
-        return Vec::new();
-    }
-
     let mut agent_evidence: BTreeMap<String, Vec<&super::metrics::CaseAggregate>> = BTreeMap::new();
     for case_metrics in &failing {
         let agent = case_by_id
@@ -77,6 +73,68 @@ pub fn generate_candidates(
     }
 
     let mut candidates = Vec::new();
+
+    // 全部用例通过时，继续探索成本/延迟更低的基因组。
+    if agent_evidence.is_empty() {
+        for (agent, gene) in &base.agents {
+            let halved = (gene.max_tokens / 2).max(256);
+            if halved != gene.max_tokens {
+                let mut genome = base.clone();
+                if let Some(target) = genome.agents.get_mut(agent) {
+                    target.max_tokens = halved;
+                }
+                candidates.push(finish(
+                    genome,
+                    base,
+                    Dimension::Budget,
+                    format!(
+                        "无失败用例，尝试降低 token 预算：{} -> {halved}",
+                        gene.max_tokens
+                    ),
+                    Vec::new(),
+                    generation,
+                ));
+            }
+
+            if gene.max_steps > 1 {
+                let reduced = gene.max_steps.saturating_sub(4).max(1);
+                if reduced != gene.max_steps {
+                    let mut genome = base.clone();
+                    if let Some(target) = genome.agents.get_mut(agent) {
+                        target.max_steps = reduced;
+                    }
+                    candidates.push(finish(
+                        genome,
+                        base,
+                        Dimension::Budget,
+                        format!(
+                            "无失败用例，尝试降低步数预算：{} -> {reduced}",
+                            gene.max_steps
+                        ),
+                        Vec::new(),
+                        generation,
+                    ));
+                }
+            }
+
+            if let Some(spec) = registry.iter().find(|spec| spec.id != gene.model) {
+                let mut genome = base.clone();
+                if let Some(target) = genome.agents.get_mut(agent) {
+                    target.model = spec.id.clone();
+                }
+                candidates.push(finish(
+                    genome,
+                    base,
+                    Dimension::Model,
+                    format!("无失败用例，尝试更便宜的模型 '{}'", spec.id),
+                    Vec::new(),
+                    generation,
+                ));
+            }
+        }
+        return dedup_and_cap(candidates, max);
+    }
+
     for (agent, failures) in &agent_evidence {
         let Some(gene) = base.agents.get(agent) else {
             continue;
@@ -650,6 +708,22 @@ mod tests {
                 .iter()
                 .any(|hint| hint.contains("belongs to agent 'math'")),
             "calculator 属于 math，应生成 transfer 提示：{prompt_hints:?}"
+        );
+    }
+
+    #[test]
+    fn a_green_baseline_still_explores_cost_candidates() {
+        let candidates = generate(
+            vec![case("c1")],
+            metrics(vec![case_metrics("c1", true, &["calculator"])]),
+        );
+        assert!(
+            candidates.iter().any(|c| c.dimension == Dimension::Budget),
+            "全部通过时仍应尝试降低预算"
+        );
+        assert!(
+            candidates.iter().any(|c| c.dimension == Dimension::Model),
+            "全部通过时仍应尝试更便宜的模型"
         );
     }
 
