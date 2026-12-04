@@ -60,6 +60,7 @@ AI Agent framework in Rust.
 | 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
 | 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
 | 进化持久化   | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段 | `src/evolution/store.rs` |
+| 成本维度     | 上下文阈值 / 压缩开关 / 记忆 top_k / 工具结果压缩与硬截断 | `src/session/cost.rs`、`src/evolution/genome.rs` |
 | 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排** | `src/knowledge/`                                                     |
 | 检索评估     | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                    | `src/knowledge/rerank.rs`                                            |
 | 知识库工具   | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                | `src/tool/knowledge_tool.rs`                                         |
@@ -1533,6 +1534,7 @@ cargo test --all-targets（跳过 3 个网络用例）
 - **诊断落库**：`RunMetrics` 保存 `actual_output` 与 `judge_reason`，Judge 误判可事后定位。
 - **多代搜索与 Pareto**：每代以上一代接受的基因为起点；多个候选通过时只在 Pareto 前沿里挑综合质量最高者，避免单项刷分。
 - **自动回滚**：生效版本相对父版本在回归/回答/工具指标上显著退化时，自动回到父版本；只在样本口径一致时比较，阈值保守。
+- **成本维度**：`CostConfig` 随 genome 生效（上下文阈值、压缩开关、记忆 top_k、工具结果压缩/硬截断），回调在运行时读取；全绿后仍可继续做成本优化。
 - **代数单调**：候选代数取「全局最大代数 + 1」，回滚也生成新代数，历史只增不减。
 - **只激活生效版本**：`LiveTree` 维护不可变 baseline；REPL 每回合、A2A 每个任务取一次快照，任务中途不换版本。
 
@@ -1545,6 +1547,7 @@ cargo test --all-targets（跳过 3 个网络用例）
 | 3 | 工具提示说「调用 calculator」，但 assistant 没有该工具 | 工具归属感知 + 强 transfer 规则 | capability 2/3，自动提升 |
 | 4 | 评估 temp=0 与生产不一致；Judge 要求回答复述 reflection | 温度持久化 + Judge 口径修正 + 诊断落库 | capability 3/3，最终 12/12 |
 | 5 | 单代贪心无法在全部通过后继续优化成本 | 多代搜索 + Pareto 选择 + 全绿成本候选 | 第 1 代 8/8 生效；第 2 代预算候选 8/8 但“不比基线更好”被拒 |
+| 6 | 只调 max_tokens 对 4k 上下文几乎无效 | 新增上下文阈值 / 压缩 / 记忆 top_k / 工具结果硬截断 | 5 个成本候选全部 8/8，但 token 仅 4124–4155（基线 4147），无一项达 20% 改善 |
 
 最终基线：
 
@@ -1576,6 +1579,7 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 | 强化跨 agent 算术规则 | `99fc610` / `a525a11` |
 | 诊断落库 + 交集判定 + 温度持久化 | `8f695d4` |
 | 多代搜索 + Pareto + 自动回滚 | `e4daeb4` |
+| 成本维度与工具结果截断 | `f08eb5d` |
 
 ```text
 cargo fmt --check                          通过
@@ -2750,6 +2754,7 @@ pub trait AgentObserver: Send + Sync {
 | `store.rs` | `.zephyr/evolution.db`：genomes / evaluations / activations / state；落 `actual_output` / `judge_reason` |
 | `cycle.rs` | 证据 → 候选 → 回放 → 判定 → 自动生效的编排 |
 | `registry.rs` | 模型注册表（`ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS`） |
+| `../session/cost.rs` | `CostConfig`：上下文阈值 / 压缩 / 记忆 top_k / 工具结果压缩与硬截断，随 genome 注入 `Session.state` |
 
 ```mermaid
 flowchart TD
@@ -5989,6 +5994,7 @@ Zephyr/
 │   ├── session.rs
 │   ├── session/                         # ── 会话 ──
 │   │   ├── model.rs                     # Session / State / PendingToolCall
+│   │   ├── cost.rs                      # CostConfig（上下文/记忆/工具结果压缩）
 │   │   ├── session_manager.rs           # SessionManager trait + 内存实现
 │   │   ├── sqlite_manager.rs            # SqliteSessionManager（JSON 落库）
 │   │   └── tool_confirmation.rs         # 审批协议与存取
@@ -6125,6 +6131,7 @@ cargo run --bin gaia               # GAIA 评测
 | 热替换只覆盖 genome 中的维度；新增工具/agent 拓扑仍需重启              | 把工具注册表与拓扑也纳入可版本化配置                              |
 | 目标守卫目前只要求 capability 用例改善，exploratory 失败不驱动进化     | 按 tier/权重配置目标集合                                          |
 | 自动回滚只在样本口径一致且退化超过保守阈值时触发                       | 引入更稳定的监控样本与在线漂移检测                                |
+| 当前用例的上下文约 4k token，低于压缩/摘要阈值，成本杠杆难以触发       | 增加长上下文用例，或按实际请求大小动态设定阈值                    |
 | 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
 | `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
 | 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                         | 引入可持久化工作区卷                                              |
