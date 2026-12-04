@@ -23,34 +23,34 @@
 
 ### 1.1 已有资产（可直接复用）
 
-| 能力 | 现有位置 | 状态 |
-|---|---|---|
-| 提示词三级优先级（内置 < 磁盘 < 生效改进版本） | `src/app/prompts.rs` + `src/improve/prompt_store.rs` + `src/improve/store.rs` | ✅ 完整 |
-| 提示词**版本化 / 可追溯 / 可回滚** | `src/improve/store.rs`（`proposals` / `evaluations` / `active_versions` 三表） | ✅ 完整 |
-| 工具箱抽象（键取自 `tool.name()`，稳定排序，插入策略明确） | `src/tool.rs` 的 `ToolBox` | ✅ 完整 |
-| 工具启用与否的**装配期**决定 | `src/app/builder.rs`（搬运式分配：calculator→math、web_search→researcher） | ⚠️ 逻辑正确但**写死在代码里**，无法在运行时/界面改 |
-| RAG 全链路（切片→embedding→sqlite-vec ANN + FTS5 BM25 → RRF 融合） | `src/knowledge/*` | ✅ 完整 |
-| RAG **检索工具**（`search_knowledge` / `add_knowledge`） | `src/tool/knowledge_tool.rs` | ✅ 完整 |
-| 调用流程的事实来源（事件流） | `src/agent/event.rs` → `src/eval/transcript.rs` | ✅ 完整 |
-| 工具调用与结果的**配对**记录 | `src/eval/transcript.rs`（`tool_call.id` ↔ `tool_call_response.id`） | ✅ 完整 |
-| 双投影落盘（OTLP→Langfuse / JSONL→DeepEval） | `src/eval/observer/otel.rs` + `src/eval/jsonl.rs` | ✅ 完整 |
-| RSI 三阶段循环（Proposal→Feedback→Optimization） | `src/improve/cycle.rs` | ✅ 完整 |
-| **回放**评估（用候选提示词真跑一遍再判定） | `src/improve/replay.rs` | ✅ 完整（这是第二期修掉的致命缺陷） |
-| promotion 门槛三档（accept / needs_more_evidence / reject） | `src/improve/gate.rs` + `eval/promotion_gate.py` | ✅ 完整 |
-| 确定性指标（工具正确性 / 终态断言 / schema） | `eval/deterministic_metrics.py` | ✅ 完整 |
-| pass^k + McNemar 配对检验 | `eval/pass_k.py` | ✅ 完整 |
-| 用例分层（regression / capability / exploratory）与课程排序 | `eval/case_tiers.py` | ✅ 完整 |
+| 能力                                                               | 现有位置                                                                       | 状态                                               |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------ | -------------------------------------------------- |
+| 提示词三级优先级（内置 < 磁盘 < 生效改进版本）                     | `src/app/prompts.rs` + `src/improve/prompt_store.rs` + `src/improve/store.rs`  | ✅ 完整                                            |
+| 提示词**版本化 / 可追溯 / 可回滚**                                 | `src/improve/store.rs`（`proposals` / `evaluations` / `active_versions` 三表） | ✅ 完整                                            |
+| 工具箱抽象（键取自 `tool.name()`，稳定排序，插入策略明确）         | `src/tool.rs` 的 `ToolBox`                                                     | ✅ 完整                                            |
+| 工具启用与否的**装配期**决定                                       | `src/app/builder.rs`（搬运式分配：calculator→math、web_search→researcher）     | ⚠️ 逻辑正确但**写死在代码里**，无法在运行时/界面改 |
+| RAG 全链路（切片→embedding→sqlite-vec ANN + FTS5 BM25 → RRF 融合） | `src/knowledge/*`                                                              | ✅ 完整                                            |
+| RAG **检索工具**（`search_knowledge` / `add_knowledge`）           | `src/tool/knowledge_tool.rs`                                                   | ✅ 完整                                            |
+| 调用流程的事实来源（事件流）                                       | `src/agent/event.rs` → `src/eval/transcript.rs`                                | ✅ 完整                                            |
+| 工具调用与结果的**配对**记录                                       | `src/eval/transcript.rs`（`tool_call.id` ↔ `tool_call_response.id`）           | ✅ 完整                                            |
+| 双投影落盘（OTLP→Langfuse / JSONL→DeepEval）                       | `src/eval/observer/otel.rs` + `src/eval/jsonl.rs`                              | ✅ 完整                                            |
+| RSI 三阶段循环（Proposal→Feedback→Optimization）                   | `src/improve/cycle.rs`                                                         | ✅ 完整                                            |
+| **回放**评估（用候选提示词真跑一遍再判定）                         | `src/improve/replay.rs`                                                        | ✅ 完整（这是第二期修掉的致命缺陷）                |
+| promotion 门槛三档（accept / needs_more_evidence / reject）        | `src/improve/gate.rs` + `eval/promotion_gate.py`                               | ✅ 完整                                            |
+| 确定性指标（工具正确性 / 终态断言 / schema）                       | `eval/deterministic_metrics.py`                                                | ✅ 完整                                            |
+| pass^k + McNemar 配对检验                                          | `eval/pass_k.py`                                                               | ✅ 完整                                            |
+| 用例分层（regression / capability / exploratory）与课程排序        | `eval/case_tiers.py`                                                           | ✅ 完整                                            |
 
 ### 1.2 真正的缺口
 
-| 缺口 | 现状 | 本方案要补的 |
-|---|---|---|
-| **提示词编辑界面** | 只能改 `.zephyr/prompts/<agent>.md` 文件，或跑 CLI | Tauri 前端：编辑 / diff / 版本历史 / 回滚 / 试跑 |
-| **工具启用的运行时可决策** | `builder.rs` 里硬编码，**进程启动后不可改** | 工具注册表 + 运行时启停 + 按 agent 分配策略 |
-| **RAG 语料管理界面** | 只能靠 agent 调 `add_knowledge`，或写脚本 | 上传 / 切片预览 / 向量重建 / 检索试跑 / 启用开关 |
-| **调用流程可视化** | Langfuse 有 span 树，但要**离开本地**；本地只有 JSONL 文本 | 本地内嵌 span 树（agent 树 + 工具调用 + 结果） |
+| 缺口                               | 现状                                                                   | 本方案要补的                                       |
+| ---------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
+| **提示词编辑界面**                 | 只能改 `.zephyr/prompts/<agent>.md` 文件，或跑 CLI                     | Tauri 前端：编辑 / diff / 版本历史 / 回滚 / 试跑   |
+| **工具启用的运行时可决策**         | `builder.rs` 里硬编码，**进程启动后不可改**                            | 工具注册表 + 运行时启停 + 按 agent 分配策略        |
+| **RAG 语料管理界面**               | 只能靠 agent 调 `add_knowledge`，或写脚本                              | 上传 / 切片预览 / 向量重建 / 检索试跑 / 启用开关   |
+| **调用流程可视化**                 | Langfuse 有 span 树，但要**离开本地**；本地只有 JSONL 文本             | 本地内嵌 span 树（agent 树 + 工具调用 + 结果）     |
 | **「准确率提升了多少」的统一口径** | 散在 `evaluations` 表的 `metric_value` / `baseline_value` 两个裸数字里 | 统一「指标面板」：多维指标 + 分项对比 + 统计显著性 |
-| **改进循环的 GUI 入口** | 只能 `zephyr-improve` CLI | GUI 跑循环 / 看证据 / 审阅候选 / 提升 / 回滚 |
+| **改进循环的 GUI 入口**            | 只能 `zephyr-improve` CLI                                              | GUI 跑循环 / 看证据 / 审阅候选 / 提升 / 回滚       |
 
 ---
 
@@ -172,12 +172,12 @@ pub fn resolve_prompts(...) -> BTreeMap<String, String> {
 
 **前端展示矩阵**（每个 agent 一行）：
 
-| 列 | 内容 |
-|---|---|
-| agent | `assistant` / `researcher` / `math` / `coder` |
-| 当前来源 | `内置` / `磁盘` / `改进版 v3 (proposal-math-2026...)` |
-| 是否被改动 | 是/否 |
-| 操作 | 编辑 / 保存 / 试跑 / 查看历史 / 回滚 |
+| 列         | 内容                                                  |
+| ---------- | ----------------------------------------------------- |
+| agent      | `assistant` / `researcher` / `math` / `coder`         |
+| 当前来源   | `内置` / `磁盘` / `改进版 v3 (proposal-math-2026...)` |
+| 是否被改动 | 是/否                                                 |
+| 操作       | 编辑 / 保存 / 试跑 / 查看历史 / 回滚                  |
 
 **编辑的写入路径**：GUI 编辑保存到**磁盘层**（`.zephyr/prompts/<agent>.md`），**不是**直接改 `active_versions`。
 
@@ -281,12 +281,12 @@ pub enum DangerLevel { None, Mutating, Destructive }
 
 #### 3.3.1 语料管理
 
-| 能力 | 界面 | 库层调用 |
-|---|---|---|
-| 上传文件（txt/md/pdf/…） | 拖拽 → 解析 → 预览 → 入库 | `add_document(title, source, content)` |
-| 批量上传 | 多选 | 循环 + 逐份报告结果 |
-| 文档列表 / 删除 | 表格（id / 标题 / 来源 / 字符数） | `list_documents()` / `delete_document(id)` |
-| 切片预览 | 选中文档 → 展开切片 | 需新增 `list_chunks(document_id)` |
+| 能力                     | 界面                              | 库层调用                                   |
+| ------------------------ | --------------------------------- | ------------------------------------------ |
+| 上传文件（txt/md/pdf/…） | 拖拽 → 解析 → 预览 → 入库         | `add_document(title, source, content)`     |
+| 批量上传                 | 多选                              | 循环 + 逐份报告结果                        |
+| 文档列表 / 删除          | 表格（id / 标题 / 来源 / 字符数） | `list_documents()` / `delete_document(id)` |
+| 切片预览                 | 选中文档 → 展开切片               | 需新增 `list_chunks(document_id)`          |
 
 **切片预览需要新增**：`KnowledgeStore` 目前只有 `total_chunks()` 与 `replace_chunks`，没有「按文档列切片」。需在 `src/knowledge/store.rs` 加一个 `list_chunks(document_id) -> Vec<ChunkMeta>`（只回元信息 + 文本，**不回向量**）。
 
@@ -336,14 +336,14 @@ pub struct RagSettings {
 
 关键洞察：`src/eval/jsonl.rs` 的 `TraceRecord` 已经包含了**前端需要的全部信息**：
 
-| 前端要显示 | 现有字段 |
-|---|---|
-| agent 树 / 转移路径 | `transfer_history`（在 `ExecutionContext`）+ `agent_name` |
-| LLM 往返 | `transcript.messages`（role=assistant 的文本部分） |
-| 工具调用 + 参数 | `tools_called[].name` / `.arguments` |
-| 工具结果 | `tools_called[].success` + transcript 里的 `tool_call_response.result` |
-| 终态 | `outcome_snapshot.facts` |
-| 失败原因 | `error` |
+| 前端要显示          | 现有字段                                                               |
+| ------------------- | ---------------------------------------------------------------------- |
+| agent 树 / 转移路径 | `transfer_history`（在 `ExecutionContext`）+ `agent_name`              |
+| LLM 往返            | `transcript.messages`（role=assistant 的文本部分）                     |
+| 工具调用 + 参数     | `tools_called[].name` / `.arguments`                                   |
+| 工具结果            | `tools_called[].success` + transcript 里的 `tool_call_response.result` |
+| 终态                | `outcome_snapshot.facts`                                               |
+| 失败原因            | `error`                                                                |
 
 **因此：新增一个「本地 trace 索引 + 查询」层**，而不是新增采集。
 
@@ -452,20 +452,20 @@ pub struct StepRecord {
 
 分**五组**，每组都必须是**可自动判定**的（不是人工打分）：
 
-| 组 | 指标 | 口径来源 | 方向 |
-|---|---|---|---|
-| **A. 工具使用正确性** | `tool_name_recall` | 期望工具被调用比例 | ↑ |
-| | `tool_precision` | 额外工具调用比例 | ↓ |
-| | `tool_argument_accuracy` | 入参匹配度 | ↑ |
-| **B. 终态达成** | `outcome_assertion_pass` | `outcome_assertion` 通过率 | ↑ |
-| | `outcome_fact_match_rate` | 终态 fact 匹配率 | ↑ |
-| **C. 可靠性** | `pass^k`（k 次全对） | `eval/pass_k.py` | ↑ |
-| | `pass@k`（k 次对一次） | 仅供参考 | ↑ |
-| **D. 效率** | `step_count` | 平均步数 | ↓（成本） |
-| | `tool_call_count` | 平均工具调用次数 | ↓（成本） |
-| | `token_usage` | 输入/输出 token | ↓（成本） |
-| | `latency_p50/p95` | 回合耗时 | ↓（成本） |
-| **E. 语义质量** | `judge_score` | Langfuse 在线 Judge（**需人工/LLM 判定**） | ↑ |
+| 组                    | 指标                      | 口径来源                                   | 方向      |
+| --------------------- | ------------------------- | ------------------------------------------ | --------- |
+| **A. 工具使用正确性** | `tool_name_recall`        | 期望工具被调用比例                         | ↑         |
+|                       | `tool_precision`          | 额外工具调用比例                           | ↓         |
+|                       | `tool_argument_accuracy`  | 入参匹配度                                 | ↑         |
+| **B. 终态达成**       | `outcome_assertion_pass`  | `outcome_assertion` 通过率                 | ↑         |
+|                       | `outcome_fact_match_rate` | 终态 fact 匹配率                           | ↑         |
+| **C. 可靠性**         | `pass^k`（k 次全对）      | `eval/pass_k.py`                           | ↑         |
+|                       | `pass@k`（k 次对一次）    | 仅供参考                                   | ↑         |
+| **D. 效率**           | `step_count`              | 平均步数                                   | ↓（成本） |
+|                       | `tool_call_count`         | 平均工具调用次数                           | ↓（成本） |
+|                       | `token_usage`             | 输入/输出 token                            | ↓（成本） |
+|                       | `latency_p50/p95`         | 回合耗时                                   | ↓（成本） |
+| **E. 语义质量**       | `judge_score`             | Langfuse 在线 Judge（**需人工/LLM 判定**） | ↑         |
 
 > **⚠️ 关于 D 组（效率指标）的严肃提醒**
 >
@@ -544,12 +544,12 @@ CREATE TABLE IF NOT EXISTS metric_snapshots (
 
 用户的原话是「准确率提升多少」。在 agent 语境下，「准确率」不是单一数字。至少要区分：
 
-| 用户心里的「准确率」 | 对应指标 | 说明 |
-|---|---|---|
-| 答对了多少 | `outcome_assertion_pass` | 终态断言通过率 —— 最接近传统「准确率」 |
-| 选对工具了吗 | `tool_name_recall` / `tool_precision` | 工具使用正确性 |
-| 稳定吗 | `pass^k` | k 次全对 —— 面向「用户体感」 |
-| 答得好不好 | `judge_score` | 语义质量 —— 需 Judge，标注为参考 |
+| 用户心里的「准确率」 | 对应指标                              | 说明                                   |
+| -------------------- | ------------------------------------- | -------------------------------------- |
+| 答对了多少           | `outcome_assertion_pass`              | 终态断言通过率 —— 最接近传统「准确率」 |
+| 选对工具了吗         | `tool_name_recall` / `tool_precision` | 工具使用正确性                         |
+| 稳定吗               | `pass^k`                              | k 次全对 —— 面向「用户体感」           |
+| 答得好不好           | `judge_score`                         | 语义质量 —— 需 Judge，标注为参考       |
 
 **GUI 首屏应该显示 `pass^k` 可靠率**（因为它同时反映正确性与稳定性），**并把其余指标展开**。只显示一个「准确率 71% → 86%」会掩盖「候选多调了 2 个无关工具」这类退化。
 
@@ -565,14 +565,14 @@ GUI 引入后，这条线**必须继续成立**。因此：
 
 #### 3.6.1 GUI 的改进面板
 
-| 操作 | 底层 |
-|---|---|
-| 查看证据 | `load_all_evidence(EVAL_REGRESSION_CASES, EVAL_KNOWN_BAD_CASES)` + `Evidence::tier` |
-| 跑一轮改进 | `ImprovementCycle::run_gated(evidence, current_instructions, rounds, auto_promote=false)` |
-| 看候选 diff | `store.get_proposal(id)` |
-| 提升 | `store.promote(id)` —— **要求显式确认** |
-| 回滚 | `store.rollback_to(id)` |
-| 看对比 | `metric_snapshots` + `promotion_gate.py` 输出 |
+| 操作        | 底层                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| 查看证据    | `load_all_evidence(EVAL_REGRESSION_CASES, EVAL_KNOWN_BAD_CASES)` + `Evidence::tier`       |
+| 跑一轮改进  | `ImprovementCycle::run_gated(evidence, current_instructions, rounds, auto_promote=false)` |
+| 看候选 diff | `store.get_proposal(id)`                                                                  |
+| 提升        | `store.promote(id)` —— **要求显式确认**                                                   |
+| 回滚        | `store.rollback_to(id)`                                                                   |
+| 看对比      | `metric_snapshots` + `promotion_gate.py` 输出                                             |
 
 #### 3.6.2 两条绝不能破的线
 
@@ -633,12 +633,12 @@ assistant (root)
 
 缺口：
 
-| 缺口 | 说明 |
-|---|---|
-| **根助手没有检索能力** | `search_knowledge` 只给了 `assistant` 与 `researcher`，但根助手**实际上**拿到了它（`add_knowledge_tools(&mut available_tools, ...)`）。这里其实是**有**的，但「谁该先检索、谁该委派」的边界没有在**提示词**里说清 —— 全靠模型自觉。 |
-| **没有「反思 → 改进」回路** | `ReflectionTool` 能触发**重规划**（既有 `context.rs` + `runtime/act.rs`），但**不能触发提示词改进**。两者是不同层次的东西，不该混。 |
-| **RAG 检索与委派的顺序未定义** | 「先查知识库再委派」vs「先委派再查」—— 现在是模型自由发挥。 |
-| **没有 RAG 相关的 agent 角色** | 检索是**工具**不是**角色**。这其实是**对的** —— 检索本质是能力而非分工，不需要独立 agent。 |
+| 缺口                           | 说明                                                                                                                                                                                                                                |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **根助手没有检索能力**         | `search_knowledge` 只给了 `assistant` 与 `researcher`，但根助手**实际上**拿到了它（`add_knowledge_tools(&mut available_tools, ...)`）。这里其实是**有**的，但「谁该先检索、谁该委派」的边界没有在**提示词**里说清 —— 全靠模型自觉。 |
+| **没有「反思 → 改进」回路**    | `ReflectionTool` 能触发**重规划**（既有 `context.rs` + `runtime/act.rs`），但**不能触发提示词改进**。两者是不同层次的东西，不该混。                                                                                                 |
+| **RAG 检索与委派的顺序未定义** | 「先查知识库再委派」vs「先委派再查」—— 现在是模型自由发挥。                                                                                                                                                                         |
+| **没有 RAG 相关的 agent 角色** | 检索是**工具**不是**角色**。这其实是**对的** —— 检索本质是能力而非分工，不需要独立 agent。                                                                                                                                          |
 
 #### 3.7.2 综合 agent 的能力矩阵（要能在 GUI 里看见）
 
@@ -748,66 +748,96 @@ pub struct AppState {
 
 `App` 里有 `Agent`（`Arc`）+ `KnowledgeBaseManager` + `TaskMemoryManager` + `Evaluator`，全部是 `Send + Sync`（既有 `ToolBox` 已是 `Arc<dyn Tool>` 且 `Tool: Send + Sync`），所以 `RwLock` 包裹是安全的。
 
-### 4.3 流式事件
+### 4.3 流式事件：用 `Channel` 传流式数据
 
-**关键**：Tauri 的 event 机制要能把 agent 的**增量**推给前端，否则对话体验是「等 30 秒突然出结果」。
+**关键**：对话体验若是「等 30 秒突然出结果」，就没有「看到调用流程」的价值。因此 agent 的**增量**必须推给前端。
 
 既有 `src/agent/event.rs` 有 `AgentEvent`，但 `Agent::run_in_context` 是**一次性**返回结果的 —— 事件流在 `context.session.events` 里**累积**，跑完才能拿全。
 
-**方案**：新增一个「事件订阅」能力，两种实现路径：
+**传输层：Tauri `Channel`（不是 `Event`）**
 
-| 路径 | 做法 | 代价 |
+依据 [Tauri 官方 Calling the Frontend from Rust](https://v2.tauri.app/develop/calling-frontend/)：
+
+> 「The event system... is **not** designed for low latency or high throughput situations.」
+> 「**Channels** are designed to be fast and deliver **ordered** data.」
+> 事件系统的限制：「no strong type support / event payloads are always JSON strings / **no support of the capabilities system**」
+
+而且 `Channel` **自动保证顺序**（每条消息带 index，前端缓冲乱序直到缺失的到达）—— 这正好消除事件系统下「async listener 可能乱序」的隐患。
+
+**分工**：
+
+| 数据 | 机制 | 理由 |
 |---|---|---|
-| A. 轮询 | 前端定时 `get_events(session_id)` | 延迟高，实现简单 |
-| B. 事件流 | 在 `Agent` 运行期间注入一个 `EventSink` callback | 需改 `Agent` 内部（侵入既有库层） |
+| LLM 往返 / 工具调用 / 工具结果（**高频、有序**） | **`Channel`** | 官方定位就是「streamed responses」 |
+| 「配置已改」「改进循环完成」（**低频**） | `Event` | 官方定位是「lifecycle/state notifications」 |
 
-**推荐 A→B 渐进**：先用轮询验证 UI 正确性，再评估是否值得为流式改库层。
+**数据来源：`LiveObserver`（零侵入 `src/agent/`）**
+
+`AgentObserver` 已经是「后端 → agent」的反向依赖设计（见 `src/agent/observer.rs` 的模块说明）。加一个 `LiveObserver` 实现即可：
+
+| `AgentObserver` 方法 | 拿到什么 | 推给前端什么 |
+|---|---|---|
+| `start_chat(ctx, model, input)` | 模型名 + 完整输入 | 「LLM 往返 #N 开始」 |
+| `ChatScope::finish(output, usage, error)` | 输出 + **token usage** | 「LLM 往返 #N 结束」（带 token） |
+| `start_tool(ctx, call_id, name, args)` | 工具名 + **入参** | 「工具调用开始」 |
+| `ToolScope::finish(result, failed)` | **工具结果** + 成败 | 「工具调用结束」 |
+
+这四样**正好**是用户要看的「用了哪些工具、工具结果是什么」。
 
 > **为什么不直接改 `Agent`**：既有 `Agent` 是库层核心，**零打印**、事件累积在 session 里。加实时 sink 意味着在 `runtime/step.rs` / `think.rs` / `act.rs` 三处插入回调 —— 侵入面大，且 `src/agent/` 对外部依赖要保持零。
 >
-> 替代方案：在 `src/eval/observer/` 下加一个 `LiveObserver`（**已经存在 `AgentObserver` 扩展点**！），用 `start_chat` / `start_tool` 的 scope 回调把增量推给 Tauri。
->
-> **这个方案很优雅** —— `AgentObserver` 已经是「后端 → agent」的反向依赖设计，加一个 `LiveObserver` 零侵入 agent 层。而且它天然给出**正确的 span 层级**（parent/child），前端直接画树。
+> **而且 `LiveObserver` 顺带解决了 token 问题**：`ChatScope::finish` 已经收到 `usage`，`LiveObserver` 可以在推流时把它带上 —— 成本指标的数据来源因此**不需要**改 `src/agent/` 的 `ExecutionContext`（见阶段 A2b 的取舍）。
 
-**因此推荐实现 B'：实现 `LiveObserver`**，它在 `start_tool` 时拿到 `call_id` / `name` / `arguments`，在 scope `finish` 时拿到 `result` —— 正是前端要显示的「工具调用 + 结果」。
+**实现要点**（来自官方与生产实践）：
+1. `Channel` 由前端创建、作为命令参数传入（`Channel` 实现了 `CommandArg`）；
+2. `Channel` 克隆廉价（每个克隆指向同一个 JS 回调），可以存进 `AppState` 或移到别的线程；
+3. **在 `.setup()` 里启动后台 worker**，克隆 `AppHandle`；
+4. **`emit` / `send` 前先释放锁** —— 持有锁跨越 emit 有死锁风险。
 
 ### 4.4 命令清单
 
-| 命令 | 参数 | 返回 |
-|---|---|---|
-| `chat_send` | `session_id`, `content` | `TurnResult` |
-| `chat_confirm_tool` | `session_id`, `tool_call_id`, `approved` | `TurnResult` |
-| `prompts_list` | — | `Vec<AgentPromptInfo>` |
-| `prompts_get` | `agent` | `ResolvedPrompt` |
-| `prompts_save_disk` | `agent`, `content` | `ResolvedPrompt` |
-| `prompts_history` | `agent` | `Vec<ProposalRecord>` |
-| `prompts_rollback` | `proposal_id` | `ActiveVersion` |
-| `tools_catalog` | — | `Vec<ToolDescriptor>` |
-| `tools_policy_get` | — | `ToolPolicy` |
-| `tools_policy_save` | `policy` | `ToolPolicy` |
-| `knowledge_documents` | — | `Vec<Document>` |
-| `knowledge_upload` | `files` | `UploadResult` |
-| `knowledge_delete` | `doc_id` | `usize` |
-| `knowledge_chunks` | `doc_id` | `Vec<ChunkMeta>` |
-| `knowledge_search_test` | `query`, `top_k`, `mode` | `SearchResult` |
-| `traces_list` | `limit` | `Vec<TraceSummary>` |
-| `traces_get` | `trace_id` | `TraceDetail` |
-| `improve_evidence` | — | `Vec<Evidence>` |
-| `improve_run` | `rounds` | `GatedOutcome` |
-| `improve_proposals` | `target` | `Vec<ProposalRecord>` |
-| `improve_promote` | `proposal_id`, `confirmed` | `ActiveVersion` |
-| `improve_rollback` | `proposal_id`, `confirmed` | `ActiveVersion` |
-| `improve_metrics` | `proposal_id` | `MetricComparison` |
+| 命令                    | 参数                                     | 返回                   |
+| ----------------------- | ---------------------------------------- | ---------------------- |
+| `chat_send`             | `session_id`, `content`                  | `TurnResult`           |
+| `chat_confirm_tool`     | `session_id`, `tool_call_id`, `approved` | `TurnResult`           |
+| `prompts_list`          | —                                        | `Vec<AgentPromptInfo>` |
+| `prompts_get`           | `agent`                                  | `ResolvedPrompt`       |
+| `prompts_save_disk`     | `agent`, `content`                       | `ResolvedPrompt`       |
+| `prompts_history`       | `agent`                                  | `Vec<ProposalRecord>`  |
+| `prompts_rollback`      | `proposal_id`                            | `ActiveVersion`        |
+| `tools_catalog`         | —                                        | `Vec<ToolDescriptor>`  |
+| `tools_policy_get`      | —                                        | `ToolPolicy`           |
+| `tools_policy_save`     | `policy`                                 | `ToolPolicy`           |
+| `knowledge_documents`   | —                                        | `Vec<Document>`        |
+| `knowledge_upload`      | `files`                                  | `UploadResult`         |
+| `knowledge_delete`      | `doc_id`                                 | `usize`                |
+| `knowledge_chunks`      | `doc_id`                                 | `Vec<ChunkMeta>`       |
+| `knowledge_search_test` | `query`, `top_k`, `mode`                 | `SearchResult`         |
+| `traces_list`           | `limit`                                  | `Vec<TraceSummary>`    |
+| `traces_get`            | `trace_id`                               | `TraceDetail`          |
+| `improve_evidence`      | —                                        | `Vec<Evidence>`        |
+| `improve_run`           | `rounds`                                 | `GatedOutcome`         |
+| `improve_proposals`     | `target`                                 | `Vec<ProposalRecord>`  |
+| `improve_promote`       | `proposal_id`, `confirmed`               | `ActiveVersion`        |
+| `improve_rollback`      | `proposal_id`, `confirmed`               | `ActiveVersion`        |
+| `improve_metrics`       | `proposal_id`                            | `MetricComparison`     |
 
 ### 4.5 安全
 
-| 面 | 措施 |
-|---|---|
-| Tauri 能力 | `capabilities/default.json` 只开必要的；**不开** `shell` / `fs` 任意路径 |
-| 文件上传 | **必须**在 Rust 侧做路径校验（不能只在前端） |
-| 提示词注入 | 提示词是**数据**，不是代码 —— 但它会进 LLM 上下文。GUI 编辑提示词 = 注入面。因此**提示词变更要留审计**（进 `proposals` 表或单独 `prompt_edits` 表） |
-| 危险工具 | `DangerLevel::Destructive` 的工具在 GUI 里**默认禁用**，需显式开启 |
-| `requires_confirmation` | 保留。GUI 里危险工具调用必须弹确认，且**不能**提供「全部批准」的默认勾选 |
+| 面                      | 措施                                                                                                                                                |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tauri 能力              | `capabilities/default.json` 只开必要的；**不开** `shell` / `fs` 任意路径                                                                            |
+| 应用命令登记            | 自定义命令走 `AppManifest::commands` **逐个登记**，不靠「默认全开」（官方默认是所有窗口都能调所有命令）                                      |
+| 文件上传                | **必须**在 Rust 侧做路径校验（不能只在前端）                                                                                                        |
+| 提示词注入              | 提示词是**数据**，不是代码 —— 但它会进 LLM 上下文。GUI 编辑提示词 = 注入面。因此**提示词变更要留审计**（进 `proposals` 表或单独 `prompt_edits` 表） |
+| 危险工具                | `DangerLevel::Destructive` 的工具在 GUI 里**默认禁用**，需显式开启                                                                                  |
+| `requires_confirmation` | 保留。GUI 里危险工具调用必须弹确认，且**不能**提供「全部批准」的默认勾选                                                                            |
+
+> **依据**：[Tauri 官方 Capabilities](https://v2.tauri.app/security/capabilities/) 与 [Capability Reference](https://v2.tauri.app/reference/acl/capability/)：
+> - 「Windows and WebViews which are part of **more than one** capability effectively **merge** the security boundaries and permissions of all involved capabilities.」→ **不要**用 `windows: ["*"]` 宽匹配；
+> - 「If a webview or its window is not matching any capability then it has **no access to the IPC layer at all**.」→ 能力文件是**默认拒绝**的，这是好事；
+> - 「By default, all commands that you registered in your app... are allowed to be used by **all** the windows」→ **必须**用 `AppManifest::commands` 收窄，否则任何前端代码都能调所有命令；
+> - 官方对 `remote` 配置的警告：「Please consider usage of this feature very carefully」→ **不配 `remote`**。
 
 ---
 
@@ -817,57 +847,76 @@ pub struct AppState {
 
 ### 阶段 A：可见（不改业务逻辑）
 
-| # | 任务 | 产出 | 验收 |
-|---|---|---|---|
-| A1 | `LocalTraceStore` + `TraceDetail` | 本地 trace 索引 | 能列出 `.zephyr/traces/` 里的历史运行 |
-| A2 | `TraceRecord` 补 `transfer_history` / `steps` / `usage_total` | JSONL 补字段 | 轨迹里能看到转移路径、逐步明细、token |
+| #   | 任务                                                                      | 产出                  | 验收                                          |
+| --- | ------------------------------------------------------------------------- | --------------------- | --------------------------------------------- |
+| A1  | `LocalTraceStore` + `TraceDetail`                                         | 本地 trace 索引       | 能列出 `.zephyr/traces/` 里的历史运行         |
+| A2  | `TraceRecord` 补 `transfer_history` / `steps` / `usage_total`             | JSONL 补字段          | 轨迹里能看到转移路径、逐步明细、token         |
 | A2b | `ExecutionContext` 加 `step_markers`；`ChatScope` 的 usage 回流到 context | 步数归属 + token 采集 | 逐步明细的步号正确；token 数与 OTel span 一致 |
-| A3 | `src-tauri` 骨架 + `traces_list` / `traces_get` | Tauri 应用起得来 | 前端能画出调用流程树 |
-| A4 | `LiveObserver` | 实时事件推送 | 对话时工具调用**实时**出现 |
+| A3  | `src-tauri` 骨架 + `traces_list` / `traces_get`                           | Tauri 应用起得来      | 前端能画出调用流程树                          |
+| A4  | `LiveObserver`                                                            | 实时事件推送          | 对话时工具调用**实时**出现                    |
 
 > A2 / A2b 是**唯一**碰既有 schema 的改动 —— 只**加字段**，不改已有字段语义，旧 JSONL 文件仍可读（全部带 `#[serde(default)]`）。
 >
-> ⚠️ **A2b 的 token 回流是本方案里唯一需要动 `src/agent/` 的改动**。它的必要性值得单独说明：
+> ⚠️ **A2b 的 token 回流曾是「唯一需要动 `src/agent/` 的改动」—— 但 §4.3 的 `LiveObserver` 方案让它变得可选。**
 >
 > 现状 token 只流向 OTel exporter（`think.rs` → `ChatScope::finish` → `otel.rs`）。JSONL 侧**零** token 数据。
 > 要么把 usage 也写进 `ExecutionContext`（agent 层多一个字段），要么在 `src/eval/` 侧从别处反推（**做不到** —— 没有第二个数据源）。
 >
-> 我的判断：**值得改**。理由是
-> - 改动极小：`ExecutionContext` 加一个 `usage: UsageAccumulator` 字段，`think.rs` 里多写一行；
-> - 不破坏依赖方向：`UsageAccumulator` 是**纯数据**（`agent` 层自己的类型），不引入任何 OTel 依赖；
-> - 不影响 `derive_tree` 的变量隔离（它只继承 instructions 之外的配置，不影响 context）。
+> **但 `LiveObserver` 提供了第三条路**：`ChatScope::finish(output, usage, error)` **已经**收到 usage 了。
+> `LiveObserver` 可以在 `finish` 时把 token 推给前端（`Channel`），**完全不动 `src/agent/`**。
 >
-> 但**如果要严格遵守「`src/agent/` 一行不改」的洁癖**，替代方案是：成本指标只从 OTel/Langfuse 侧取，JSONL 不记 token。**这个取舍我留给实现时决定**，但 GUI 上必须**如实标注**「token 数据来自 Langfuse，需开启 OTLP」。
+> 两条路的取舍：
+>
+> | 方案 | 改 `src/agent/`？ | token 落在哪 | 适用 |
+> |---|---|---|---|
+> | **甲**：`ExecutionContext` 加 usage 字段 | 是（2 处小改） | **JSONL 轨迹里**（可离线分析、可回溯历史） | 需要历史轨迹做成本分析 |
+> | **乙**：`LiveObserver` 推流时带上 token | **否** | **仅实时**（关掉 GUI 就没了） | 只需要「当前这次运行」的成本视图 |
+>
+> **建议：先乙后甲**。阶段 A 的成本面板用 `LiveObserver` 即可（零侵入）；若日后要做「历史轨迹的成本趋势」，再上甲。
+>
+> 若走甲，改动也很小且安全：
+> - `ExecutionContext` 加一个 `usage: UsageAccumulator` 字段；
+> - `think.rs` 里多写一行；
+> - `UsageAccumulator` 是**纯数据**（agent 层自己的类型），不引入任何 OTel 依赖；
+> - 不影响 `derive_tree` 的变量隔离。
 
 ### 阶段 B：可编辑
 
-| # | 任务 | 产出 | 验收 |
-|---|---|---|---|
-| B1 | `PromptSource` + `resolve_prompts` 升级 | 提示词来源可见 | GUI 能显示每个 agent 的提示词来源 |
-| B2 | 提示词编辑 / 磁盘保存 / diff / 历史 / 回滚 | 提示词面板 | 改提示词 → 重启生效 → 看到新提示词 |
-| B3 | `ToolRegistry` + `ToolDescriptor` | 工具目录 | 能列出全部工具、来源、危险等级 |
-| B4 | `ToolPolicy` + JSON 持久化 | 工具开关矩阵 | 关掉 `bash_tool` → 重启后确实没有 |
-| B5 | `KnowledgeConfig` + `RagSettings` | RAG 配置 | 改 chunk_size / top_k / 检索模式 → 重启生效 |
-| B6 | 知识库上传 / 列表 / 删除 / 切片预览 / 检索试跑 | RAG 面板 | 上传 PDF → 能检索到并看到切片 |
+| #   | 任务                                           | 产出           | 验收                                        |
+| --- | ---------------------------------------------- | -------------- | ------------------------------------------- |
+| B1  | `PromptSource` + **新增** `resolve_prompts_with_source()`（旧函数留薄壳） | 提示词来源可见 | GUI 能显示每个 agent 的提示词来源           |
+| B2  | 提示词编辑 / 磁盘保存 / diff / 历史 / 回滚     | 提示词面板     | 改提示词 → 重启生效 → 看到新提示词          |
+| B3  | `ToolRegistry` + `ToolDescriptor`              | 工具目录       | 能列出全部工具、来源、危险等级              |
+| B4  | `ToolPolicy` + JSON 持久化                     | 工具开关矩阵   | 关掉 `bash_tool` → 重启后确实没有           |
+| B5  | `KnowledgeConfig` + `RagSettings`              | RAG 配置       | 改 chunk_size / top_k / 检索模式 → 重启生效 |
+| B6  | 知识库上传 / 列表 / 删除 / 切片预览 / 检索试跑 | RAG 面板       | 上传 PDF → 能检索到并看到切片               |
 
 ### 阶段 C：自我迭代
 
-| # | 任务 | 产出 | 验收 |
-|---|---|---|---|
-| C1 | `metric_snapshots` 表 + `run_gated` 落库 | 逐轮逐用例逐指标 | 跑一轮后能查到每个指标的历史 |
-| C2 | 指标计算层（**只调 `eval/*.py`，不重写判定**） | 多维指标 | 与 `test_deepeval_gate.py` 结果一致 |
-| C3 | 对比面板（分项 + 显著性 + 逐用例） | 指标对比表 | 能回答「哪里提升了 / 哪里退化了」 |
-| C4 | 改进面板（证据 / 跑循环 / 审阅 / 提升 / 回滚） | 改进闭环 | 跑一轮 → 看对比 → 人工采纳 → 重启生效 |
-| C5 | 成本视图（步数 / token / 耗时），**标注不进门槛** | 成本面板 | 明确区分「效果」与「成本」 |
+| #   | 任务                                              | 产出             | 验收                                  |
+| --- | ------------------------------------------------- | ---------------- | ------------------------------------- |
+| **C0** | ⚠️ **修正 `pass_k` 报告语义**（§8.10）——**前置项** | 指标口径正确     | `case_pass_k` 报真正的 pass^k；补报 pass@1；判定逻辑不变；`test_contracts.py` 锁定 |
+| C1  | `metric_snapshots` 表 + `run_gated` 落库          | 逐轮逐用例逐指标 | 跑一轮后能查到每个指标的历史          |
+| C2  | 指标计算层（**只调 `eval/*.py`，不重写判定**）    | 多维指标         | 与 `test_deepeval_gate.py` 结果一致   |
+| C3  | 对比面板（分项 + 显著性 + 逐用例）                | 指标对比表       | 能回答「哪里提升了 / 哪里退化了」     |
+| C4  | 改进面板（证据 / 跑循环 / 审阅 / 提升 / 回滚）    | 改进闭环         | 跑一轮 → 看对比 → 人工采纳 → 重启生效 |
+| C5  | 成本视图（步数 / token / 耗时），**标注不进门槛** | 成本面板         | 明确区分「效果」与「成本」            |
+| C6  | RAG 检索指标（`recall@k` / `nDCG@k` + 分支消融）   | 检索质量视图     | 能回答「RRF 比单向量路好多少」        |
+
+> ⚠️ **C0 必须在 C1/C3 之前**：GUI 一旦把这些数字显示出来，**语义不一致会直接暴露给用户**。
+> 先修口径，再上界面 —— 否则界面会把一个统计上的误解固化下来。
+>
+> **C0 的边界**：只改「**报告的数字**」与「**命名/文档**」，**不动判定逻辑**。
+> `case_is_reliable` 的 `all()` 语义是正确的，McNemar 配对检验也不受影响。
 
 ### 阶段 D：综合 Agent
 
-| # | 任务 | 产出 | 验收 |
-|---|---|---|---|
-| D1 | 能力矩阵视图（由 `ToolPolicy` 渲染） | 矩阵 UI | 与实际工具箱一致 |
-| D2 | 自定义 agent 的增删改（提示词 + 工具 + 拓扑） | agent 管理 | 新 agent 能被 transfer 到 |
-| D3 | 拓扑编辑（复用 `set_sub_agents` 校验） | 树编辑 | 环形 / 双父 / 同名被拒 |
-| D4 | 综合 agent 提示词模板（含 RAG 优先策略） | 提示词模板 | 「先检索后委派」的顺序在提示词里说清 |
+| #   | 任务                                          | 产出       | 验收                                 |
+| --- | --------------------------------------------- | ---------- | ------------------------------------ |
+| D1  | 能力矩阵视图（由 `ToolPolicy` 渲染）          | 矩阵 UI    | 与实际工具箱一致                     |
+| D2  | 自定义 agent 的增删改（提示词 + 工具 + 拓扑） | agent 管理 | 新 agent 能被 transfer 到            |
+| D3  | 拓扑编辑（复用 `set_sub_agents` 校验）        | 树编辑     | 环形 / 双父 / 同名被拒               |
+| D4  | 综合 agent 提示词模板（含 RAG 优先策略）      | 提示词模板 | 「先检索后委派」的顺序在提示词里说清 |
 
 ---
 
@@ -877,60 +926,64 @@ pub struct AppState {
 
 ### 6.1 架构性遗漏
 
-| # | 问题 | 影响 | 对策 |
-|---|---|---|---|
-| **L1** | **前端无法直接复用 Rust 的 SQLite 状态** | 每个面板都要开一次 DB | 库层状态由 `src-tauri` 持有，前端只读快照 |
-| **L2** | **`App` 里的 `Agent` 构造后不可变** | 改提示词/工具必须重启 | 明确「需重启」语义；**不要**为此给 `Agent` 加可变接口（会破坏 `derive_tree` 的变量隔离） |
-| **L3** | **改进层与 GUI 的「同步」问题** | GUI 改了磁盘提示词，但 DB 里有生效版本 → 用户以为改了却没生效 | **必须**在 GUI 显著位置显示当前来源与优先级（§3.1） |
-| **L4** | **`derive_tree` 的变量隔离是评估可比性的前提** | 候选与基线若工具箱不同，指标不可比 | GUI 的「试跑」必须走 `derive_tree`，不能自己拼 `Agent` |
-| **L5** | **A2A 路径不产生 Outcome 投影** | GUI 的 trace 树看不到 A2A 流量 | 独立议题；本设计只标注（§3.4） |
-| **L6** | **W3C `traceparent` 未传播** | 跨进程调用看不到远端内部 | 独立议题；GUI 只能显示到「调用了远端 agent」这一层 |
+| #      | 问题                                           | 影响                                                          | 对策                                                                                     |
+| ------ | ---------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| **L1** | **前端无法直接复用 Rust 的 SQLite 状态**       | 每个面板都要开一次 DB                                         | 库层状态由 `src-tauri` 持有，前端只读快照                                                |
+| **L2** | **`App` 里的 `Agent` 构造后不可变**            | 改提示词/工具必须重启                                         | 明确「需重启」语义；**不要**为此给 `Agent` 加可变接口（会破坏 `derive_tree` 的变量隔离） |
+| **L3** | **改进层与 GUI 的「同步」问题**                | GUI 改了磁盘提示词，但 DB 里有生效版本 → 用户以为改了却没生效 | **必须**在 GUI 显著位置显示当前来源与优先级（§3.1）                                      |
+| **L4** | **`derive_tree` 的变量隔离是评估可比性的前提** | 候选与基线若工具箱不同，指标不可比                            | GUI 的「试跑」必须走 `derive_tree`，不能自己拼 `Agent`                                   |
+| **L5** | **A2A 路径不产生 Outcome 投影**                | GUI 的 trace 树看不到 A2A 流量                                | 独立议题；本设计只标注（§3.4）                                                           |
+| **L6** | **W3C `traceparent` 未传播**                   | 跨进程调用看不到远端内部                                      | 独立议题；GUI 只能显示到「调用了远端 agent」这一层                                       |
 
 ### 6.2 数据与口径遗漏
 
-| # | 问题 | 影响 | 对策 |
-|---|---|---|---|
-| **D1** | **`metric_value` 是裸数字** | 无法分项对比 | 新增 `metric_snapshots`（§3.5.4） |
-| **D2** | **多轮回放的逐轮结果丢失** | 无法画趋势、无法事后复核 | 同上 |
-| **D3** | **token / 步数 / 耗时没有稳定采集** | 成本面板无数据源 | **已核实**：token 在 `think.rs:99-104` 被捕获但只流向 OTel；`AgentEvent` 无 usage 字段。方案见阶段 A2b |
-| **D4** | **`case_id` 在不同用例文件间可能重复** | 对比时张冠李戴 | 对比面板的 case 维度用 `(source_file, case_id)` 复合键 |
-| **D5** | **Judge 分数与确定性指标量纲不同** | 求平均 = 无意义 | 分开展示，**禁止**合并综合分（§3.5.2） |
-| **D6** | **回写层的 `waived` 指标混进通过率** | 数字语义不明 | 既有约定已处理（`metric_name = "waived"` 单独记）；GUI 需区分「通过 / 失败 / 豁免」三态 |
+| #      | 问题                                   | 影响                     | 对策                                                                                                   |
+| ------ | -------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------ |
+| **D1** | **`metric_value` 是裸数字**            | 无法分项对比             | 新增 `metric_snapshots`（§3.5.4）                                                                      |
+| **D2** | **多轮回放的逐轮结果丢失**             | 无法画趋势、无法事后复核 | 同上                                                                                                   |
+| **D3** | **token / 步数 / 耗时没有稳定采集**    | 成本面板无数据源         | **已核实**：token 在 `think.rs:99-104` 被捕获但只流向 OTel；`AgentEvent` 无 usage 字段。方案见阶段 A2b |
+| **D4** | **`case_id` 在不同用例文件间可能重复** | 对比时张冠李戴           | 对比面板的 case 维度用 `(source_file, case_id)` 复合键                                                 |
+| **D5** | **Judge 分数与确定性指标量纲不同**     | 求平均 = 无意义          | 分开展示，**禁止**合并综合分（§3.5.2）                                                                 |
+| **D6** | **回写层的 `waived` 指标混进通过率**   | 数字语义不明             | 既有约定已处理（`metric_name = "waived"` 单独记）；GUI 需区分「通过 / 失败 / 豁免」三态                |
+| **D7** | ⚠️ **`pass_k()` 的语义与命名不符**（**已核实是真缺陷**） | GUI 一旦显示这些数字就会暴露给用户 | **阶段 C 的前置项**。判定逻辑（`case_is_reliable` 的 `all()`）**是对的**，不动；但**报告的数字**要改成真正的 pass^k，并补报 pass@1。见 §8.10 |
+| **D8** | **pass^k 的置信区间不能用 Wilson 下界立方** | 会得到无效区间 | 已核实：项目**没有**踩这个坑（Wilson 下界比的是 `c/n`，没有立方）。但新增 `metric_snapshots` 时**不能**引入立方。见 [ICLR 2027 论文](https://acceptodds.com/papers/iclr2027-2786) |
+| **D9** | **pass^k 的区间应在「任务级」而非「调用级」** | 任务内多次试验不独立，朴素区间过窄 | 同任务内的试验共享 `p_i`，朴素二项区间覆盖率不足（设计效应）。区间应通过**重采样整条任务**构造 |
+| **D10** | **RRF 相比单路的收益无法量化** | 用户不知道 RRF 值不值得 | 加 `recall@k` / `nDCG@k` + 分支消融（§8.9）。已核实本项目 RRF 实现**符合标准**（`k=60`、同分按 id 排序），不需要改 |
 
 ### 6.3 UI / 交互遗漏
 
-| # | 问题 | 影响 | 对策 |
-|---|---|---|---|
-| **U1** | **「准确率」单数字误导** | 用户只看 71%→86%，看不到候选多调了无关工具 | 首屏显示 `pass^k`，其余指标默认展开 |
-| **U2** | **成本指标与效果指标混排** | 诱导「优化」出更蠢的 agent | 成本单独一区，标注「不进门槛」（§3.5.2） |
-| **U3** | **`min_similarity` 在 Hybrid 下不生效** | 用户设了阈值以为生效了 | 配置项旁**实时显示该模式下是否生效** |
-| **U4** | **vec0 维度固定** | 换 embedding 模型后写入被拒，错误难懂 | 换模型时弹「需重建知识库」确认 |
-| **U5** | **提示词来源不可见** | 改了不生效，误判为 bug | §3.1 的来源列是**必做项**，不是可选优化 |
-| **U6** | **危险工具默认关闭** | 用户不知道 `bash_tool` 被关了 | 工具面板显式区分「因策略禁用」与「不可用」 |
-| **U7** | **「需重启生效」提示不足** | 用户改完等半天没变化 | 所有写配置的操作都返回 `requires_restart: true`，前端统一提示 |
-| **U8** | **审批弹窗不能有「默认全批准」** | 危险操作被批量放行 | §4.5 安全表 |
+| #      | 问题                                    | 影响                                       | 对策                                                          |
+| ------ | --------------------------------------- | ------------------------------------------ | ------------------------------------------------------------- |
+| **U1** | **「准确率」单数字误导**                | 用户只看 71%→86%，看不到候选多调了无关工具 | 首屏显示 `pass^k`，其余指标默认展开                           |
+| **U2** | **成本指标与效果指标混排**              | 诱导「优化」出更蠢的 agent                 | 成本单独一区，标注「不进门槛」（§3.5.2）                      |
+| **U3** | **`min_similarity` 在 Hybrid 下不生效** | 用户设了阈值以为生效了                     | 配置项旁**实时显示该模式下是否生效**                          |
+| **U4** | **vec0 维度固定**                       | 换 embedding 模型后写入被拒，错误难懂      | 换模型时弹「需重建知识库」确认                                |
+| **U5** | **提示词来源不可见**                    | 改了不生效，误判为 bug                     | §3.1 的来源列是**必做项**，不是可选优化                       |
+| **U6** | **危险工具默认关闭**                    | 用户不知道 `bash_tool` 被关了              | 工具面板显式区分「因策略禁用」与「不可用」                    |
+| **U7** | **「需重启生效」提示不足**              | 用户改完等半天没变化                       | 所有写配置的操作都返回 `requires_restart: true`，前端统一提示 |
+| **U8** | **审批弹窗不能有「默认全批准」**        | 危险操作被批量放行                         | §4.5 安全表                                                   |
 
 ### 6.4 流程与治理遗漏
 
-| # | 问题 | 影响 | 对策 |
-|---|---|---|---|
-| **G1** | **GUI 提供了「一键自动提升」** | 人被从决策环里删掉 | §3.6.2 两条线；候选默认进「待审阅」 |
-| **G2** | **元改进在 GUI 里被简化** | 改门槛 = 改裁判 = 自己给自己发奖牌 | `MetaTargetKind::allows_auto_promote()` 保持全 `false`；GUI 保留 `confirmed` 参数 |
-| **G3** | **判定逻辑在 GUI 里被重写** | 「GUI 说通过、CI 说失败」 | §3.6 核心原则；集成测试锁死 stdout 纯净性（既有约定） |
-| **G4** | **候选用例（`candidates.jsonl`）被误当回归用例** | 掺「永远绿」的用例，门禁静悄悄变弱 | GUI 明确分区显示「候选 / 已复核」；候选不进默认门禁 |
-| **G5** | **badcase 自动回流绕过人工复核** | 缺验收条件的用例进回归集 | 沿用既有 CI 策略：只追加候选 + 开 PR 让人复核 |
-| **G6** | **GUI 改了提示词但没进审计** | 不知道谁在什么时候改了什么 | 提示词编辑落审计（`prompt_edits` 表或复用 `proposals`） |
-| **G7** | **多轮改进之间无「基线快照」** | 第 3 轮的基线是第 2 轮**生效后**的版本，比较对象漂移 | 每轮记录基线的 `version` 与 `proposal_id`，面板上标出「对比的是哪一版」 |
+| #      | 问题                                             | 影响                                                 | 对策                                                                              |
+| ------ | ------------------------------------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| **G1** | **GUI 提供了「一键自动提升」**                   | 人被从决策环里删掉                                   | §3.6.2 两条线；候选默认进「待审阅」                                               |
+| **G2** | **元改进在 GUI 里被简化**                        | 改门槛 = 改裁判 = 自己给自己发奖牌                   | `MetaTargetKind::allows_auto_promote()` 保持全 `false`；GUI 保留 `confirmed` 参数 |
+| **G3** | **判定逻辑在 GUI 里被重写**                      | 「GUI 说通过、CI 说失败」                            | §3.6 核心原则；集成测试锁死 stdout 纯净性（既有约定）                             |
+| **G4** | **候选用例（`candidates.jsonl`）被误当回归用例** | 掺「永远绿」的用例，门禁静悄悄变弱                   | GUI 明确分区显示「候选 / 已复核」；候选不进默认门禁                               |
+| **G5** | **badcase 自动回流绕过人工复核**                 | 缺验收条件的用例进回归集                             | 沿用既有 CI 策略：只追加候选 + 开 PR 让人复核                                     |
+| **G6** | **GUI 改了提示词但没进审计**                     | 不知道谁在什么时候改了什么                           | 提示词编辑落审计（`prompt_edits` 表或复用 `proposals`）                           |
+| **G7** | **多轮改进之间无「基线快照」**                   | 第 3 轮的基线是第 2 轮**生效后**的版本，比较对象漂移 | 每轮记录基线的 `version` 与 `proposal_id`，面板上标出「对比的是哪一版」           |
 
 ### 6.5 技术性遗漏
 
-| # | 问题 | 影响 | 对策 |
-|---|---|---|---|
-| **T1** | **Tauri 2.0 的前端构建链与 Rust 构建链耦合** | 前端热更新时 Rust 也要重编 | 前端独立 `npm run dev` + `tauri dev`；CI 里分开跑 |
-| **T2** | **`App` 不是 `Clone`**，前端多标签页会共享同一 `RwLock`** | 两个标签页同时跑会串会话 | 会话 id 作为 key，`ExecutionContext` 按 session 隔离；或明确单窗口使用 |
-| **T3** | **embedding 批量上限 10** | 大批量上传慢 | 复用 `embed_texts()` 的内部分批；上传时显示进度 |
-| **T4** | **`sqlcipher` / 敏感信息** | 用户上传的文档明文落盘 | 至少在 UI 上明示「文档明文存于 `.zephyr/knowledge.db`」 |
-| **T5** | **大文件上传阻塞 UI** | 界面卡死 | 上传走 Tauri 异步命令 + 进度事件；解析在 Rust 侧分块 |
+| #      | 问题                                                        | 影响                       | 对策                                                                   |
+| ------ | ----------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
+| **T1** | **Tauri 2.0 的前端构建链与 Rust 构建链耦合**                | 前端热更新时 Rust 也要重编 | 前端独立 `npm run dev` + `tauri dev`；CI 里分开跑                      |
+| **T2** | **`App` 不是 `Clone`**，前端多标签页会共享同一 `RwLock`\*\* | 两个标签页同时跑会串会话   | 会话 id 作为 key，`ExecutionContext` 按 session 隔离；或明确单窗口使用 |
+| **T3** | **embedding 批量上限 10**                                   | 大批量上传慢               | 复用 `embed_texts()` 的内部分批；上传时显示进度                        |
+| **T4** | **`sqlcipher` / 敏感信息**                                  | 用户上传的文档明文落盘     | 至少在 UI 上明示「文档明文存于 `.zephyr/knowledge.db`」                |
+| **T5** | **大文件上传阻塞 UI**                                       | 界面卡死                   | 上传走 Tauri 异步命令 + 进度事件；解析在 Rust 侧分块                   |
 
 ---
 
@@ -938,74 +991,255 @@ pub struct AppState {
 
 本方案**不破坏**以下既有约定（逐条核对）：
 
-| 既有约定 | 本方案是否遵守 | 说明 |
-|---|---|---|
-| `src/agent/` 不打印任何东西 | ✅ | Tauri 事件走 `AgentObserver` 扩展点，不在库层打印 |
-| `src/agent/` 对 `opentelemetry` 零编译期依赖 | ✅ | `LiveObserver` 放在 `src/eval/observer/`，依赖方向仍是「后端 → agent」 |
-| `src/improve/` 不自己埋点 | ✅ | 改进层继续只落 SQLite，观测仍由 `src/eval/` 负责 |
-| 提示词三级优先级 | ✅ | GUI 编辑写磁盘层，**不绕过**改进版本 |
-| `ToolBox::insert` 后写覆盖 / `insert_if_absent` 不覆盖 | ✅ | 策略层沿用同一规则 |
-| `ToolBox` 键取自 `tool.name()` | ✅ | `ToolRegistry` 同源 |
-| 远端 A2A 工具名不可覆盖本地 | ✅ | §3.2.2 |
-| `auto_promote` 默认 `false` | ✅ | §3.6.2 |
-| 元改进 `allows_auto_promote()` 全 `false` | ✅ | §3.6.2 |
-| 判定逻辑只有一份（`eval/*.py`） | ✅ | §3.6 核心原则 |
-| 缺省 tier 是 `regression`（最严） | ✅ | GUI 分层展示，缺省按最严 |
-| 课程排序 tier 在失败率之前 | ✅ | 复用 `order_curriculum` |
-| badcase 回流只增不减 + 按 case_id 去重 | ✅ | 不在 GUI 里重写 |
-| 候选用例排除在默认门禁外 | ✅ | §6.4 G4 |
-| `zephyr-improve` CLI 与 GUI 同源 | ✅ | GUI 复用 `src/app/improve_cli.rs` 的实现路径 |
-| `src/agent/` **尽量不改** | ⚠️ **一处例外** | 阶段 A2b 的 token 回流需要给 `ExecutionContext` 加字段。**这是本方案唯一触碰 `src/agent/` 的改动**，见阶段 A2b 的取舍说明 |
+| 既有约定                                               | 本方案是否遵守  | 说明                                                                                                                      |
+| ------------------------------------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `src/agent/` 不打印任何东西                            | ✅              | Tauri 事件走 `AgentObserver` 扩展点，不在库层打印                                                                         |
+| `src/agent/` 对 `opentelemetry` 零编译期依赖           | ✅              | `LiveObserver` 放在 `src/eval/observer/`，依赖方向仍是「后端 → agent」                                                    |
+| `src/improve/` 不自己埋点                              | ✅              | 改进层继续只落 SQLite，观测仍由 `src/eval/` 负责                                                                          |
+| 提示词三级优先级                                       | ✅              | GUI 编辑写磁盘层，**不绕过**改进版本                                                                                      |
+| `ToolBox::insert` 后写覆盖 / `insert_if_absent` 不覆盖 | ✅              | 策略层沿用同一规则                                                                                                        |
+| `ToolBox` 键取自 `tool.name()`                         | ✅              | `ToolRegistry` 同源                                                                                                       |
+| 远端 A2A 工具名不可覆盖本地                            | ✅              | §3.2.2                                                                                                                    |
+| `auto_promote` 默认 `false`                            | ✅              | §3.6.2                                                                                                                    |
+| 元改进 `allows_auto_promote()` 全 `false`              | ✅              | §3.6.2                                                                                                                    |
+| 判定逻辑只有一份（`eval/*.py`）                        | ✅              | §3.6 核心原则                                                                                                             |
+| 缺省 tier 是 `regression`（最严）                      | ✅              | GUI 分层展示，缺省按最严                                                                                                  |
+| 课程排序 tier 在失败率之前                             | ✅              | 复用 `order_curriculum`                                                                                                   |
+| badcase 回流只增不减 + 按 case_id 去重                 | ✅              | 不在 GUI 里重写                                                                                                           |
+| 候选用例排除在默认门禁外                               | ✅              | §6.4 G4                                                                                                                   |
+| `zephyr-improve` CLI 与 GUI 同源                       | ✅              | GUI 复用 `src/app/improve_cli.rs` 的实现路径                                                                              |
+| `src/agent/` **尽量不改**                              | ✅ **可做到**   | 阶段 A 的成本面板用 `LiveObserver`（`ChatScope::finish` 已收到 usage），**零侵入**。若日后要做「历史轨迹成本趋势」再上 A2b 方案甲            |
+| 判定逻辑只有一份                                       | ✅              | 阶段 C 的 `case_pass_k` 修正**只改报告值**，判定逻辑（`case_is_reliable` 的 `all()`）不动，McNemar 检验不受影响（§8.10）                |
 
 **需要修改的既有代码路径汇总**：
 
-| 文件 | 改动 | 兼容性 |
-|---|---|---|
-| `src/eval/jsonl.rs` `TraceRecord` | **加三个字段**（`transfer_history` / `steps` / `usage_total`），全部 `#[serde(default)]` | 旧 JSONL 文件仍可读（缺字段走默认值） |
-| `src/agent/context.rs` `ExecutionContext` | **加一个字段**（token 累加器），阶段 A2b | 纯数据，不引入新依赖 |
-| `src/agent/runtime/think.rs` | **加一行**（把 usage 写进 context），阶段 A2b | 只写 context，不碰其它逻辑 |
-| `src/improve/store.rs` | **加一张表**（`metric_snapshots`） | `CREATE TABLE IF NOT EXISTS`，不动既有三表 |
-| `src/improve/cycle.rs` `run_gated` | **加落库调用**（每轮每用例每指标写一行） | 判定逻辑不变，仍调 `PromotionGate` |
-| `src/app/prompts.rs` | `resolve_prompts` 返回类型升级（`String` → `ResolvedPrompt`） | **破坏性**：调用点要跟着改（只有 `builder.rs` 一处） |
-| `src/knowledge/store.rs` | **加一个方法** `list_chunks(document_id)` | 纯新增 |
+| 文件                                      | 改动                                                                                     | 兼容性                                               |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `src/eval/jsonl.rs` `TraceRecord`         | **加三个字段**（`transfer_history` / `steps` / `usage_total`），全部 `#[serde(default)]` | 旧 JSONL 文件仍可读（缺字段走默认值）                |
+| `src/agent/context.rs` `ExecutionContext` | **加一个字段**（token 累加器），**可选**（阶段 A2b 方案甲）                             | 纯数据，不引入新依赖；方案乙可完全绕过              |
+| `src/agent/runtime/think.rs`              | **加一行**（把 usage 写进 context），**可选**                                           | 只写 context，不碰其它逻辑                           |
+| `src/improve/store.rs`                    | **加一张表**（`metric_snapshots`）                                                       | `CREATE TABLE IF NOT EXISTS`，不动既有三表           |
+| `src/improve/cycle.rs` `run_gated`        | **加落库调用**（每轮每用例每指标写一行）                                                 | 判定逻辑不变，仍调 `PromotionGate`                   |
+| `src/app/prompts.rs`                      | **新增** `resolve_prompts_with_source()`；**旧函数保留为薄壳**                           | **非破坏性**：既有调用点零改动                       |
+| `src/knowledge/store.rs`                  | **加一个方法** `list_chunks(document_id)`                                                | 纯新增                                               |
+| `eval/promotion_gate.py`                  | **改报告值**（`case_pass_k` 报真正的 pass^k + 补报 pass@1），**不动判定**                | 见 §8.10；`test_contracts.py` 需同步更新            |
 
-> ⚠️ **`src/app/prompts.rs` 的返回类型升级是唯一的破坏性改动。** `resolve_prompts` 的返回值结构变了，调用点（`src/app/builder.rs`）要跟着改。
->
-> 替代方案：**不改** `resolve_prompts` 的签名，**另加**一个 `resolve_prompts_with_source()`，保留旧的当薄壳。这样改动面更小、可回退。**我倾向这个替代方案。**
+> ✅ **无破坏性改动。** `resolve_prompts` 的签名**不动** —— 另加 `resolve_prompts_with_source()`，旧函数降级为薄壳（`resolve_prompts_with_source(...).contents` 取内容）。既有调用点（`src/app/builder.rs` 等）**零改动**，只有 GUI 用新函数。
 
 ---
 
-## 8. 决策点（需要确认）
+## 8. 决策记录（基于权威文档，已定）
 
-以下是需要**人**拍板的取舍，我不擅自决定：
+以下决策**已依据一手文档确定**，不再需要拍板。每条都附来源与理由。
 
-1. **前端框架**：Vue 3 还是 React？（影响组件写法，不影响架构）
-2. **配置持久化格式**：JSON（人类可读、可手改）还是 SQLite（可查询）？我倾向 **JSON** —— 策略类配置需要人直接编辑与 diff。
-3. **提示词编辑是否需要「富文本」**：纯 Markdown 文本框（够用、diff 友好）还是所见即所得编辑器？我倾向**纯 Markdown** —— 提示词本质是文本，富文本会引入格式噪音。
-4. **是否保留 CLI**：我强烈建议**保留**（CI 与脚本依赖它），GUI 只是另一个前端。
-5. **指标面板是否默认显示 Judge 分数**：我倾向**默认折叠**，因为它需要外部凭据且会误判。
+### 8.1 前端框架：**Vue 3 + TypeScript + Vite**
+
+**依据**：[Tauri 官方 Frontend Configuration](https://v2.tauri.app/start/frontend/) 明确「Tauri 与前端框架无关，对 React / Vue / Svelte / Solid 均推荐 Vite」；[create-tauri-app](https://github.com/tauri-apps/create-tauri-app/) 官方模板同时提供 `vue-ts` / `react-ts` / `svelte-ts`。
+
+**理由**：
+- 官方对三者**无偏好**，因此应按项目自身情况选，而不是「哪个更先进」；
+- 本项目要画的是**树形调用流程 + 指标对比表** —— 这类视图的核心是「结构化数据 → 嵌套渲染」，Vue 的模板语法 + 响应式系统在这个场景下最直接（`v-for` 递归组件天然适合画树）；
+- **Vite 8** 是官方当前推荐的构建工具（[Vite 指南](https://v2.tauri.app/start/frontend/vite/) 标注「accurate as of Vite 8」），`strictPort: true` 是**必须**的 —— Tauri 要求固定端口，端口被占用会静默失败。
+
+**硬性配置要求**（来自官方 Vite 指南）：
+- `tauri.conf.json`：`frontendDist: "../dist"`、`devUrl: "http://localhost:5173"`；
+- `vite.config.ts`：`server.strictPort: true`、`port: 5173`、`host: host || false`；
+- `protocol: 'ws'`。
+
+> ⚠️ **一个容易踩的坑**：Vite 只打包**构建时可见**的静态资源。运行时拼出来的路径（如 `img.src = './assets/photo.png'`）**不会**进入 `dist`，开发时正常、打包后 404。需要动态资源时用 `?url` 或 `new URL(...)`。
+
+### 8.2 配置持久化：**JSON（`ToolPolicy` / `KnowledgeConfig` / `RagSettings`）**
+
+**依据**：无外部强制标准，但基于两条工程事实：
+
+1. **这些配置是「策略」不是「数据」** —— 数量少（个位数）、结构扁平、需要人直接读懂并手改；
+2. **Tauri 官方推荐用 scoped permissions 让配置「可被人在 Rust 侧强制执行」**（[Command Scopes](https://v2.tauri.app/security/scope/)：「the scope is passed to the command and handling or properly enforcing is implemented by the command itself」）。
+
+**理由**：
+- JSON 可直接 `git diff`、可手改、可作为「配置文件即文档」；
+- SQLite 的优势在「大量记录 + 条件查询」，而这里两者都不需要；
+- **但 RAG 的「文档列表 / 切片 / 检索结果」必须留在 SQLite**（那是数据，量级会涨）。
+
+**分工**：**配置走 JSON，数据走 SQLite**。这个边界要明确，不能混。
+
+### 8.3 提示词编辑：**纯 Markdown 文本框**
+
+**依据**：[Langfuse Prompt Management](https://langfuse.com/docs/prompt-and-skill-management/overview) 把 prompt 定义为「text or chat templates」；[Langfuse Prompt Version Control](https://langfuse.com/docs/prompt-management/features/prompt-version-control) 的核心机制是 **version + label**（`production` / `staging`），全部围绕**文本版本**。
+
+**理由**：
+- Langfuse 的 prompt 版本模型就是**纯文本 + 版本号 + label**，没有富文本；
+- 富文本编辑器会引入 markdown ↔ HTML 往返的**格式噪音**，让「diff 两个提示词版本」变得不精确 —— 而 diff 精度恰恰是 RSI 改进循环的命门（要能看出「候选比基线多了哪一条约束」）。
+
+**采用 Langfuse 的版本模型**（与既有 `src/improve/store.rs` 的 `active_versions` 对齐）：
+
+| Langfuse 概念 | 本项目对应 |
+|---|---|
+| version ID | `active_versions.version` |
+| label (`production`) | 「当前生效」= `active_versions` 指向的提案 |
+| `latest` label | 「最近创建」= `proposals` 表按 `created_at` 排序 |
+
+> ⚠️ **Langfuse 有条重要规则值得借鉴**：label 找不到时**报 404，绝不静默回退**到 `production` 或 `latest`。
+>
+> 本项目的现状**恰好相反**：`active_version()` 指向的提案丢失时，只 `tracing::warn!` 然后返回 `None` → **静默回退到内置默认值**。这会让「提示词悄悄变回默认」被当成正常行为。
+>
+> **建议**：GUI 在读不到生效版本时**显式报错**（而不是显示「使用内置默认」），让不一致可见。**这是本方案采纳 Langfuse 的一条实质改进。**
+
+### 8.4 保留 CLI：**保留，且 CLI 是「CI 权威」，GUI 是「另一个前端」**
+
+**依据**：[Anthropic Demystifying evals for AI agents](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) 反复强调 grader 必须**可信**、**可复现**、且需要**读 transcript 验证 grader 本身是否在正确工作**；这要求 grader 逻辑有单一权威实现。
+
+**理由**：
+- 判定逻辑只有一份（`eval/*.py`）—— 已在既有约定中确立；
+- CLI 保留 → CI 门禁与 GUI **共用**同一份 Python 脚本 → 不会出现「GUI 说通过、CI 说失败」；
+- GUI **不能**取代 CLI，因为 CI 门禁需要**非交互**执行。
+
+### 8.5 Judge 分数：**默认折叠 + 强制标注采样来源**
+
+**依据**：[Anthropic](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) 明确列出 model-based grader 的缺陷：「Non-deterministic / More expensive than code / **Requires calibration with human graders for accuracy**」；[Building strong safety evaluations](https://www.anthropic.com/research/building-strong-safety-evaluations) 进一步要求「have humans label a sample of the transcripts **without seeing the grader's verdicts**」。
+
+**理由**：未经校准的 Judge 分数**不能与确定性指标并列**，更不能求平均。因此：
+- 默认折叠（不占据首屏）；
+- 展示时**必须**带：采样数、Judge 模型、时间窗、是否经过人工校准；
+- 若未经人工校准 → 标注「**未校准，仅供参考**」。
+
+### 8.6 实时事件：**用 `Channel` 而不是 `Event`**
+
+**依据**：[Tauri 官方 Calling the Frontend from Rust](https://v2.tauri.app/develop/calling-frontend/) 明确区分：
+
+> 「The event system was designed for situations where **small amounts** of data need to be streamed... It is **not** designed for low latency or high throughput situations.」
+> 「**Channels** are designed to be fast and deliver **ordered** data.」
+
+且官方指出事件系统的两个硬限制：**无类型支持**、**payload 恒为 JSON 字符串**、**不支持 capabilities 细粒度控制**。
+
+**决定**：
+| 用途 | 机制 | 理由 |
+|---|---|---|
+| 工具调用 / 结果 / LLM 往返的**流式推送** | **`Channel`** | 需要**有序** + 高频 + 有类型 |
+| 「配置已变更」「改进循环完成」等**低频通知** | `Event` | 官方定位就是「小量数据 + 生命周期通知」 |
+
+**Channel 的额外好处**：官方文档明确它「automatically orders the messages」（每条消息带 index，前端会**缓冲乱序**直到缺的那条到达）—— 这正好解决「事件系统下 async listener 可能乱序」的问题。
+
+> 这也修正了原设计（§4.3）里「用 event 推流」的表述。**`LiveObserver` 的实现不变**（它仍是 `AgentObserver` 的一个实现，零侵入 `src/agent/`），只是**传输层**从 `Event` 换成 `Channel`。
+
+### 8.7 状态管理：**Rust 侧 `RwLock<AppState>` + 前端 store**
+
+**依据**：[Tauri 官方 State Management](https://v2.tauri.app/develop/state-management/) 推荐 `app.manage(Mutex<AppState>)`，访问时 `State<'_, Mutex<AppState>>`；[Process Model](https://v2.tauri.app/concept/process-model/) 明确「The Core process should also be responsible for managing global state, such as settings or database connections」—— 目的是「protect your business-sensitive data from prying eyes in the Frontend」。
+
+**决定**：
+```rust
+app.manage(RwLock::new(AppState { ... }));
+```
+- 用 `RwLock` 而非 `Mutex`（读写比高：大部分命令只读）；
+- **业务权威状态在 Rust**，前端只有 UI 状态；
+- 命令是**无状态函数**，状态是「数据库」。
+
+### 8.8 能力（capabilities）：**按窗口最小授权 + 应用命令走 `AppManifest`**
+
+**依据**：[Tauri 官方 Capabilities](https://v2.tauri.app/security/capabilities/) 与 [Capability Reference](https://v2.tauri.app/reference/acl/capability/)：
+
+> 「Windows and WebViews which are part of more than one capability effectively **merge** the security boundaries and permissions of all involved capabilities.」
+> 「If a webview or its window is not matching any capability then it has **no access to the IPC layer at all**.」
+> 「By default, all commands that you registered in your app... are allowed to be used by **all** the windows... To change that, consider using `AppManifest::commands`.」
+
+**决定**：
+1. `capabilities/default.json` 只授予**必要**的核心权限（`core:event:default` / `core:path:default` / `core:window:default` 等），**不开** `shell` / `fs:allow-*` 的宽泛授权；
+2. **应用自定义命令**（`chat_send` / `prompts_save_disk` / `knowledge_upload` 等）通过 `AppManifest::commands` **逐个登记**，而不是靠「默认全开」；
+3. **不使用** `remote` 配置（官方警告：「Please consider usage of this feature very carefully」）；
+4. 若将来开多窗口，**按窗口分 capability 文件**、避免 `windows: ["*"]` 宽匹配（合并语义会让边界失效）。
+
+### 8.9 RAG 检索质量：**引入 `Recall@k` / `nDCG@k` 评估**
+
+**依据**：[OpenSearch RRF 文档](https://docs.opensearch.org/latest/vector-search/ai-search/hybrid-search/rrf/) 给出 RRF 标准公式与 `k=60` 推荐值，并指出 RRF 的代价：「RRF averaged **3.86% lower NDCG@10** than the score-based hybrid」—— 即 RRF 是**稳健性换精度**的取舍。[QASkills RAG Testing](https://qaskills.sh/blog/rag-testing-hybrid-retrieval-tuning) 给出指标选择表与「**先量检索，再量生成**」的顺序。
+
+**已核实**：本项目的 RRF 实现（`src/knowledge/hybrid.rs`）**完全符合标准** —— `score(d) = Σ 1/(k + rank_i(d))`、`k = 60`（`RRF_K`）、同分按 id 排序保证可复现。**无需修改**。
+
+**但缺一块**：现在**无法回答「RRF 到底比纯向量路好多少」**。这正是用户在「RAG 管理」界面里会想知道的。
+
+**决定**：RAG 面板加一组**检索层指标**（不是端到端指标）：
+
+| 指标 | 口径 | 用途 |
+|---|---|---|
+| `recall@k` | 相关文档出现在前 k 个的比例 | 候选集覆盖率 |
+| `nDCG@k` | 有梯级相关度时的排序质量 | 最终排序质量 |
+| `precision@k` | 前 k 个里相关的比例 | 上下文噪音 |
+| `MRR` | 首个相关结果的名次 | 「一次命中」型任务 |
+
+**关键约束**（来自 [QASkills](https://qaskills.sh/blog/rag-testing-hybrid-retrieval-tuning) 与 [QABattle](https://qabattle.com/blog/testing-reciprocal-rank-fusion-hybrid-rag)）：
+- **macro-average**（逐查询平均），不用 micro —— 一个查询的判断多不代表它更重要；
+- **必须做分支消融**：lexical-only / vector-only / union / RRF 四路对比，且**候选深度要对齐**（否则「RRF 赢」可能只是因为它取了更多候选）；
+- **检索指标与生成指标分开报** —— 「排序变好」不等于「答案变好」；
+- **参数（`k`、权重、深度）只能在 dev 集上调**，在 test 集上调并报告最好结果是**多重比较泄漏**。
+
+### 8.10 ⚠️ 发现一个真实缺陷：`pass_k()` 的语义与命名不符
+
+**这是本次调研最重要的发现**，必须单独记录。
+
+**核实过程**（已用 Python 实跑验证）：
+
+| 实现 | `c=7, n=10, k=3` 的值 | 语义 |
+|---|---|---|
+| 论文的 plug-in `(c/n)^k` | 0.3430 | **上偏**（Jensen 不等式，`x^k` 在 [0,1] 上凸） |
+| 论文的无偏估计量 `C(c,k)/C(n,k)` | 0.2917 | 无偏（UMVUE） |
+| **本项目 `pass_k(7, 10)`** | **0.7000** | **既不是 pass^k 也不是 pass^k 的无偏估计 —— 这是单次通过率 `p̂`（即 pass@1）** |
+
+**问题**：`eval/pass_k.py` 的 `pass_k(successes, trials)` 直接返回 `successes / trials`，函数名与文档都叫它「pass^k：k 次**全部**成功的比例」，但它算的**根本不是** `p^k`，而是 `p̂`。
+
+**但判定逻辑是对的**：`eval/promotion_gate.py` 的 `case_is_reliable(runs)` 用 `all(runs)` —— 语义确实是 pass^k（全对才算可靠）。`eval/pass_k.py` 的门禁用 Wilson 下界比较，**也没有**把下界立方，所以**没有**踩「Wilson 下界立方」的坑（那是 [ICLR 2027 论文](https://acceptodds.com/papers/iclr2027-2786) 警告的错误做法）。
+
+**真正的缺陷是「报告的数字与判定用的语义不一致」**：
+
+```
+runs = [True, True, False]
+  case_pass_k(runs)     = 0.6667   ← 报告出去的数字（说是 pass^k）
+  case_is_reliable(runs) = False   ← 实际判定用的（全对）
+```
+
+两者在 3/3 时都是 1.0（看不出差别），在 2/3 时一个是 0.667、一个是 0 —— **报告值会让人以为「这条用例有 67% 的可靠性」，实际判定是「0% 可靠」**。
+
+**决定**：
+1. **不立即改判定逻辑**（`case_is_reliable` 的 `all()` 语义是正确的，且 McNemar 配对检验不受影响）；
+2. **但必须修正「报告的数字」**：`case_pass_k` 应改为报告**真正的 pass^k**（用无偏估计量 `C(c,k)/C(n,k)`，因为 n=k 时它退化为「全对=1，否则=0」，恰好与 `case_is_reliable` 一致）；
+3. **同时补报 `pass@1`**（即 `c/n`）—— 它是「能力」，与「可靠性」是两个不同的产品需求（[Anthropic](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)：「pass@k for tools where one success matters, pass^k for agents where consistency is essential」）；
+4. **修正命名与文档** —— 函数名 `pass_k` 与实际语义不符是**文档债**，会持续误导后来者。
+
+**这一条要进 §6 遗漏清单，并列为阶段 C 的前置项** —— 因为 GUI 一旦显示这些数字，语义不一致就会**直接暴露给用户**。
+
+### 8.11 决策汇总
+
+| # | 决策 | 结论 | 一手来源 |
+|---|---|---|---|
+| 8.1 | 前端框架 | Vue 3 + TS + Vite 8 | [Tauri Frontend Config](https://v2.tauri.app/start/frontend/) |
+| 8.2 | 配置持久化 | JSON（配置）/ SQLite（数据） | [Tauri Command Scopes](https://v2.tauri.app/security/scope/) |
+| 8.3 | 提示词编辑 | 纯 Markdown + version/label 模型 | [Langfuse Prompt Version Control](https://langfuse.com/docs/prompt-management/features/prompt-version-control) |
+| 8.4 | CLI | 保留，判定逻辑单一权威 | [Anthropic Demystifying evals](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) |
+| 8.5 | Judge 分数 | 默认折叠 + 标注采样与校准状态 | [Anthropic](https://www.anthropic.com/research/building-strong-safety-evaluations) |
+| 8.6 | 实时推送 | **`Channel`**（流式）/ `Event`（低频通知） | [Tauri Calling the Frontend](https://v2.tauri.app/develop/calling-frontend/) |
+| 8.7 | 状态管理 | Rust `RwLock<AppState>` | [Tauri State Management](https://v2.tauri.app/develop/state-management/) |
+| 8.8 | 安全边界 | 按窗口最小授权 + `AppManifest::commands` | [Tauri Capabilities](https://v2.tauri.app/security/capabilities/) |
+| 8.9 | RAG 检索评估 | 加 `recall@k` / `nDCG@k` + 分支消融 | [OpenSearch RRF](https://docs.opensearch.org/latest/vector-search/ai-search/hybrid-search/rrf/) |
+| 8.10 | **`pass_k` 语义** | **修正报告值与命名，判定逻辑不动** | [ICLR 2027 pass^k 统计](https://acceptodds.com/papers/iclr2027-2786) |
 
 ---
 
 ## 9. 附录：现有代码 → 新组件映射
 
-| 现有 | 新组件 | 动作 |
-|---|---|---|
-| `src/app/prompts.rs` | `PromptsView` | 升级 `resolve_prompts` 返回类型 |
-| `src/improve/store.rs` | `PromptsView` / `ImproveView` | 直接复用（加 `metric_snapshots` 表） |
-| `src/improve/prompt_store.rs` | `PromptsView` | 直接复用 |
-| `src/tool.rs` `ToolBox` | `ToolRegistry` | 保留 `ToolBox`，在其上抽注册表 |
-| `src/app/builder.rs` | `ToolsView` / `AppState` | 分配逻辑改为读 `ToolPolicy` |
-| `src/knowledge/knowledge_base.rs` | `RagView` | 直接复用（配置项链式方法改为从配置读） |
-| `src/knowledge/store.rs` | `RagView` | **新增** `list_chunks(document_id)` |
-| `src/tool/knowledge_tool.rs` | `RagView` / `ToolsView` | 直接复用（挂载与否由 `RagSettings` 决定） |
-| `src/eval/jsonl.rs` `TraceRecord` | `TracesView` | **加三个字段**（`transfer_history` / `steps` / `usage_total`） |
-| `src/eval/transcript.rs` | `TraceTree.vue` | 直接复用（前端渲染 `TranscriptPart`） |
-| `src/eval/observer/mod.rs` | `LiveObserver` | **新增**实现 |
-| `src/improve/cycle.rs` `run_gated` | `ImproveView` | **加落库**（`metric_snapshots`） |
-| `eval/promotion_gate.py` | `ImproveView` | 直接复用（stdin/stdout JSON） |
-| `eval/deterministic_metrics.py` | `ImproveView` | 直接复用 |
-| `eval/pass_k.py` | `ImproveView` | 直接复用 |
-| `src/improve/evidence.rs` | `ImproveView` | 直接复用（含 `tier`） |
-| `src/agent/tree.rs` `set_sub_agents` | `AgentsView` | 直接复用（**不重写校验**） |
-| `src/agent/tree.rs` `derive_tree` | `PromptsView`「试跑」 | 直接复用（保证变量隔离） |
+| 现有                                 | 新组件                        | 动作                                                           |
+| ------------------------------------ | ----------------------------- | -------------------------------------------------------------- |
+| `src/app/prompts.rs`                 | `PromptsView`                 | 升级 `resolve_prompts` 返回类型                                |
+| `src/improve/store.rs`               | `PromptsView` / `ImproveView` | 直接复用（加 `metric_snapshots` 表）                           |
+| `src/improve/prompt_store.rs`        | `PromptsView`                 | 直接复用                                                       |
+| `src/tool.rs` `ToolBox`              | `ToolRegistry`                | 保留 `ToolBox`，在其上抽注册表                                 |
+| `src/app/builder.rs`                 | `ToolsView` / `AppState`      | 分配逻辑改为读 `ToolPolicy`                                    |
+| `src/knowledge/knowledge_base.rs`    | `RagView`                     | 直接复用（配置项链式方法改为从配置读）                         |
+| `src/knowledge/store.rs`             | `RagView`                     | **新增** `list_chunks(document_id)`                            |
+| `src/tool/knowledge_tool.rs`         | `RagView` / `ToolsView`       | 直接复用（挂载与否由 `RagSettings` 决定）                      |
+| `src/eval/jsonl.rs` `TraceRecord`    | `TracesView`                  | **加三个字段**（`transfer_history` / `steps` / `usage_total`） |
+| `src/eval/transcript.rs`             | `TraceTree.vue`               | 直接复用（前端渲染 `TranscriptPart`）                          |
+| `src/eval/observer/mod.rs`           | `LiveObserver`                | **新增**实现                                                   |
+| `src/improve/cycle.rs` `run_gated`   | `ImproveView`                 | **加落库**（`metric_snapshots`）                               |
+| `eval/promotion_gate.py`             | `ImproveView`                 | 直接复用（stdin/stdout JSON）                                  |
+| `eval/deterministic_metrics.py`      | `ImproveView`                 | 直接复用                                                       |
+| `eval/pass_k.py`                     | `ImproveView`                 | 直接复用                                                       |
+| `src/improve/evidence.rs`            | `ImproveView`                 | 直接复用（含 `tier`）                                          |
+| `src/agent/tree.rs` `set_sub_agents` | `AgentsView`                  | 直接复用（**不重写校验**）                                     |
+| `src/agent/tree.rs` `derive_tree`    | `PromptsView`「试跑」         | 直接复用（保证变量隔离）                                       |

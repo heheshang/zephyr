@@ -6,7 +6,8 @@ AI Agent framework in Rust.
 
 - crate 名：`zephyr`（edition 2024）
 - LLM 网关：百炼 DashScope 的 OpenAI 兼容接口（`async-openai`）
-- 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep19 + 2 个重构里程碑，共 24 个 tag，全部指向本项目自己的提交）
+- 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep19 + 2 个重构里程碑，共 24 个 tag，全部指向本项目自己的提交；2026-12 在 PR #1 中完成生产级加固）
+- 当前生产级能力：分层共享内核、LLM 超时/重试、SSE 流式输出、SQLite 会话与 A2A 任务持久化、文件工作区边界、工具输出不可信标记、OTel 脱敏、RAG 重排与 `recall@k` / `MRR` 评估、轨迹 token/成本记录、CI Rust 门禁
 
 ---
 
@@ -110,6 +111,12 @@ cp .env.example .env
 | `ZEPHYR_A2A_PORT`   | A2A 监听端口      | 可选，默认 `8899`                                                                                                                         |
 | `ZEPHYR_A2A_PEERS`  | 远端 A2A peer     | 可选，逗号分隔的远端 agent 地址（如 `http://10.0.0.2:8899,http://10.0.0.3:8899`），启动时自动发现并接成本地工具                           |
 | `ZEPHYR_A2A_TOKEN`  | A2A Bearer Token  | 可选，设置后 `/rpc` 需要 `Authorization: Bearer <token>`；Agent Card 端点仍然公开                                                         |
+| `ZEPHYR_WORKSPACE_ROOT` | 文件工具工作区 | 默认 `.`；文件读/列/删/解压不得越出该根目录                                                                                              |
+| `ZEPHYR_STREAMING`  | 终端流式开关      | 默认 `1`；设 `0` 关闭流式并恢复 termimad Markdown 渲染                                                                                    |
+| `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS` | LLM 超时 | 默认 `120` 秒                                                                                                                             |
+| `ZEPHYR_LLM_MAX_ATTEMPTS` | LLM 重试次数 | 默认 `3`，仅网络错误 / 429 / 5xx                                                                                                          |
+| `ZEPHYR_MODEL_ASSISTANT` 等 | 按 agent 模型 | `ASSISTANT` / `RESEARCHER` / `MATH` / `CODER` 四个覆盖项，默认 `qwen-plus`                                                                 |
+| `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_` | 成本单价 | 每百万 token 美元价；两者都设置才在轨迹里估算成本                                                                                          |
 
 > 注意：该网关只接受**不带厂商前缀**的模型名（例如 `qwen-plus`），`provider/model` 形式会返回 `Model not exist`。
 > 代码在启动时通过 `dotenv::dotenv()` 加载 `.env`；`src/search/embedding.rs` 与 `vector_search.rs` 内部也会自行加载。
@@ -244,6 +251,11 @@ timeline
     section 重构
         简洁化重构 : 修被绕过的字段，删死代码
         核心封装重构 : ToolBox 具名类型 + Agent 字段私有化
+    section 生产级加固
+        分层共享内核 : conversation / execution / observation
+        迭代 A 正确性与安全 : A2A 取消 / 文件边界 / 不可信输出
+        迭代 B 可靠性与持久化 : 超时重试 / 流式 / SQLite
+        迭代 C 装配与可观测 : AgentProfile / 轨迹成本 / RAG 重排
 ```
 
 ### 阶段总览
@@ -274,6 +286,7 @@ timeline
 | ㉒ A2A 模块化   | `ep19`                        | `254f1bc`  | 2026-11-29 | —        | 怎么让 A2A 层按职责拆分、统一阻塞/流式处理     | `src/a2a/{card,client,server,task_store}/`                 |
 | ㉓ 简洁化重构   | `refactor-simplify-core`      | `120efee`  | 2026-11-30 | —        | 怎么修复被绕过的字段、删死代码、消重复         | `Agent::model` 修复、锁中毒不 panic                        |
 | ㉔ 核心封装重构 | `refactor-core-encapsulation` | `8401bac`  | 2026-12-02 | 38 文件  | 怎么让"已经写好的意图"真正落到代码里           | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs` |
+| ㉕ 生产级加固   | PR #1（无新 tag）             | `6f75892` / `58ad50f` / `93e8221` / `98a72a8` | 2026-12-04 | 约 80 文件 | 怎么从"能跑"走到"可生产"：分层、取消、持久化、成本、安全边界 | `conversation` / `execution` / `observation` 内核、SQLite 会话/任务、`AgentProfile`、RAG 重排、轨迹成本 |
 
 > **tag 与提交的对应关系说明**：
 >
@@ -625,17 +638,19 @@ session.state["context_summary"]   → 已累积的摘要全文
 **会话抽象** —— `src/session/` 引入 `Session` 与 `SessionManager`：
 
 ```rust
+#[derive(Serialize, Deserialize)]
 pub struct Session {
     pub session_id: String,
     pub user_id: Option<String>,
-    pub events: Vec<Event>,
+    pub events: Vec<AgentEvent>,
     pub state: HashMap<String, Value>,   // 扩展状态字典
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub pending_tool_calls: Vec<PendingToolCall>,
 }
 ```
 
-`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，默认实现是 **SQLite**（`SqliteSessionManager`，`.zephyr/sessions.db`），打开失败时回退 `InMemorySessionManager`；trait 的存在让后端可替换（Redis 等）。
+`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，默认实现是 **SQLite**（`SqliteSessionManager`，`.zephyr/sessions.db`），把整个 `Session` 序列化成 JSON 落库；打开失败时回退 `InMemorySessionManager`。两阶段审批因此可以跨进程重启继续生效。
 
 **两阶段审批协议** —— 这是本项目"人工介入"的核心机制，跨越两次 `run()` 调用：
 
@@ -1359,9 +1374,60 @@ flowchart TD
 
 ---
 
+### 阶段 ㉕ 生产级加固：分层内核、可靠性、可观测性（PR #1）
+
+**问题**：到阶段 ㉔，功能已经齐全，但从"完整 agent"的角度看仍有四类硬伤：
+
+1. **基础类型锁在编排层**。`AgentEvent` / `ExecutionContext` / `AgentObserver` / `PendingToolCall` 定义在 `agent` 里，导致 `llm`、`session`、`tool` 与 `agent` 互相依赖（三个模块环），`eval`、`memory` 也反向依赖 `agent`。Rust 允许同 crate 内循环引用，编译器不会阻止这种分层退化。
+2. **A2A 的异步与取消是假的**。`returnImmediately` 只把任务置为 `working` 就返回，没有后台执行；`CancelTask` 只改状态，不终止正在跑的 LLM/工具。
+3. **安全边界缺失**。文件工具可读任意路径；外部工具结果直接进上下文，prompt injection 没有显式标记；OTel 默认录制完整内容且不脱敏。
+4. **生产运行能力缺失**。LLM 主路径没有超时/重试；没有真流式；Session 与 A2A Task 只在内存；轨迹里没有 token/成本/步数/转移路径；RAG 只有 RRF，没有重排与检索指标。
+
+**实现**：拆成一次分层重构 + 三个迭代，全部在 PR #1 中完成。
+
+| 部分 | 关键改动 |
+| --- | --- |
+| 分层重构 | 新增 `conversation`（事件模型）、`execution`（执行上下文/终态/观测载体）、`observation`（观测契约）、`session::tool_confirmation`（审批）；旧路径保留为 re-export；`tests/layer_boundaries.rs` 锁定依赖方向 |
+| 迭代 A | A2A `returnImmediately` 真正后台执行；`CancelTask` 通过 `Cancellation` 中止 LLM/工具；文件工具受 `ZEPHYR_WORKSPACE_ROOT` 约束；工具输出包 `<tool_output>`；OTel 内容脱敏 |
+| 迭代 B | `llm::retry` 统一超时/429/5xx 退避；`think` 支持 SSE 流式与失败回退；SQLite 会话/任务持久化；CI 增加 `fmt`/`clippy`/`test` |
+| 迭代 C | `AgentProfile` 统一工具归属/步数/模型；`TraceRecord` 落 token/成本/步数/转移；RAG 重排 + `recall@k`/`MRR` |
+
+分层方向最终收敛为：
+
+```text
+app（组装）
+  ↓
+agent / improve / a2a / multi_agent（编排与适配）
+  ↓
+tool / knowledge / memory / llm / eval（能力）
+  ↓
+observation → execution → conversation / session（共享内核）
+```
+
+**提交与验证**：
+
+| 内容 | 提交 |
+| --- | --- |
+| 分层重构 | `6f75892` |
+| 迭代 A：正确性与安全 | `58ad50f` |
+| 迭代 B：可靠性与持久化 | `93e8221` |
+| 迭代 C：装配与可观测性 | `98a72a8` |
+| 合并到 main | `47559b9`（PR #1） |
+
+```text
+cargo fmt --check                          通过
+cargo clippy --all-targets -D warnings     零警告
+cargo test --all-targets（跳过 3 个网络用例）
+→ 438 passed / 0 failed / 3 ignored
+```
+
+**取舍**：本轮没有引入新依赖（取消用 `tokio::sync::watch`），也没有把 A2A 做成 token 级流式——协议本身只定义状态/产物事件；没有内置模型价格表，成本只在显式配置单价时估算；文件边界与工具输出包装是**可执行约束 + 提示**，不是完整沙箱。
+
+---
+
 ### 演进规律总结
 
-把 24 个阶段串起来看，有八条贯穿始终的技术规律：
+把 25 个阶段串起来看，有九条贯穿始终的技术规律：
 
 **规律一：先立契约，再填实现。** 每个阶段都先定义 trait（`Tool`、`SessionManager`、`CodeExecutor`、`AgentNode`、`SandboxTool`），实现可以后补、可以替换。这让 `ToolBox` 里既有本地工具、又有 MCP 工具、又有 Agent-as-Tool，对 Agent 而言毫无区别。
 
@@ -1384,6 +1450,8 @@ flowchart TD
 > 而且没有任何报错。现在规则表的键与真实工具名的一致性由
 > `compaction_rule_keys_match_real_tool_names` 测试锁住。
 
+**规律九：把隐式边界变成可执行约束。** 阶段 ㉕ 处理的四类问题有一个共同点：它们此前都只靠"约定"维持——模块分层靠目录习惯、取消靠状态字段、文件访问靠模型自觉、成本靠事后估。一旦约定没被遵守，系统不会报错，只会**静默变差**。因此本轮把每条边界都变成可执行物：依赖方向由 `tests/layer_boundaries.rs` 守护；取消由 `Cancellation` + `select!` 落实；文件访问由 canonicalize + 工作区根拦截；外部内容由 `<tool_output>` 标记；成本由 `TraceRecord` 的 token 字段承载。**边界只有能被检查，才算真的存在。**
+
 ### 技术选型速查
 
 | 领域        | 选型                                   | 为什么                                                     |
@@ -1393,6 +1461,8 @@ flowchart TD
 | 协议适配    | `rmcp`                                 | 官方 MCP Rust 实现，支持子进程 stdio 传输                  |
 | 结构化解析  | `serde_json` + `strict: true`          | 网关侧强制约束 + 本地反序列化双保险                        |
 | 重试        | `backon` 指数退避                      | 声明式写法，`when(is_retryable)` 精确控制可重试类型        |
+| 取消        | `tokio::sync::watch`                   | 幂等广播、后到者仍能读到已取消；不引入新依赖               |
+| 流式        | `async-openai` `create_stream` + `futures` | 逐 chunk 聚合内容/工具调用，失败可回退                |
 | 持久化      | `rusqlite`（bundled）                  | 单文件、零运维；`bundled` 免去系统装 SQLite                |
 | 相似度      | 余弦相似度                             | 向量归一化后等价于点积，实现简单                           |
 | 沙箱        | Podman                                 | rootless 容器，网络默认关闭，根文件系统只读                |
@@ -1435,11 +1505,11 @@ flowchart LR
 
 | 顺序 | 文件                         | 读它是为了知道                                 |
 | ---- | ---------------------------- | ---------------------------------------------- |
-| 1    | `src/main.rs`                | 全部依赖怎么装配、Agent 怎么被配置             |
-| 2    | `src/agent/runtime.rs`       | 主循环长什么样、什么条件下结束                 |
+| 1    | `src/main.rs` + `src/app/builder.rs` | 进程生命周期、依赖怎么装配、Agent 怎么被配置   |
+| 2    | `src/agent/runtime.rs`       | 主循环长什么样、取消/重规划/转移的优先级       |
 | 3    | `src/agent/runtime/step.rs`  | 一步 = 准备请求 → 调 LLM → 执行工具 → 判定终局 |
 | 4    | `src/agent/model.rs`         | `Agent` 有哪些字段、回调怎么注册、请求怎么准备 |
-| 5    | `src/agent/runtime/think.rs` | 真正发给 LLM 的请求长什么样                    |
+| 5    | `src/agent/runtime/think.rs` | 请求长什么样、超时/重试、流式聚合与失败回退     |
 
 > 读完这 5 个文件，就应该能画出"一次 `run()` 的完整流程图"。
 
@@ -1526,10 +1596,10 @@ flowchart TD
 
 | #   | 图                            | 所在小节                                  | 类型            | 回答什么问题                        |
 | --- | ----------------------------- | ----------------------------------------- | --------------- | ----------------------------------- |
-| 1   | 演进主线时间线                | [技术演进流程](#技术演进流程)             | timeline        | 24 个阶段怎么走过来的？             |
+| 1   | 演进主线时间线                | [技术演进流程](#技术演进流程)             | timeline        | 25 个阶段怎么走过来的？             |
 | 2   | 项目全景脑图                  | [项目全景脑图](#项目全景脑图)             | mindmap         | 这个项目有哪些部分？                |
 | 3   | 模块依赖关系图                | [分层架构图](#分层架构图)                 | flowchart       | 模块之间怎么依赖？                  |
-| 4   | 层级职责速览                  | [分层架构图](#分层架构图)                 | flowchart       | 七层职责怎么划？                    |
+| 4   | 层级职责速览                  | [分层架构图](#分层架构图)                 | flowchart       | 五层职责怎么划？                    |
 | 5   | Agent 主流程（入口 + 主循环） | [Agent 运行主流程](#agent-运行主流程)     | flowchart       | `run()` 前后做了什么？              |
 | 6   | Agent 状态机                  | [Agent 运行主流程](#agent-运行主流程)     | stateDiagram    | `run()` 可能返回哪些状态？          |
 | 7   | 单步决策树                    | [Agent 运行主流程](#agent-运行主流程)     | flowchart       | LLM 响应三种分支分别怎么走？        |
@@ -1618,24 +1688,33 @@ mindmap
       runtime/think.rs
         LLM 请求组装
         tools / tool_choice
+        超时 / 重试
+        SSE 流式聚合
       runtime/act.rs
         工具执行
         确认挂起
         转移拦截
+        取消检查
         前后置回调
       tree.rs
         set_sub_agents 组树校验
         转移目标 = 子 + 父 + 兄弟
-      context.rs
-        ExecutionContext
-        transfer_to / transfer_count
-      event.rs
+    共享内核
+      conversation.rs
         AgentEvent
         ContentItem
           Message
           ToolCall
           ToolResult
-      tool_confirmation.rs
+      execution.rs
+        ExecutionContext
+        Cancellation
+        ObserverContext
+        token / step / transfer 状态
+      observation.rs
+        AgentObserver 契约
+        AgentScope / ChatScope / ToolScope
+      session/tool_confirmation.rs
         PendingToolCall
         ToolConfirmation
     回调层
@@ -1706,8 +1785,8 @@ mindmap
       client_tool
         A2ATool 跨进程委派
       task_store
-        InMemory / Session 桥接
-        任务状态机
+        SQLite / InMemory / Session 桥接
+        任务状态机 + 后台执行/取消
       auth
         Bearer Token
         常量时间比较
@@ -1751,7 +1830,7 @@ mindmap
         state
         pending_tool_calls
       SessionManager
-        InMemory 实现
+        SQLite 默认 / InMemory 回退
     规划层
       Task
       TaskStatus
@@ -1772,6 +1851,11 @@ mindmap
         环境终态快照
       jsonl.rs
         JSONL 轨迹落盘
+        token / steps / transfer_history
+      cost.rs
+        token → 成本估算
+      redact.rs
+        遥测内容脱敏
       telemetry.rs
         OTLP HTTP 导出
         幂等关闭
@@ -1818,9 +1902,13 @@ flowchart TB
         STEP["runtime/step.rs<br/>单步编排"]
         THINK["runtime/think.rs"]
         ACT["runtime/act.rs"]
-        CTX["context.rs<br/>ExecutionContext"]
-        EVENT["event.rs<br/>AgentEvent"]
-        CONF["tool_confirmation.rs"]
+    end
+
+    subgraph KERNEL["共享内核 src/conversation.rs · execution.rs · observation.rs · session/"]
+        CTX["execution.rs<br/>ExecutionContext / Cancellation"]
+        EVENT["conversation.rs<br/>AgentEvent / ContentItem"]
+        OBS["observation.rs<br/>AgentObserver / scope"]
+        CONF["session/tool_confirmation.rs<br/>PendingToolCall"]
     end
 
     subgraph MULTI["多智能体层 src/multi_agent/"]
@@ -2050,9 +2138,11 @@ flowchart TB
     classDef ext fill:#f5f5f5,stroke:#888
     classDef a2a fill:#e8f4ff,stroke:#4a90d9,stroke-width:2px
     classDef eval fill:#eef7ee,stroke:#5a9e5a
+    classDef kernel fill:#eef2ff,stroke:#4f46e5
 
     class MAIN,APP,GAIA,MCPBIN,EX1,EX2,EX3,EX4,EX5,EX6,EX7 entry
-    class MODEL,TREE,RUNTIME,STEP,THINK,ACT,CTX,EVENT,CONF,MA,MWF agent
+    class MODEL,TREE,RUNTIME,STEP,THINK,ACT,MA,MWF agent
+    class CTX,EVENT,OBS,CONF kernel
     class MEM,OPT,APPROVAL,COMP cb
     class TOOL,BUILTIN,MCPC,CODET,AGTT,A2ATOOL,TRF,SBOX,SBRIDGE,SCFG,KTOOL tool
     class MGR,STORE,MEMPROMPT mem
@@ -2068,36 +2158,27 @@ flowchart TB
 ```mermaid
 flowchart LR
     L1["入口层<br/>main / app / gaia / examples"]
-    L2["编排层<br/>src/agent"]
-    L3["扩展层<br/>callback / tool"]
-    L4["能力层<br/>memory / llm / search / session"]
-    L5["协议层<br/>src/a2a"]
-    L6["采集层<br/>src/eval"]
-    L7["基础设施<br/>constant / 外部服务"]
+    L2["编排层<br/>agent / improve / a2a / multi_agent"]
+    L3["能力层<br/>tool / memory / llm / knowledge / eval / search"]
+    L4["共享内核<br/>conversation / execution / observation / session"]
+    L5["基础设施<br/>constant / SQLite / 外部服务"]
 
-    L1 --> L2 --> L3 --> L4
-    L2 --> L5
-    L2 --> L6
-    L5 --> L4
+    L1 --> L2 --> L3 --> L4 --> L5
 
     style L1 fill:#e8f4ff
     style L2 fill:#fff4e6
     style L3 fill:#e8f8f0
-    style L4 fill:#f0e8ff
-    style L5 fill:#e8f4ff
-    style L6 fill:#eef7ee
-    style L7 fill:#f5f5f5
+    style L4 fill:#eef2ff
+    style L5 fill:#f5f5f5
 ```
 
-| 层       | 位置                                                                                                        | 职责                     | 关键规则                       |
-| -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------ |
-| 入口层   | `src/main.rs`、`src/app/`、`src/bin/`、`examples/`                                                          | 装配依赖、驱动场景       | 不写业务逻辑，只做装配         |
-| 编排层   | `src/agent/`、`src/multi_agent/`                                                                            | 控制"想 → 做 → 判"的循环 | 只依赖 trait，不依赖具体实现   |
-| 扩展层   | `src/agent/callback/`、`src/tool/`                                                                          | 提供可插拔能力点         | 全部通过 trait 注册            |
-| 能力层   | `src/memory/`、`src/llm/`、`src/search/`、`src/knowledge/`、`src/session/`、`src/sandbox/`、`src/planning/` | 提供具体能力             | 相互之间尽量不横向依赖         |
-| 协议层   | `src/a2a/`                                                                                                  | 跨进程暴露与调用 Agent   | 只暴露能力声明，不暴露内部过程 |
-| 采集层   | `src/eval/`                                                                                                 | 记录运行过程，不做评判   | 只产出事实，不产出分数         |
-| 基础设施 | `src/constant.rs`、`src/skill.rs`、外部服务                                                                 | 配置与 IO                | 配置不硬编码在业务代码         |
+| 层       | 位置                                                                                                                          | 职责                     | 关键规则                             |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------ |
+| 入口层   | `src/main.rs`、`src/app/`、`src/bin/`、`examples/`                                                                            | 装配依赖、驱动场景       | 不写业务逻辑，只做装配               |
+| 编排层   | `src/agent/`、`src/improve/`、`src/a2a/`、`src/multi_agent/`、`src/gaia/`                                                     | 控制循环、跨进程/多 agent | 只依赖能力层与共享内核               |
+| 能力层   | `src/tool/`、`src/memory/`、`src/llm/`、`src/knowledge/`、`src/search/`、`src/eval/`、`src/sandbox/`、`src/planning/`、`src/skill.rs` | 提供具体能力             | 相互之间尽量不横向依赖               |
+| 共享内核 | `src/conversation.rs`、`src/execution.rs`、`src/observation.rs`、`src/session/`                                               | 共享模型、执行上下文、观测契约 | 不得依赖上层；`tests/layer_boundaries.rs` 守护 |
+| 基础设施 | `src/constant.rs`、`src/env.rs`、SQLite、外部服务                                                                             | 配置与 IO                | 配置不硬编码在业务代码               |
 
 ---
 
@@ -2133,9 +2214,11 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    LOOP{{"loop"}} --> GUARD{"current_step >= max_steps?"}
+    LOOP{{"loop"}} --> CANCEL{"context.cancelled?"}
+    CANCEL -->|yes| BAIL3["bail! 'agent run cancelled'"]
+    CANCEL -->|no| GUARD{"current_step >= max_steps?"}
     GUARD -->|yes| BAIL["bail! 'exceeded max steps'"]
-    GUARD -->|no| STEP["step&#40;&client, &mut context&#41;"]
+    GUARD -->|no| STEP["step&#40;&client, &mut context&#41;<br/>select! 取消信号"]
 
     STEP --> RES{"StepResult"}
     RES -->|"Final(s)"| PARSE{"has_final_answer_tool?"}
@@ -2146,7 +2229,10 @@ flowchart TD
     SAVE1 --> RETC["return AgentResult&#40;output, Complete&#41;"]
 
     RES -->|"Continue"| INC["current_step += 1"]
-    INC --> PEND{"pending_tool_calls 非空?"}
+    INC --> REPLAN{"replan_requested?"}
+    REPLAN -->|yes| DROP["清空 assistant/tool 轨迹<br/>保留 user 消息"]
+    DROP --> LOOP
+    REPLAN -->|no| PEND{"pending_tool_calls 非空?"}
     PEND -->|yes| SAVE2["session_manager.save&#40;session&#41;"]
     SAVE2 --> RETP["return AgentResult&#40;None, PendingConfirmation&#41;"]
     PEND -->|no| TRF{"transfer_to 有值?"}
@@ -2157,12 +2243,14 @@ flowchart TD
 
     style BAIL fill:#ffe8ec
     style BAIL2 fill:#ffe8ec
+    style BAIL3 fill:#ffe8ec
     style RETC fill:#e8f8f0
     style RETP fill:#fff4e6
     style TRFH fill:#f0e8ff
+    style DROP fill:#f0e8ff
 ```
 
-> **审批优先于转移**：同一步里既请求了危险工具又请求了 transfer 时，先处理审批，否则 pending 会留在错误的 agent 上。
+> **重规划优先于审批，审批优先于转移**：`replan_requested` 先清空错误思路；同一步里既请求了危险工具又请求了 transfer 时，先处理审批，否则 pending 会留在错误的 agent 上。取消检查在循环顶部与 `step` 的 `select!` 中各做一次，确保 LLM/工具等待也能被中止。
 
 ```mermaid
 stateDiagram-v2
@@ -2174,8 +2262,10 @@ stateDiagram-v2
     AwaitingApproval --> Running: 下次 run&#40;&#41; 携带 ToolConfirmation
     Idle --> Failed: 超过 max_steps / LLM 错误
     Running --> Failed: LLM 错误 / 空响应
+    Running --> Canceled: Cancellation
     Completed --> [*]
     Failed --> [*]
+    Canceled --> [*]
 
     note right of AwaitingApproval
         AgentStatus 为 PendingConfirmation
@@ -2352,16 +2442,16 @@ flowchart LR
 
 | 文件                   | 职责                                                                                                                                                                                     |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model.rs`             | `Agent` 结构体、回调注册 builder（`with_max_steps` / `with_before_llm_callbacks` / `with_observer` 等）、`prepare_llm_request`、`process_confirmations`、`AgentResult<T>`、`AgentStatus` |
+| `model.rs`             | `Agent` 结构体、回调注册 builder（`with_max_steps` / `with_before_llm_callbacks` / `with_observer` / `with_session_manager` 等）、`prepare_llm_request`、`process_confirmations`、`AgentResult<T>` |
 | `tree.rs`              | Agent 树：`set_sub_agents` 组树校验（重名 / 双父 / 环形）、`transfer_targets`（子 + 父 + 兄弟）、`find_transfer_target`                                                                  |
-| `runtime.rs`           | 主循环、步数上限保护、转移交接、最终结果反序列化                                                                                                                                         |
+| `runtime.rs`           | 主循环、步数上限保护、取消检查、转移交接、最终结果反序列化                                                                                                                               |
 | `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                                      |
-| `runtime/think.rs`     | 组装 `CreateChatCompletionRequestArgs`（model / max_tokens=2048 / tools / tool_choice）并发起调用                                                                                        |
-| `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、事件写入                                                                                                                           |
-| `context.rs`           | `ExecutionContext`：`execution_id` / `current_step` / `session` / `transfer_to` / `transfer_count` / `transfer_history` / `observer` / `trace_id`                                        |
-| `event.rs`             | `AgentEvent`（事件信封）与 `ContentItem`（`Message` / `ToolCall` / `ToolResult`）、`ToolResultStatus`                                                                                    |
-| `tool_confirmation.rs` | `PendingToolCall`（挂起项）、`ToolConfirmation`（审批结果）                                                                                                                              |
-| `observer.rs`          | **观测器契约**：`AgentObserver` trait、`ObserverContext`（父子上下文载体）、`AgentScope` / `ChatScope` / `ToolScope`（RAII 作用域）、`NullObserver`                                      |
+| `runtime/think.rs`     | 组装请求（model / 可配置 max_tokens / tools / tool_choice）；超时/重试；SSE 流式聚合与失败回退；usage 回填                                                                             |
+| `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、取消检查、事件写入                                                                                                                 |
+| `context.rs`           | **兼容路径**：re-export `crate::execution::{ExecutionContext, MAX_REPLANS}`                                                                                                              |
+| `event.rs`             | **兼容路径**：re-export `crate::conversation::{AgentEvent, ContentItem, ...}`                                                                                                            |
+| `tool_confirmation.rs` | **兼容路径**：re-export `crate::session::tool_confirmation::{...}`                                                                                                                       |
+| `observer.rs`          | **兼容路径**：re-export `crate::observation::{AgentObserver, ...}` 与 `crate::execution::ObserverContext`                                                                                |
 
 `Agent` 的 builder 风格让装配非常直观：
 
@@ -2380,9 +2470,11 @@ let agent = Agent::new(
 .with_observer(observer);
 ```
 
-> 注意 `think()` 内部硬编码使用 `GPT_6_LUNA_PRO_MODEL` 作为请求模型，而 `Agent.model` 字段目前仅用于记录；这是当前实现的已知不一致点。
+> `think()` 使用 `self.model()` 发起请求，不再硬编码模型常量。模型由 `AgentProfile` 的 `default_model` + `ZEPHYR_MODEL_*` 覆盖共同决定；`ExecutionContext.model` 记录最后实际执行的模型，供轨迹与成本观测使用。
+>
+> 阶段 ㉕ 把共享类型下沉到中立层：事件模型在 `src/conversation.rs`，执行上下文/终态/观测载体在 `src/execution.rs`，观测契约在 `src/observation.rs`，工具审批在 `src/session/tool_confirmation.rs`。`agent/` 下的同名模块只保留 re-export，既有路径继续可用。
 
-#### 观测器契约（`observer.rs`）
+#### 观测器契约（`observation.rs`）
 
 运行时**只说"发生了什么"**，不决定"怎么记录"。记录策略全部由实现 `AgentObserver` 的后端负责：
 
@@ -2422,7 +2514,8 @@ pub trait AgentObserver: Send + Sync {
 
 | 文件             | 职责                                                                                                                         |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `ask.rs`         | 泛型结构化调用：`ask::<T>()` 强制 JSON Schema 严格模式（`additionalProperties: false` + 全字段 required），指数退避重试 3 次 |
+| `ask.rs`         | 泛型结构化调用：`ask::<T>()` 强制 JSON Schema 严格模式（`additionalProperties: false` + 全字段 required），超时 + 指数退避重试 |
+| `retry.rs`       | 统一超时、429/5xx 退避、最大尝试次数与 `is_retryable` 判定；主循环与 `ask` 共用                                               |
 | `llm_request.rs` | `LlmRequest` 聚合 instructions + contents + tool_choice，`build_message()` 把 `ContentItem` 翻译成 OpenAI message 数组       |
 | `llm_answer.rs`  | `TextAnswer { text: String }` —— 最小可用的结构化输出载体                                                                    |
 | `semaphore.rs`   | 全局 `Semaphore`，并发上限 3，用于 GAIA 批量评测限流                                                                         |
@@ -2450,7 +2543,7 @@ flowchart TD
     style K fill:#e8f8f0
 ```
 
-#### `is_retryable` 判定
+#### `is_retryable` 判定（`src/llm/retry.rs`）
 
 ```mermaid
 flowchart TD
@@ -2580,8 +2673,9 @@ start=6  → [6..10) "ghij"   （end == len，结束）
 | `index.rs`          | `KnowledgeIndex`：vec0 向量索引 + FTS5 关键词索引（含同步触发器）          |
 | `tokenizer.rs`      | 中英混合分词器（中文 bigram + 英文整词）                                   |
 | `hybrid.rs`         | RRF（Reciprocal Rank Fusion）融合多路召回结果                              |
+| `rerank.rs`         | 可插拔重排器（默认词覆盖率）+ `recall@k` / `MRR` 评估                      |
 | `embedder.rs`       | `Embedder` trait；`ApiEmbedder` 走接口，`FakeEmbedder` 供离线测试          |
-| `knowledge_base.rs` | `KnowledgeBaseManager`：编排切片 → embedding → 落库 → 检索                 |
+| `knowledge_base.rs` | `KnowledgeBaseManager`：编排切片 → embedding → 落库 → 混合检索 → 重排      |
 
 #### 与 `src/memory/` 的区别
 
@@ -2616,7 +2710,8 @@ flowchart TD
         Q2 --> Q4["两路结果转排名列表"]
         Q3 --> Q4
         Q4 --> Q5["RRF 融合<br/>score = Σ 1&#40;k + rank&#41;"]
-        Q5 --> Q7(["Vec&lt;SearchHit&gt;<br/>带 title / source / offset"])
+        Q5 --> Q8["取 top_k * 2 候选<br/>Reranker::rerank<br/>词覆盖率 + 相似度"]
+        Q8 --> Q7(["Vec&lt;SearchHit&gt;<br/>带 title / source / offset"])
     end
 
     A5 --> Q2
@@ -2986,7 +3081,7 @@ To use a skill:
 | `jsonrpc.rs`          | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、服务参数解析与请求校验                     |
 | `card.rs` + `card/`   | `AgentCard`、从 `Agent` 自动生成、`securitySchemes` 声明                                     |
 | `auth.rs`             | `Authenticator` trait、`BearerTokenAuthenticator`（常量时间比较）                            |
-| `task_store/`         | `TaskStore` trait、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle`                  |
+| `task_store/`         | `TaskStore` trait、`SqliteTaskStore`、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle` |
 | `server/`             | `A2AServer` / `A2AServerState` 路由装配、HTTP 端点、任务准备、方法分派、协议↔runtime 桥、SSE |
 | `client/`             | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`        |
 | `client_tool.rs`      | `A2ATool`：把远端 agent 包装成本地 `Tool`（schema 来自对方 Agent Card）                      |
@@ -2997,11 +3092,12 @@ To use a skill:
 | 文件            | 职责                                                                                         |
 | --------------- | -------------------------------------------------------------------------------------------- |
 | `mod.rs`        | `App`（运行时状态）、`Features`（能力探测结果）、模块入口                                    |
-| `builder.rs`    | 组装工具箱、agent 树、三个回调、可选能力、A2A 两端                                           |
+| `builder.rs`    | 按 profile 组装工具箱、agent 树、四个回调、可选能力、A2A 两端                                |
+| `profiles.rs`   | `AgentProfile`：名字/描述/步数/默认模型/工具归属；`take_tools` 从共享池搬运工具             |
 | `prompts.rs`    | `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` / `CODER_INSTRUCTIONS` |
 | `a2a.rs`        | `A2AConfig::from_env`、`start_server`、`discover_peers`、`attach_peers`                      |
 | `input.rs`      | `read_input`：读一行终端输入（`\` 结尾可续行）                                               |
-| `turn.rs`       | `run_turn`：回合状态机、工具审批询问与恢复、答案渲染                                         |
+| `turn.rs`       | `run_turn`：回合状态机、工具审批询问与恢复、终端流式输出与答案渲染                           |
 | `commands.rs`   | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
 | `evaluation.rs` | `Evaluator`：组装采集层 + 回合收尾（Transcript / Outcome → JSONL）                           |
 | `render.rs`     | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
@@ -3442,7 +3538,8 @@ src/a2a/
 ├── task_store/                  # 任务存储与状态机
 │   ├── mod.rs                   # TaskStore trait + 公开导出
 │   ├── memory.rs                # InMemoryTaskStore
-│   ├── session.rs               # SessionTaskStore（SQLite 持久化）
+│   ├── sqlite.rs                # SqliteTaskStore（持久化）
+│   ├── session.rs               # SessionTaskStore（复用 SessionManager）
 │   └── lifecycle.rs             # 状态机 + 历史裁剪 + 产物拼接（纯函数）
 ├── server/                      # 服务端
 │   ├── mod.rs                   # A2AServer / A2AServerState + 路由装配
@@ -3464,11 +3561,11 @@ src/a2a/
 
 | 方法                   | 说明                                              | 流式 |
 | ---------------------- | ------------------------------------------------- | ---- |
-| `SendMessage`          | 发消息，阻塞执行 agent 或立即返回任务             | 否   |
+| `SendMessage`          | 阻塞执行 agent；`returnImmediately` 时后台执行并立即返回任务 | 否   |
 | `SendStreamingMessage` | 发消息并以 SSE 推送状态与产物                     | 是   |
 | `GetTask`              | 按任务 id 查询状态与产物                          | 否   |
 | `ListTasks`            | 按 `contextId` / 状态列出任务                     | 否   |
-| `CancelTask`           | 取消尚未进入终态的任务                            | 否   |
+| `CancelTask`           | 触发取消信号并置为 `Canceled`，中止执行中的 LLM/工具 | 否   |
 | `SubscribeToTask`      | 订阅已有任务的流式更新（暂未实现，返回 `-32004`） | 否   |
 | `GetExtendedAgentCard` | 返回扩展版 Agent Card                             | 否   |
 
@@ -4187,11 +4284,22 @@ classDiagram
     class ExecutionContext {
         +String execution_id
         +usize current_step
+        +usize total_steps
         +Session session
         +Option~String~ transfer_to
         +usize transfer_count
         +Vec~String~ transfer_history
+        +u64 input_tokens
+        +u64 output_tokens
+        +String model
+        +Option~Cancellation~ cancellation
+        +Option~SharedTokenSink~ token_sink
         +new&#40;session&#41; ExecutionContext
+        +begin_turn&#40;&#41;
+        +record_transfer&#40;from, to&#41; usize
+        +last_transfer_target&#40;&#41; Option~str~
+        +record_usage&#40;input, output&#41;
+        +total_tokens&#40;&#41; u64
         +increment_step&#40;&#41;
     }
 
@@ -5233,6 +5341,26 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_OTEL_RECORD_CONTENT_ENV`           | `ZEPHYR_OTEL_RECORD_CONTENT`   | 内容录制开关（默认开）                |
 | `LANGFUSE_LOCAL_ENV_FILE`                  | `docker/langfuse/.env`         | 本地 Langfuse 凭据回退来源            |
 
+阶段 ㉕ 新增的运行配置：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ZEPHYR_WORKSPACE_ROOT` | `.` | 文件工具允许访问的工作区根；拒绝根外绝对路径、`..` 与 symlink 逃逸 |
+| `ZEPHYR_STREAMING` | `1` | 终端流式输出；设 `0` 退回完整 Markdown 渲染 |
+| `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS` | `120` | 单次 LLM 请求超时 |
+| `ZEPHYR_LLM_MAX_ATTEMPTS` | `3` | 最大尝试次数（仅网络错误、429、5xx 重试） |
+| `ZEPHYR_LLM_MAX_TOKENS` | `2048` | 单次回复 max_tokens（运行时夹到 1 ~ 32768） |
+| `ZEPHYR_MODEL_ASSISTANT` / `_RESEARCHER` / `_MATH` / `_CODER` | `qwen-plus` | 按 agent 覆盖模型，实现简单成本路由 |
+| `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_` | 未设置 | 每百万 token 单价（美元）；两者都设置才写 `estimated_cost_usd` |
+
+持久化文件：
+
+| 文件 | 说明 |
+| --- | --- |
+| `.zephyr/sessions.db` | `SqliteSessionManager` 会话历史；打开失败回退内存 |
+| `.zephyr/a2a_tasks.db` | `SqliteTaskStore` A2A 任务；重启后仍可按 `taskId` / `contextId` 查询 |
+| `.zephyr/memory.db` / `.zephyr/strategy.db` / `.zephyr/knowledge.db` / `.zephyr/improve.db` | 记忆、策略规则、知识库、改进状态 |
+
 > **命名说明**：常量名沿用了"角色代号"风格（`GPT_6_LUNA_PRO` 等），但实际值是百炼网关的 Qwen 系列。修改时注意 `TaskMemoryManager` 的 embedding 模型也引用了 `TEXT_EMBEDDING_3_SMALL_MODEL`，改动需同步调用点。
 
 ### `SYSTEM_INSTRUCTION` 覆盖的教学原则
@@ -5268,14 +5396,18 @@ Zephyr/
 │   ├── Containerfile                   # 沙箱镜像定义
 │   └── runner.py                       # 沙箱内常驻进程（stdio JSON 协议）
 ├── src/
-│   ├── lib.rs                          # 模块导出
+│   ├── lib.rs                          # 模块导出 + 分层规则
 │   ├── main.rs                         # 默认二进制：只管进程生命周期
 │   ├── constant.rs                     # 模型名 / 工具名 / 系统提示词 / A2A 配置
+│   ├── conversation.rs                 # 共享事件模型（AgentEvent / ContentItem）
+│   ├── execution.rs                    # ExecutionContext / AgentStatus / Cancellation / ObserverContext
+│   ├── observation.rs                  # AgentObserver 契约与 RAII scope
 │   ├── skill.rs                        # SKILL.md 扫描与提示词生成
 │   │
 │   ├── app/                            # ── 终端组装层 ──
 │   │   ├── mod.rs                      # App / Features + 模块入口
-│   │   ├── builder.rs                  # 组装工具箱 / agent 树 / 可选能力
+│   │   ├── builder.rs                  # 按 profile 组装工具箱 / agent 树 / 可选能力
+│   │   ├── profiles.rs                 # AgentProfile：工具归属 / 步数 / 模型
 │   │   ├── prompts.rs                  # 各 agent 的系统提示词
 │   │   ├── a2a.rs                      # A2A 配置 / 服务端启动 / peer 发现
 │   │   ├── input.rs                    # 终端输入读取（REPL 的一行输入）
@@ -5292,9 +5424,10 @@ Zephyr/
 │   │   ├── runtime/step.rs             # 单步编排
 │   │   ├── runtime/think.rs            # LLM 调用
 │   │   ├── runtime/act.rs              # 工具执行 + 转移拦截
-│   │   ├── context.rs                  # ExecutionContext
-│   │   ├── event.rs                    # AgentEvent / ContentItem
-│   │   ├── tool_confirmation.rs        # PendingToolCall / ToolConfirmation
+│   │   ├── context.rs                  # 兼容 re-export（定义在 src/execution.rs）
+│   │   ├── event.rs                    # 兼容 re-export（定义在 src/conversation.rs）
+│   │   ├── observer.rs                 # 兼容 re-export（定义在 src/observation.rs）
+│   │   ├── tool_confirmation.rs        # 兼容 re-export（定义在 src/session/）
 │   │   └── callback/                   # ── 回调扩展点 ──
 │   │       ├── before_llm_callback.rs
 │   │       ├── before_llm_callback/
@@ -5324,7 +5457,8 @@ Zephyr/
 │   │   │   ├── execute_python.rs  bash.rs  upload.rs
 │   │   │   └── wikipedia.rs             # 沙箱内可调用的宿主工具
 │   │   ├── file/
-│   │   │   ├── read.rs  list.rs  delete.rs  unzip.rs
+│   │   │   ├── policy.rs                    # 工作区边界（canonicalize / zip-slip）
+│   │   ├── read.rs  list.rs  delete.rs  unzip.rs
 │   │   │   ├── read/                    # txt / csv / spreadsheet / image
 │   │   │   └── read_media/              # pdf / image / audio
 │   │   └── mcp/
@@ -5334,6 +5468,7 @@ Zephyr/
 │   ├── llm.rs
 │   ├── llm/                            # ── LLM 接入 ──
 │   │   ├── ask.rs                       # 泛型结构化调用 + 重试
+│   │   ├── retry.rs                     # 超时 / 429/5xx 退避 / 最大尝试次数
 │   │   ├── llm_request.rs               # LlmRequest / build_message
 │   │   ├── llm_answer.rs                # TextAnswer
 │   │   └── semaphore.rs                 # 全局并发信号量
@@ -5357,6 +5492,7 @@ Zephyr/
 │   │   ├── index.rs                     # vec0 向量索引 + FTS5 关键词索引
 │   │   ├── tokenizer.rs                 # 中英混合分词（中文 bigram）
 │   │   ├── hybrid.rs                    # RRF 融合
+│   │   ├── rerank.rs                    # 词覆盖重排 + recall@k / MRR
 │   │   ├── model.rs                     # Document / Chunk / SearchHit
 │   │   └── embedder.rs                  # Embedder trait + 假实现
 │   │
@@ -5376,6 +5512,7 @@ Zephyr/
 │   │   ├── task_store/                  # 任务存储与状态机
 │   │   │   ├── mod.rs                   # TaskStore trait + 公开导出
 │   │   │   ├── memory.rs                # InMemoryTaskStore（进程内 HashMap）
+│   │   │   ├── sqlite.rs                # SqliteTaskStore（持久化）
 │   │   │   ├── session.rs               # SessionTaskStore（任务状态存进 Session.state）
 │   │   │   └── lifecycle.rs             # 状态机 + 历史裁剪 + 产物拼接（纯函数）
 │   │   ├── server/                      # 服务端
@@ -5396,8 +5533,10 @@ Zephyr/
 │   │
 │   ├── session.rs
 │   ├── session/                         # ── 会话 ──
-│   │   ├── model.rs                     # Session / State
-│   │   └── session_manager.rs           # SessionManager trait + 内存实现
+│   │   ├── model.rs                     # Session / State / PendingToolCall
+│   │   ├── session_manager.rs           # SessionManager trait + 内存实现
+│   │   ├── sqlite_manager.rs            # SqliteSessionManager（JSON 落库）
+│   │   └── tool_confirmation.rs         # 审批协议与存取
 │   │
 │   ├── sandbox.rs
 │   ├── sandbox/                         # ── 代码沙箱 ──
@@ -5428,6 +5567,8 @@ Zephyr/
 │   │   ├── transcript.rs                # Transcript / TranscriptMessage / TranscriptPart
 │   │   ├── outcome.rs                   # OutcomeSnapshot / OutcomeSource
 │   │   ├── jsonl.rs                     # TraceRecord / JsonlTraceWriter
+│   │   ├── cost.rs                      # token → 成本估算（需显式配置单价）
+│   │   ├── redact.rs                    # 遥测内容脱敏
 │   │   ├── telemetry.rs                 # Telemetry / TelemetryConfig（OTLP HTTP 导出）
 │   │   └── observer/                    # ── AgentObserver 的后端实现 ──
 │   │       ├── mod.rs                   # OTel 观测器的公开导出
@@ -5462,8 +5603,8 @@ docker/                                 # ── 本地中间件 ──
     └── .env                             # 本地密钥（gitignore）
 ```
 
-CI 门禁定义在 `.github/workflows/eval-gate.yml`，三个 job 分别是：
-`regression-gate`（确定性回归）、`pass-k-gate`（稳定性）、`observability`（Langfuse 可用性探测）。
+CI 门禁定义在 `.github/workflows/eval-gate.yml`，主要 job：
+`rust-checks`（fmt + clippy + test）、`regression-gate`（确定性回归）、`pass-k-gate`（稳定性）、`observability`（Langfuse 可用性探测），以及定时运行的 `badcase-refill`。
 
 ---
 
@@ -5472,20 +5613,23 @@ CI 门禁定义在 `.github/workflows/eval-gate.yml`，三个 job 分别是：
 - **配置集中**：模型名、端点、工具名一律放 `src/constant.rs`，业务代码不写魔法字符串
 - **注释与文档**：中文注释 + 模块职责说明 + ASCII 流程图
 - **注释类改动保持纯增量**：不改动既有代码逻辑
-- **分层习惯**：`src/tool` 扁平工具模块、`src/llm/*`、`src/agent/callback/*`、`src/search/*`、`src/memory/*`、`src/session/*`、`src/a2a/*`、`src/app/*`
+- **分层习惯**：共享内核（`src/conversation.rs` / `execution.rs` / `observation.rs` / `session/`）→ 能力层（`tool` / `llm` / `eval` / `knowledge` / `memory`）→ 编排层（`agent` / `improve` / `a2a` / `multi_agent`）→ 应用层（`app`）。下层不得 `use` 上层；`tests/layer_boundaries.rs` 会在 CI 中检查
 - **大文件拆子模块**：过大的单文件按概念拆成子目录（如 `src/a2a/card/`、`src/a2a/task_store/`、`src/app/`），import 集中在文件顶部
 - **上游对齐**：与 `solenovex/rust-ai-agent` 上游保持文件树一致，上游以 `epNN` 形式打 tag
-- **里程碑 tag**：本仓库的 `ep04`~`ep17`、`interactive-terminal`、`refactor-after-ep10` 等 tag **指向本项目自己的提交**（而非上游同名 tag 的提交），由代码比对（tree 哈希 / diff 行数 / 特征文件）确定对应关系，见「技术演进流程」的阶段总览表
-- **测试**：模块内 `#[cfg(test)]` 单元测试，内存库（`:memory:`）跑存储层测试，不依赖外部服务
+- **里程碑 tag**：本仓库的 `ep04`~`ep19`、`interactive-terminal`、`refactor-after-ep10` 等 tag **指向本项目自己的提交**（而非上游同名 tag 的提交），由代码比对（tree 哈希 / diff 行数 / 特征文件）确定对应关系，见「技术演进流程」的阶段总览表
+- **安全边界**：文件路径必须过 `Workspace` 策略；外部工具输出必须包 `<tool_output>`；遥测内容导出前脱敏；新增危险工具必须覆写 `requires_confirmation()`
+- **测试**：模块内 `#[cfg(test)]` 单元测试，内存库（`:memory:`）跑存储层测试，不依赖外部服务；分层边界与关键安全不变量有专门测试
 
 ### 常用命令
 
 ```bash
 cargo build                        # 编译
 cargo test                         # 单元测试
+cargo test --all-targets -- --skip search::embedding --skip search::vector_search  # CI 同款（跳过网络用例）
 cargo fmt                          # 格式化
-cargo clippy -- -D warnings        # lint
-cargo run                          # 终端交互式 Agent
+cargo clippy --all-targets -- -D warnings  # lint（CI 门禁）
+cargo run                          # 终端交互式 Agent（默认流式输出）
+ZEPHYR_STREAMING=0 cargo run       # 关闭流式，使用完整 Markdown 渲染
 cargo run -- 你的问题               # 单次问答
 cargo run --example multi_agent -- parallel   # 多智能体演示
 cargo run --example memory_demo                # 记忆闭环演示
@@ -5502,11 +5646,15 @@ cargo run --bin gaia               # GAIA 评测
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭          | 按场景开启                                                        |
 | 危险工具确认是阻塞式终端 `stdin` 读取                                  | 抽象为异步确认接口，适配 GUI / Web                                |
-| `AgentEvent` 无持久化，`InMemorySessionManager` 进程重启即丢           | 增加 SQLite / Redis SessionManager                                |
 | 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
 | `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
 | 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                         | 引入可持久化工作区卷                                              |
-| A2A 任务存储默认 `InMemoryTaskStore`，进程重启即丢                     | 换成 `SessionTaskStore` 或持久化后端                              |
+| 取消 future 不保证终止已 spawn 的沙箱子进程                            | 把 `Cancellation` 继续传入沙箱执行器                              |
+| 终端启动仍生成新的 `chat-<uuid>`，未按历史 session id 恢复             | 增加 `--resume` / 最近会话恢复                                    |
+| 只统计 token/成本，没有每回合/每任务的强制预算上限                     | 在 `ExecutionContext` 上增加 budget 并在超限时中止                 |
+| 流式输出直接打印增量，不做 Markdown 后处理                             | 引入增量渲染器；当前可设 `ZEPHYR_STREAMING=0` 退回 termimad       |
+| RAG 重排是基于词覆盖的确定性重排，不是语义 reranker                   | 接入 cross-encoder 或 LLM reranker，并复用 `recall@k` / `MRR` 评估 |
+| A2A SSE 只发状态/产物事件，没有 token 级增量                           | 协议层无 token delta 定义；如需实时文本可另加扩展事件             |
 | A2A 服务端默认绑定 `127.0.0.1`，无 TLS                                 | 对外暴露时加反向代理终结 TLS                                      |
 | A2A 鉴权仅支持 Bearer Token 一种方案                                   | 扩展 `Authenticator` 支持 OAuth2 / mTLS                           |
 | A2A 推送通知（`PushNotificationConfig`）未实现                         | 按规范补齐 webhook 回调                                           |
@@ -5517,13 +5665,20 @@ cargo run --bin gaia               # GAIA 评测
 
 > **已解决的历史限制**（此前版本的 README 曾列为待办，现已落地）：
 >
-> | 历史限制                                 | 现状                                              |
-> | ---------------------------------------- | ------------------------------------------------- |
-> | `think()` 硬编码模型常量                 | 已改为 `self.model()`                             |
-> | 向量检索全表扫描 + 内存算余弦            | 知识库走 sqlite-vec `vec0` 近似最近邻（O(log N)） |
-> | 知识库只有向量召回，无关键词召回         | 已补 FTS5 + BM25，两路 RRF 融合排序               |
-> | 同 id 重复入库旧切片残留                 | `replace_chunks()` 先删旧切片再写新切片，入库幂等 |
-> | `ToolBox` 为裸 `HashMap`，规则散落调用点 | 升为具名 `struct`，规则收进类型                   |
+> | 历史限制                                 | 现状                                                          |
+> | ---------------------------------------- | ------------------------------------------------------------- |
+> | `think()` 硬编码模型常量                 | 已改为 `self.model()`，并支持 `ZEPHYR_MODEL_*` 覆盖           |
+> | 向量检索全表扫描 + 内存算余弦            | 知识库走 sqlite-vec `vec0` 近似最近邻（O(log N)）             |
+> | 知识库只有向量召回，无关键词召回         | 已补 FTS5 + BM25，两路 RRF 融合排序                           |
+> | 同 id 重复入库旧切片残留                 | `replace_chunks()` 先删旧切片再写新切片，入库幂等             |
+> | `ToolBox` 为裸 `HashMap`，规则散落调用点 | 升为具名 `struct`，规则收进类型                               |
+> | 会话与 A2A 任务只在内存，重启即丢        | 默认 `SqliteSessionManager` / `SqliteTaskStore`               |
+> | A2A 异步模式不执行、取消只改状态         | `returnImmediately` 后台执行；`CancelTask` 取消 LLM/工具      |
+> | 文件工具可访问任意路径                   | `ZEPHYR_WORKSPACE_ROOT` + canonicalize + zip-slip 防护        |
+> | 工具输出可被当作指令执行                 | 统一 `<tool_output>` 包装 + 固定安全指令                      |
+> | 主 LLM 路径无超时/重试、无真流式         | `llm::retry` + SSE 流式 + 未吐字失败回退                      |
+> | 轨迹没有 token/成本/步数/转移路径        | `TraceRecord` 新增对应字段与可选成本估算                      |
+> | 三个模块环（agent ↔ llm/session/tool）  | 共享内核下沉 + `tests/layer_boundaries.rs` 守护              |
 
 ---
 

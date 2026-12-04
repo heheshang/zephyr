@@ -78,7 +78,7 @@ import json
 import sys
 from typing import Any
 
-from pass_k import mcnemar_test
+from pass_k import mcnemar_test, pass_k_unbiased
 
 ACCEPT = "accept"
 REJECT = "reject"
@@ -89,10 +89,46 @@ DEFAULT_SIGNIFICANCE = 0.05
 
 
 def case_pass_k(runs: list[bool]) -> float:
-    """一条用例的 pass^k：k 次**全部**成功的比例。
+    """一条用例的 pass^k：**k 次全部成功**才算通过。
 
-    这与 :func:`pass_k.pass_k` 口径一致——面向"用户一致性"，
-    而不是"重试几次总有一次对"。
+    这是"用户一致性"，而不是"重试几次总有一次对"。
+
+    .. warning::
+       这里返回的是**真正的 pass^k**（无偏估计量 ``C(c,k)/C(n,k)``），
+       **不是**单次通过率 ``c/n``。
+
+       两者在"全对"时都是 1.0，但在其它情况下差很多：
+       ``[True, True, False]`` 下本函数返回 0.0，而 ``c/n`` 会返回 0.667——
+       后者会让人误以为"这条用例有 67% 的可靠性"，
+       而实际判定（:func:`case_is_reliable`）是"**0% 可靠**"。
+
+       判定请用 :func:`case_is_reliable`；本函数只用于**报告**。
+
+    当 ``k == n``（典型情形）时，本函数退化成「全对=1，否则=0」，
+    与 :func:`case_is_reliable` 的 ``all(runs)`` **完全一致**。
+
+    参考：pass^k 的无偏估计量来自超几何分布 —— 从 n 次试验里不放回地
+    抽 k 次，全成功的概率是 ``C(c,k)/C(n,k)``。朴素的 ``(c/n)^k``
+    是**上偏**的（Jensen 不等式），且偏差随 k 无界增长。
+    """
+    if not runs:
+        return 0.0
+    return pass_k_unbiased(
+        successes=sum(1 for success in runs if success),
+        trials=len(runs),
+    )
+
+
+def case_pass_at_1(runs: list[bool]) -> float:
+    """一条用例的 pass@1：**单次**通过率。
+
+    这是"能力"——跑一次能对多少。与 :func:`case_pass_k` 的"可靠性"
+    是两个不同的产品需求：
+
+    - 能力够不够 → pass@1
+    - 用户体感稳不稳 → pass^k
+
+    差距越大，系统越"时好时坏"。两个数字一起看才说得清问题。
     """
     if not runs:
         return 0.0
@@ -184,10 +220,7 @@ def evaluate(
             "baseline_score": baseline_score,
             "candidate_score": candidate_score,
             "cases": cases,
-            "reason": (
-                f"候选引入 {regressions} 条退化用例"
-                "（基线全对但候选不全对）"
-            ),
+            "reason": (f"候选引入 {regressions} 条退化用例（基线全对但候选不全对）"),
             "needed_trials": 0,
         }
 
@@ -247,12 +280,25 @@ def build_cases(
     candidate_runs: list[list[bool]],
     case_count: int,
 ) -> list[dict[str, Any]]:
-    """逐用例的判定明细。"""
+    """逐用例的判定明细。
+
+    每条用例同时报两个数：
+
+    - ``*_passed``：pass^k（可靠性）——**判定用的就是这个**。
+      k 次必须全对，一次失败就是"时好时坏"。
+    - ``*_pass_at_1``：pass@1（能力）—— 单次通过率。
+      它回答"跑一次大概能对多少"，与可靠性是**两个不同的产品需求**。
+
+    两者差距大 = 系统"时好时坏"：能力够，但一致性差。
+    只报 pass^k 会让"能力明明够、只是一直不稳定"这件事看不出来。
+    """
     return [
         {
             "case_id": f"case-{index}",
             "baseline_passed": case_is_reliable(baseline_runs[index]),
             "candidate_passed": case_is_reliable(candidate_runs[index]),
+            "baseline_pass_at_1": round(case_pass_at_1(baseline_runs[index]), 4),
+            "candidate_pass_at_1": round(case_pass_at_1(candidate_runs[index]), 4),
         }
         for index in range(case_count)
     ]

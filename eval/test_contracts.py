@@ -56,6 +56,7 @@ from pass_k import (  # noqa: E402
     evaluate_pass_k,
     pass_at_k,
     pass_k,
+    pass_k_unbiased,
     perfect_run_threshold,
     wilson_interval,
     wilson_lower_bound,
@@ -330,6 +331,50 @@ def test_pass_k_is_stricter_than_point_estimate():
     assert result.blocked
 
 
+def test_pass_k_unbiased_is_zero_when_a_trial_fails():
+    """真正的 pass^k：3 次里失败一次 → **0**，不是 2/3。
+
+    这是本项目最容易被搞混的地方：
+    ``pass_k(c, n)`` 返回的是单次通过率 ``c/n``（历史命名遗留），
+    而 pass^k 的语义是"k 次全对"，所以失败一次就是 0。
+    """
+    assert pass_k_unbiased(successes=2, trials=3) == 0.0
+    assert pass_k_unbiased(successes=3, trials=3) == 1.0
+
+
+def test_pass_k_unbiased_is_never_above_the_plugin_estimate():
+    """无偏估计量不会高于 plug-in —— plug-in 是上偏的。
+
+    偏差随 k 放大：k=8 时 plug-in 可以高估 100% 以上。
+    """
+    for successes in range(0, 6):
+        for trials in range(max(successes, 1), 7):
+            for k in range(1, trials + 1):
+                unbiased = pass_k_unbiased(successes, trials, k)
+                plugin = (successes / trials) ** k
+                assert unbiased <= plugin + 1e-9
+
+
+def test_pass_k_unbiased_matches_the_all_runs_verdict_at_k_equals_n():
+    """k == n 时，无偏估计量退化成「全对=1，否则=0」。
+
+    这保证**报告的数字**与**判定用的逻辑**说的是同一件事。
+    """
+    for runs in ([True], [True, True], [True, False], [False, False]):
+        successes = sum(1 for r in runs if r)
+        assert pass_k_unbiased(successes, len(runs)) == float(all(runs))
+
+
+def test_pass_k_unbiased_rejects_k_greater_than_trials():
+    """k > n 是非法输入——必须报错。"""
+    try:
+        pass_k_unbiased(successes=1, trials=2, k=3)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("k > trials should raise ValueError")
+
+
 def test_pass_k_rejects_successes_above_trials():
     """成功次数超过总次数是非法的——必须报错而不是静默算出 >1.0。"""
     try:
@@ -452,8 +497,6 @@ def _main() -> int:
 
     print(f"\n{len(tests) - failed}/{len(tests)} 通过")
     return 1 if failed else 0
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -665,14 +708,11 @@ def test_existing_ids_are_read_back():
     # 去重依赖它——读不出来就等于没有去重。
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "regression.jsonl"
-        output.write_text(
-            '{"case_id": "a"}\n{"case_id": "b"}\n', encoding="utf-8"
-        )
+        output.write_text('{"case_id": "a"}\n{"case_id": "b"}\n', encoding="utf-8")
         assert read_existing_ids(output) == {"a", "b"}
 
         # 文件不存在时是空集，不是错误。
         assert read_existing_ids(Path(tmp) / "missing.jsonl") == set()
-
 
 
 # ---------------------------------------------------------------------------
@@ -714,6 +754,7 @@ def test_candidate_cases_are_excluded_from_the_default_gate():
         )
         explicit_ids = {case.case_id for case in explicit}
         assert "badcase:b" in explicit_ids, "显式指定时必须能加载候选用例"
+
 
 if __name__ == "__main__":
     sys.exit(_main())
