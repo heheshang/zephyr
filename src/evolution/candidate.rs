@@ -51,6 +51,7 @@ pub fn generate_candidates(
     cases: &[EvolutionCase],
     registry: &[ModelSpec],
     max: usize,
+    generation: u64,
 ) -> Vec<Candidate> {
     let case_by_id: HashMap<&str, &EvolutionCase> = cases
         .iter()
@@ -95,27 +96,39 @@ pub fn generate_candidates(
                     .filter(|tool| !case_metrics.tools_called.contains(tool))
                     .collect();
                 if !missing.is_empty() {
-                    tool_hints.push(format!(
-                        "For tasks like '{}', explicitly call: {}.",
-                        case.input,
-                        missing
-                            .iter()
-                            .map(|tool| tool.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
+                    let mut owned = Vec::new();
+                    let mut external = Vec::new();
+                    for tool in &missing {
+                        let tool = tool.as_str();
+                        if gene.available_tools.contains(tool) {
+                            owned.push(tool);
+                        } else if let Some(owner) = tool_owner(base, agent, tool) {
+                            external.push((tool, owner));
+                        }
+                    }
+                    if !owned.is_empty() {
+                        tool_hints.push(format!(
+                            "When a task requires precise tool use, call {} explicitly instead of answering from memory.",
+                            owned.join(", ")
+                        ));
+                    }
+                    for (tool, owner) in external {
+                        tool_hints.push(format!(
+                            "The tool '{tool}' belongs to agent '{owner}'. Do not answer tasks that require it directly: transfer to '{owner}' and let it call '{tool}'."
+                        ));
+                    }
                 }
                 if case_metrics.chain_score < 0.8 && !case.expected_tools.is_empty() {
                     chain_hints.push(format!(
-                        "Prefer this tool order when applicable: {}.",
+                        "When multiple tools are needed, prefer this order: {}.",
                         case.expected_tools.join(" -> ")
                     ));
                 }
                 if case_metrics.answer_accuracy < 0.5 {
-                    answer_hints.push(format!(
-                        "Before finishing '{}', verify the answer against the task requirements.",
-                        case.input
-                    ));
+                    answer_hints.push(
+                        "Before finishing, verify the answer against the task requirements and the tool results."
+                            .to_owned(),
+                    );
                 }
             }
         }
@@ -153,6 +166,7 @@ pub fn generate_candidates(
                     Dimension::Prompt,
                     format!("根据失败用例补充{label}指引"),
                     evidence.clone(),
+                    generation,
                 ));
             }
         }
@@ -209,6 +223,7 @@ pub fn generate_candidates(
                 Dimension::ToolPolicy,
                 rationale,
                 evidence.clone(),
+                generation,
             ));
         }
 
@@ -235,6 +250,7 @@ pub fn generate_candidates(
                     Dimension::ToolPolicy,
                     rationale,
                     evidence.clone(),
+                    generation,
                 ));
             }
         }
@@ -256,6 +272,7 @@ pub fn generate_candidates(
                 Dimension::Model,
                 format!("把 agent '{agent}' 的模型换成 '{model}'"),
                 evidence.clone(),
+                generation,
             ));
         }
 
@@ -278,6 +295,7 @@ pub fn generate_candidates(
                 Dimension::ToolChain,
                 format!("把首选工具链路设为 {}", chain.join(" -> ")),
                 evidence.clone(),
+                generation,
             ));
         }
 
@@ -296,6 +314,7 @@ pub fn generate_candidates(
                 (gene.max_steps + 4).min(32)
             ),
             evidence.clone(),
+            generation,
         ));
 
         // 6. token 预算：放大与缩小各一个。
@@ -316,6 +335,7 @@ pub fn generate_candidates(
                 Dimension::Budget,
                 format!("{label} max_tokens：{} -> {value}", gene.max_tokens),
                 evidence.clone(),
+                generation,
             ));
         }
 
@@ -331,11 +351,21 @@ pub fn generate_candidates(
                 Dimension::Temperature,
                 "把采样温度降为 0，减少随机波动".to_owned(),
                 evidence.clone(),
+                generation,
             ));
         }
     }
 
     dedup_and_cap(candidates, max)
+}
+
+/// 缺失工具属于哪个 agent（排除当前 agent）。
+fn tool_owner<'a>(base: &'a Genome, current: &str, tool: &str) -> Option<&'a str> {
+    base.agents
+        .iter()
+        .filter(|(name, gene)| name.as_str() != current && gene.available_tools.contains(tool))
+        .map(|(name, _)| name.as_str())
+        .next()
 }
 
 fn finish(
@@ -344,8 +374,8 @@ fn finish(
     dimension: Dimension,
     rationale: String,
     evidence: Vec<String>,
+    generation: u64,
 ) -> Candidate {
-    let generation = base.generation + 1;
     genome.parent_id = Some(base.id.clone());
     genome.generation = generation;
     genome.created_at = chrono::Utc::now().to_rfc3339();
@@ -471,7 +501,93 @@ mod tests {
                 notes: String::new(),
             }],
             12,
+            1,
         )
+    }
+
+    fn two_agent_genome() -> Genome {
+        let assistant = AgentGenome {
+            agent: "assistant".to_owned(),
+            instructions: vec!["assistant".to_owned()],
+            model: "qwen-plus".to_owned(),
+            max_steps: 24,
+            max_tokens: 2048,
+            temperature: None,
+            available_tools: ["reflection".to_owned()].into_iter().collect(),
+            enabled_tools: Some(["reflection".to_owned()].into_iter().collect()),
+            tool_chain: Vec::new(),
+        };
+        let math = AgentGenome {
+            agent: "math".to_owned(),
+            instructions: vec!["math".to_owned()],
+            model: "qwen-plus".to_owned(),
+            max_steps: 6,
+            max_tokens: 2048,
+            temperature: None,
+            available_tools: ["calculator".to_owned()].into_iter().collect(),
+            enabled_tools: Some(["calculator".to_owned()].into_iter().collect()),
+            tool_chain: Vec::new(),
+        };
+        Genome {
+            id: "genesis".to_owned(),
+            parent_id: None,
+            generation: 0,
+            created_at: String::new(),
+            rationale: String::new(),
+            evidence: Vec::new(),
+            agents: [
+                ("assistant".to_owned(), assistant),
+                ("math".to_owned(), math),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn tool_hints_are_ownership_aware_and_do_not_embed_case_text() {
+        let case = EvolutionCase {
+            case_id: "cap".to_owned(),
+            agent_name: "assistant".to_owned(),
+            input: "计算 2+2".to_owned(),
+            expected_tools: vec!["reflection".to_owned(), "calculator".to_owned()],
+            expected_tool_arguments: Default::default(),
+            expected_outcome_facts: Default::default(),
+            success_criteria: None,
+            tier: "capability".to_owned(),
+        };
+        let metrics = metrics(vec![case_metrics("cap", false, &["reflection"])]);
+        let candidates = generate_candidates(
+            &two_agent_genome(),
+            &metrics,
+            &[case],
+            &[ModelSpec {
+                id: "qwen-turbo".to_owned(),
+                input_per_mtok: None,
+                output_per_mtok: None,
+                notes: String::new(),
+            }],
+            12,
+            1,
+        );
+
+        let prompt_hints: Vec<&str> = candidates
+            .iter()
+            .filter(|candidate| candidate.dimension == Dimension::Prompt)
+            .flat_map(|candidate| candidate.genome.agents["assistant"].instructions[1..].iter())
+            .map(String::as_str)
+            .collect();
+
+        assert!(
+            prompt_hints
+                .iter()
+                .any(|hint| hint.contains("belongs to agent 'math'") && hint.contains("calculator")),
+            "缺失工具属于 math 时，应生成 transfer 提示：{prompt_hints:?}"
+        );
+        assert!(
+            prompt_hints.iter().all(|hint| !hint.contains("2+2")),
+            "提示不应嵌入用例原文：{prompt_hints:?}"
+        );
     }
 
     #[test]

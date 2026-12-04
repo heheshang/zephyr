@@ -86,12 +86,18 @@ impl EvolutionCycle {
             .map(|case| case.case_id.clone())
             .collect();
 
+        // 代数必须全局单调：历史候选可能已经用过 base+1。
+        let next_generation = match &self.store {
+            Some(store) => store.current_generation()?.max(base_genome.generation) + 1,
+            None => base_genome.generation + 1,
+        };
         let candidates = generate_candidates(
             &base_genome,
             &baseline_metrics,
             &self.cases,
             &self.registry,
             self.max_candidates,
+            next_generation,
         );
 
         let mut outcomes = Vec::new();
