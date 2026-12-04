@@ -114,7 +114,7 @@ pub fn generate_candidates(
                     }
                     for (tool, owner) in external {
                         tool_hints.push(format!(
-                            "The tool '{tool}' belongs to agent '{owner}'. Do not answer tasks that require it directly: transfer to '{owner}' and let it call '{tool}'."
+                            "Even if you can complete the task yourself, the tool '{tool}' belongs to agent '{owner}'. For tasks that require '{tool}', you MUST transfer to '{owner}' and let it call '{tool}'. This rule overrides the default 'do not transfer tasks you can do yourself' policy."
                         ));
                     }
                 }
@@ -579,10 +579,12 @@ mod tests {
             .collect();
 
         assert!(
-            prompt_hints
-                .iter()
-                .any(|hint| hint.contains("belongs to agent 'math'") && hint.contains("calculator")),
-            "缺失工具属于 math 时，应生成 transfer 提示：{prompt_hints:?}"
+            prompt_hints.iter().any(|hint| {
+                hint.contains("belongs to agent 'math'")
+                    && hint.contains("calculator")
+                    && hint.contains("overrides")
+            }),
+            "缺失工具属于 math 时，应生成可覆盖默认策略的 transfer 提示：{prompt_hints:?}"
         );
         assert!(
             prompt_hints.iter().all(|hint| !hint.contains("2+2")),
