@@ -278,7 +278,7 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
     );
     for candidate in &outcome.candidates {
         println!(
-            "  [{}] g{} {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {}",
+            "  [{}] g{} {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {} {}",
             candidate.dimension.as_str(),
             candidate.generation,
             candidate.genome_id,
@@ -288,6 +288,7 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
             candidate.metrics.chain_score,
             candidate.metrics.latency_p95_ms,
             candidate.metrics.mean_total_tokens,
+            candidate.decision.verdict_label(),
             candidate.decision.reason(),
         );
     }
