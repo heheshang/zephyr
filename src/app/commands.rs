@@ -237,14 +237,17 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         cases,
         registry,
         config: crate::evolution::ExperimentConfig {
-            trials: 2,
+            trials: crate::env::env_usize(crate::constant::EVOLUTION_TRIALS_ENV, 2).max(2),
             judge_model: Some(app.model.clone()),
-            max_cases: Some(12),
+            max_cases: Some(
+                crate::env::env_usize(crate::constant::EVOLUTION_MAX_CASES_ENV, 6).max(2),
+            ),
             capture_outcome: true,
             blocked_tools: vec!["add_knowledge".to_owned()],
             model_prices: std::collections::HashMap::new(),
         },
-        max_candidates: 6,
+        max_candidates: crate::env::env_usize(crate::constant::EVOLUTION_MAX_CANDIDATES_ENV, 4)
+            .max(1),
     };
 
     println!("== 进化循环开始 ==");
