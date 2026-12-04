@@ -176,3 +176,40 @@ fn many_small_fixes_are_judged_the_same_on_both_sides() {
     let candidate = [true, true, true, true, true, true];
     assert_same_verdict(&baseline, &candidate);
 }
+
+/// 第 13 轮真实进化的数据，锁死这个场景的判定结论。
+///
+/// 基线 `g4-prompt-14942540067505487404` 与候选
+/// `g8-prompt-16402293292695475550` 的逐用例通过情况（来自
+/// `.zephyr/evolution.db` 的 `evaluations` 表）：
+///
+/// | 用例                        | 基线        | 候选        |
+/// |-----------------------------|-------------|-------------|
+/// | `capability:multi-hop-retrieval` | 1,1,1    | 1,1,1       |
+/// | `capability:reflect-before-calc` | 1,1,1    | 1,1,1       |
+/// | `regression:calculator-basic`    | 1,1,1    | 1,1,1       |
+/// | `regression:knowledge-search`    | 1,1,**0** | 1,1,**1**   |
+/// | `regression:multi-tool-chain`    | 1,1,1    | 1,1,1       |
+/// | `regression:structured-output`   | 0,0,0    | 0,0,0       |
+///
+/// 候选修好了 `regression:knowledge-search`（3 次全过 → 全对），
+/// 其余用例完全一致，整体 14/18 → 15/18、质量 0.825 → 0.925。
+///
+/// 但**只有 1 条用例**的可靠状态变了，McNemar p=1.000，远未达显著。
+///
+/// 判定必须是「证据不足」而不是「拒绝」——
+/// 候选确实更好，只是证据不足以确认。
+/// 报成「拒绝」会把「有希望但样本不够」与「完全没进展」混在一起。
+#[test]
+fn the_thirteenth_round_candidate_is_needs_more_evidence_not_reject() {
+    // 逐用例的「是否全对」标记（pass^k 口径）。
+    let baseline = [true, true, true, false, true, false];
+    let candidate = [true, true, true, true, true, false];
+
+    assert_eq!(
+        rust_verdict(&baseline, &candidate),
+        "needs_more_evidence",
+        "第 13 轮的真实候选必须报「证据不足」"
+    );
+    assert_same_verdict(&baseline, &candidate);
+}
