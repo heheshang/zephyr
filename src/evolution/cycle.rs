@@ -103,7 +103,16 @@ impl EvolutionCycle {
         let mut outcomes = Vec::new();
         let mut accepted: Vec<(Candidate, AggregateMetrics, Decision)> = Vec::new();
 
-        for candidate in candidates {
+        for mut candidate in candidates {
+            // 评估用的 temperature 必须成为 genome 的一部分：
+            // 否则评估在 0、线上走网关默认，提升后的行为不可复现。
+            if let Some(temperature) = config.temperature_override {
+                for gene in candidate.genome.agents.values_mut() {
+                    if gene.temperature.is_none() {
+                        gene.temperature = Some(temperature);
+                    }
+                }
+            }
             if let Some(store) = &self.store {
                 store.save_genome(&candidate.genome)?;
             }

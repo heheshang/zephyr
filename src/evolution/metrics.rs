@@ -60,6 +60,12 @@ pub struct RunMetrics {
     pub steps: usize,
     pub tools_called: Vec<String>,
     pub error: Option<String>,
+    /// 实际最终回答（用于事后诊断 Judge）。
+    #[serde(default)]
+    pub actual_output: String,
+    /// Judge 给出的判定理由。
+    #[serde(default)]
+    pub judge_reason: Option<String>,
 }
 
 /// 一条用例的聚合（k 次运行）。
@@ -77,8 +83,11 @@ pub struct CaseAggregate {
     pub chain_score: f64,
     pub mean_latency_ms: u64,
     pub mean_total_tokens: u64,
-    /// 该用例实际调用过的工具（去重、排序）。
+    /// 该用例实际调用过的工具（多次试验的并集，去重、排序）。
     pub tools_called: Vec<String>,
+    /// 多次试验都调用过的工具（交集）。缺失工具判定用它：
+    /// “某次跳过了”也算缺失，否则提示词候选不会覆盖偶发跳过。
+    pub tools_called_all: Vec<String>,
 }
 
 /// 一个基因组在全部用例上的聚合指标。
@@ -144,6 +153,8 @@ pub fn evaluate_case(
             .map(|call| call.name.clone())
             .collect(),
         error: run.error.clone(),
+        actual_output: run.output.clone(),
+        judge_reason: run.judge_reason.clone(),
     }
 }
 
@@ -185,6 +196,22 @@ pub fn aggregate(genome_id: &str, runs: &[RunMetrics]) -> AggregateMetrics {
                 tools.sort();
                 tools.dedup();
                 tools
+            },
+            tools_called_all: {
+                let mut intersection: Option<Vec<String>> = None;
+                for run in case_runs {
+                    let mut tools = run.tools_called.clone();
+                    tools.sort();
+                    tools.dedup();
+                    intersection = Some(match intersection {
+                        None => tools,
+                        Some(previous) => previous
+                            .into_iter()
+                            .filter(|tool| tools.contains(tool))
+                            .collect(),
+                    });
+                }
+                intersection.unwrap_or_default()
             },
         });
     }
@@ -397,6 +424,40 @@ mod tests {
         assert!((chain_score(&case(), &calls) - 2.0 / 3.0).abs() < 1e-9);
         let calls = [call("calculator"), call("web_search")];
         assert!(chain_score(&case(), &calls) < 1.0);
+    }
+
+    #[test]
+    fn tools_called_all_is_the_intersection_across_trials() {
+        let case = case();
+        let mut run1 = RunOutcome {
+            case_id: case.case_id.clone(),
+            output: "4".to_owned(),
+            tools_called: vec![call("calculator")],
+            latency_ms: 10,
+            input_tokens: 1,
+            output_tokens: 1,
+            steps: 1,
+            success: true,
+            error: None,
+            outcome: OutcomeSnapshot::empty(),
+            judged: Some(true),
+            judge_reason: None,
+        };
+        let run2 = RunOutcome {
+            tools_called: Vec::new(),
+            ..run1.clone()
+        };
+        run1.judged = Some(true);
+        let metrics = vec![
+            evaluate_case("g", &case, 0, &run1),
+            evaluate_case("g", &case, 1, &run2),
+        ];
+        let agg = aggregate("g", &metrics);
+        assert_eq!(agg.per_case[0].tools_called, vec!["calculator".to_owned()]);
+        assert!(
+            agg.per_case[0].tools_called_all.is_empty(),
+            "有一次没调用，就不算每次都调用"
+        );
     }
 
     #[test]

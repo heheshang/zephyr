@@ -59,6 +59,8 @@ impl EvolutionStore {
                 steps           INTEGER NOT NULL,
                 tools_called    TEXT NOT NULL,
                 error           TEXT,
+                actual_output   TEXT,
+                judge_reason    TEXT,
                 created_at      TEXT NOT NULL,
                 PRIMARY KEY (genome_id, case_id, trial)
             );
@@ -74,6 +76,20 @@ impl EvolutionStore {
                 value           TEXT NOT NULL
             );",
         )?;
+
+        // 旧库迁移：诊断字段是后加的。
+        for column in ["actual_output", "judge_reason"] {
+            let mut stmt = conn.prepare("PRAGMA table_info(evaluations)")?;
+            let existing: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if !existing.iter().any(|name| name == column) {
+                conn.execute(
+                    &format!("ALTER TABLE evaluations ADD COLUMN {column} TEXT"),
+                    [],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -189,9 +205,9 @@ impl EvolutionStore {
                 (genome_id, case_id, trial, tier, pass, success,
                  answer_accuracy, tool_accuracy, chain_score, latency_ms,
                  input_tokens, output_tokens, total_tokens, cost_usd, steps,
-                 tools_called, error, created_at)
+                 tools_called, error, actual_output, judge_reason, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                     ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                     ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 run.genome_id,
                 run.case_id,
@@ -210,6 +226,8 @@ impl EvolutionStore {
                 run.steps as i64,
                 serde_json::to_string(&run.tools_called)?,
                 run.error,
+                run.actual_output,
+                run.judge_reason,
                 now_iso8601(),
             ],
         )?;
@@ -225,7 +243,7 @@ impl EvolutionStore {
             "SELECT case_id, trial, tier, pass, success, answer_accuracy,
                     tool_accuracy, chain_score, latency_ms, input_tokens,
                     output_tokens, total_tokens, cost_usd, steps,
-                    tools_called, error
+                    tools_called, error, actual_output, judge_reason
              FROM evaluations WHERE genome_id = ?1
              ORDER BY case_id, trial",
         )?;
@@ -249,6 +267,8 @@ impl EvolutionStore {
                 steps: row.get::<_, i64>(13)? as usize,
                 tools_called: serde_json::from_str(&tools_called).unwrap_or_default(),
                 error: row.get(15)?,
+                actual_output: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+                judge_reason: row.get(17)?,
             })
         })?;
         let mut runs = Vec::new();
@@ -340,6 +360,8 @@ mod tests {
             steps: 1,
             tools_called: vec!["calculator".to_owned()],
             error: None,
+            actual_output: "4".to_owned(),
+            judge_reason: Some("answer contains 4".to_owned()),
         }
     }
 
@@ -354,7 +376,10 @@ mod tests {
 
         assert_eq!(store.latest_genome()?.unwrap().id, "g1");
         assert_eq!(store.active_genome()?.unwrap().generation, 1);
-        assert_eq!(store.load_runs("g1")?.len(), 1);
+        let runs = store.load_runs("g1")?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].actual_output, "4");
+        assert_eq!(runs[0].judge_reason.as_deref(), Some("answer contains 4"));
         assert_eq!(store.current_generation()?, 1);
         Ok(())
     }

@@ -93,7 +93,7 @@ pub fn generate_candidates(
                 let missing: Vec<&String> = case
                     .expected_tools
                     .iter()
-                    .filter(|tool| !case_metrics.tools_called.contains(tool))
+                    .filter(|tool| !case_metrics.tools_called_all.contains(tool))
                     .collect();
                 if !missing.is_empty() {
                     let mut owned = Vec::new();
@@ -467,6 +467,7 @@ mod tests {
             mean_latency_ms: 100,
             mean_total_tokens: 1000,
             tools_called: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            tools_called_all: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         }
     }
 
@@ -589,6 +590,57 @@ mod tests {
         assert!(
             prompt_hints.iter().all(|hint| !hint.contains("2+2")),
             "提示不应嵌入用例原文：{prompt_hints:?}"
+        );
+    }
+
+    #[test]
+    fn a_tool_missing_in_one_trial_still_generates_a_hint() {
+        let case = EvolutionCase {
+            case_id: "cap".to_owned(),
+            agent_name: "assistant".to_owned(),
+            input: "计算 2+2".to_owned(),
+            expected_tools: vec!["reflection".to_owned(), "calculator".to_owned()],
+            expected_tool_arguments: Default::default(),
+            expected_outcome_facts: Default::default(),
+            success_criteria: None,
+            tier: "capability".to_owned(),
+        };
+        let mut case_metrics = case_metrics("cap", false, &["reflection"]);
+        // 并集里有 reflection，但并非每次试验都调用。
+        case_metrics.tools_called_all.clear();
+        let metrics = metrics(vec![case_metrics]);
+        let candidates = generate_candidates(
+            &two_agent_genome(),
+            &metrics,
+            &[case],
+            &[ModelSpec {
+                id: "qwen-turbo".to_owned(),
+                input_per_mtok: None,
+                output_per_mtok: None,
+                notes: String::new(),
+            }],
+            12,
+            1,
+        );
+
+        let prompt_hints: Vec<&str> = candidates
+            .iter()
+            .filter(|candidate| candidate.dimension == Dimension::Prompt)
+            .flat_map(|candidate| candidate.genome.agents["assistant"].instructions[1..].iter())
+            .map(String::as_str)
+            .collect();
+
+        assert!(
+            prompt_hints
+                .iter()
+                .any(|hint| hint.contains("call reflection explicitly")),
+            "reflection 只要有一次缺失，就应生成提示：{prompt_hints:?}"
+        );
+        assert!(
+            prompt_hints
+                .iter()
+                .any(|hint| hint.contains("belongs to agent 'math'")),
+            "calculator 属于 math，应生成 transfer 提示：{prompt_hints:?}"
         );
     }
 

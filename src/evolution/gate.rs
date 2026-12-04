@@ -266,6 +266,7 @@ mod tests {
                     mean_latency_ms: 100,
                     mean_total_tokens: 1000,
                     tools_called: Vec::new(),
+                    tools_called_all: Vec::new(),
                 },
                 CaseAggregate {
                     case_id: "c2".to_owned(),
@@ -280,6 +281,7 @@ mod tests {
                     mean_latency_ms: 100,
                     mean_total_tokens: 1000,
                     tools_called: Vec::new(),
+                    tools_called_all: Vec::new(),
                 },
             ],
         }

@@ -67,6 +67,11 @@ impl AnswerJudge {
              ## Acceptance criteria\n{criteria}\n\n\
              ## Agent output\n{output}\n\n\
              ## Tools called\n{tools}\n\n\
+             ## Grading rules\n\
+             - The 'Tools called' section is the authoritative record of tool usage.\n\
+             - Tool-call requirements are satisfied by the recorded calls, not by the final answer text.\n\
+             - Do not require the final answer to restate or embed tool calls or their outputs unless the acceptance criteria explicitly say so.\n\
+             - Grade only the stated acceptance criteria; do not invent additional requirements.\n\n\
              Decide whether the run satisfies the acceptance criteria. \
              Return JSON only.",
             input = case.input,
