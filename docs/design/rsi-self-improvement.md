@@ -6,6 +6,10 @@
 > - _The Path to Recursive Self-Improving Agents_（阿里巴巴，2025）
 > - _A Survey of Self-Evolving Agents_（港科大广 / CMU / UCSD，2025）
 
+> **状态更新（2026-12-04）**：本文件描述的 `src/improve/` 已被 `src/evolution/` 六维进化引擎替换。
+> 本文保留作为**早期 RSI（仅提示词单维）设计记录**；当前实现与真实进化结果见 README「阶段 ㉖ RSI 进化引擎 v2」
+> 以及 `src/evolution/`。
+
 ---
 
 ## 零、实施进度
