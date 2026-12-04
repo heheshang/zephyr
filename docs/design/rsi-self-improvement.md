@@ -214,6 +214,14 @@ RSI 综述把「自我改进」切成**四个阶段**，关键区分点是**状�
 | L4   | **有界递归自改进** | ✓        | ✓        | ✓        | ✓            |          |
 | L5   | 通用递归自改进     | ✓        | ✓        | ✓        | ✓            | ✓        |
 
+**Zephyr 当前所处位置**：**L4 已达成，L5 的"领域泛化"已达成机制层**
+（`EvidenceSource` 可插拔，见下文"四期之后"一节）。
+
+⚠️ **不要直接宣称 L5**——L5 的"通用递归"还有一层要求没验证：
+把改进机制部署到**另一个真实系统**上跑通。那需要另一个系统真实的
+badcase 语料与评测集，本仓库没有。当前做到的是**机制层可迁移**：
+换领域只需换证据适配器，机制代码不动。
+
 **阿里综述的四步流程**：Diagnose → Propose → Evaluate → Integrate。
 
 ### 1.3 自演化 agent 综述的「改什么」四支柱
@@ -1142,9 +1150,9 @@ pub struct EvidenceSource {
 
 | 论文                                    | 本项目对应锚点                                                                               |
 | --------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Proposal→Feedback→Optimization 循环     | 待建 `src/improve/{proposal,feedback,optimizer}.rs`                                          |
-| 状态继承 / 递归进展判据                 | 待建 `src/improve/store.rs` 的 `active_versions` 表                                          |
-| 五级能力标尺（L1–L5）                   | 判定基准，当前约 L2 上沿                                                                     |
+| Proposal→Feedback→Optimization 循环     | ✅ `src/improve/{proposal,feedback,cycle}.rs`                                                |
+| 状态继承 / 递归进展判据                 | ✅ `src/improve/store.rs` 的 `active_versions` 表                                            |
+| 五级能力标尺（L1–L5）                   | 判定基准，**L4 已达成**；L5 的领域泛化达成**机制层**（`EvidenceSource`）                     |
 | Harness 自改进                          | `src/app/prompts.rs`、`src/tool/`、`src/agent/tree.rs`                                       |
 | Data System 自改进                      | `src/memory/`、`src/knowledge/`、`eval/cases/`                                               |
 | Expel（经验→规则蒸馏）                  | `src/memory/memory_manager.rs`、`src/agent/callback/before_llm_callback/memory_injection.rs` |
