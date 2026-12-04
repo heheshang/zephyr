@@ -54,7 +54,11 @@ AI Agent framework in Rust.
 | 上下文优化   | token 计数、结果压缩、滑动窗口、增量摘要                                  | `src/agent/callback/before_llm_callback/context_optimizer/`          |
 | 结构化输出   | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                     | `src/llm/ask.rs`                                                     |
 | MCP 客户端   | 通过子进程 stdio 接入外部 MCP Server，动态注册工具                        | `src/tool/mcp/`                                                      |
+| 文件工具边界 | 读/列/删/解压受 `ZEPHYR_WORKSPACE_ROOT` 约束，拒绝 `..`、绝对路径与 symlink 逃逸 | `src/tool/file/policy.rs`                                            |
+| 工具输出安全 | 外部工具结果包进 `<tool_output>` 并声明为不可信数据，防止 prompt injection | `src/conversation.rs`、`src/agent/model.rs`                           |
+| 遥测脱敏     | OTel 内容属性导出前脱敏 `sk-*` / Bearer / JSON/env 里的 key、token        | `src/eval/redact.rs`                                                 |
 | A2A 协议     | Agent Card + JSON-RPC over HTTP：既能当服务端被调用，也能当客户端调远端   | `src/a2a/`                                                           |
+| A2A 异步/取消 | `returnImmediately` 真正后台执行；`CancelTask` 通过取消信号中止 LLM/工具 | `src/a2a/server/dispatch.rs`、`src/a2a/server/executor.rs`           |
 | A2A 鉴权     | HTTP Bearer Token（常量时间比较），Agent Card 公开、`/rpc` 受保护         | `src/a2a/auth.rs`                                                    |
 | Agent 树     | `set_sub_agents` 组装父子关系，转移目标 = 子 + 父 + 兄弟                  | `src/agent/tree.rs`                                                  |
 | 终端组装层   | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                 | `src/app/`                                                           |

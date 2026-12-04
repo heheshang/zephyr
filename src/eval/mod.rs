@@ -25,6 +25,7 @@
 //!   ├── mod.rs         ── 模块入口与总览
 //!   ├── telemetry.rs   ── OTel Tracer 生命周期与导出器装配
 //!   ├── genai.rs       ── GenAI 语义约定的 span 构造
+//!   ├── redact.rs      ── 遥测内容脱敏（不碰本地 JSONL）
 //!   ├── transcript.rs  ── Transcript 模型：把会话事件翻译成规范格式
 //!   ├── jsonl.rs       ── JSONL 轨迹落盘（DeepEval 的输入契约）
 //!   ├── outcome.rs     ── Outcome（环境终态）快照采集
@@ -62,6 +63,7 @@ pub mod genai;
 pub mod jsonl;
 pub mod observer;
 pub mod outcome;
+pub mod redact;
 pub mod telemetry;
 pub mod transcript;
 

@@ -40,6 +40,11 @@ impl Agent {
         &self,
         mut context: ExecutionContext,
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
+        // 已经被取消的运行不再建立 span，也不发起任何模型调用。
+        if context.is_cancelled() {
+            anyhow::bail!(crate::execution::CANCELLED_MESSAGE);
+        }
+
         // 建立 agent 作用域：实现方会把新 span 的父上下文写回
         // `context.observer`，后续 chat / tool 就挂在它下面。
         let mut scope = self.observer().start_agent(
@@ -81,6 +86,10 @@ impl Agent {
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
         let client = async_openai::Client::new();
         loop {
+            if context.is_cancelled() {
+                anyhow::bail!(crate::execution::CANCELLED_MESSAGE);
+            }
+
             if context.current_step >= self.max_steps() {
                 anyhow::bail!(
                     "Agent exceeded the maximum of {} steps without a final answer",
@@ -88,7 +97,21 @@ impl Agent {
                 );
             }
 
-            match self.step(&client, context).await? {
+            // 取消要在**步与步之间**也能生效：`select!` 让等待中的
+            // `step`（可能正卡在 LLM 或 embedding 请求上）被直接丢弃。
+            let cancellation = context.cancellation.clone();
+            let step = match cancellation {
+                Some(cancellation) => tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => {
+                        anyhow::bail!(crate::execution::CANCELLED_MESSAGE)
+                    }
+                    result = self.step(&client, context) => result?,
+                },
+                None => self.step(&client, context).await?,
+            };
+
+            match step {
                 StepResult::Continue => {
                     context.increment_step();
 

@@ -44,6 +44,13 @@ impl TaskLifecycle {
         )
     }
 
+    /// 进入取消状态。
+    ///
+    /// 与 `failed` 区分开：取消是**调用方的意图**，不是系统异常。
+    pub fn canceled() -> TaskStatus {
+        TaskStatus::new(TaskState::Canceled)
+    }
+
     /// 进入需要输入的状态，并附带向用户提出的问题。
     pub fn input_required(question: impl Into<String>) -> TaskStatus {
         TaskStatus::with_message(

@@ -84,14 +84,36 @@ impl Agent {
             .observer()
             .start_chat(&context.observer, self.model(), &input_json);
 
-        let response = match client.chat().create(request).await {
-            Ok(response) => response,
-            Err(error) => {
-                // 失败 span：status = ERROR + error.type。
-                let error: anyhow::Error = error.into();
-                scope.finish(None, None, Some(&error));
-                return Err(error);
-            }
+        // 取消信号只克隆句柄，避免在 `select!` 里同时借用 `context`。
+        let cancellation = context.cancellation.clone();
+        // `chat()` 返回的句柄是临时值；先绑定，`select!` 里的 future
+        // 才能安全借用它到分支结束。
+        let chat = client.chat();
+        let response = match cancellation {
+            Some(cancellation) => tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    let error = anyhow::anyhow!(crate::execution::CANCELLED_MESSAGE);
+                    scope.finish(None, None, Some(&error));
+                    return Err(error);
+                }
+                response = chat.create(request) => match response {
+                    Ok(response) => response,
+                    Err(error) => {
+                        let error: anyhow::Error = error.into();
+                        scope.finish(None, None, Some(&error));
+                        return Err(error);
+                    }
+                },
+            },
+            None => match chat.create(request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    let error: anyhow::Error = error.into();
+                    scope.finish(None, None, Some(&error));
+                    return Err(error);
+                }
+            },
         };
 
         // 输出内容：模型的完整响应。

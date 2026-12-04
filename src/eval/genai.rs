@@ -90,13 +90,18 @@ pub fn provider_name(name: &str) -> KeyValue {
 }
 
 /// 输入消息属性（完整上下文）。
+///
+/// 导出前做轻量脱敏：这段内容会进入外部 Langfuse，不能原样带上密钥。
 pub fn input_messages_attr(messages: &str) -> KeyValue {
-    KeyValue::new(GEN_AI_INPUT_MESSAGES, messages.to_owned())
+    KeyValue::new(GEN_AI_INPUT_MESSAGES, crate::eval::redact::redact(messages))
 }
 
 /// 输出消息属性（完整响应）。
 pub fn output_messages_attr(messages: &str) -> KeyValue {
-    KeyValue::new(GEN_AI_OUTPUT_MESSAGES, messages.to_owned())
+    KeyValue::new(
+        GEN_AI_OUTPUT_MESSAGES,
+        crate::eval::redact::redact(messages),
+    )
 }
 
 /// 工具调用 id 属性。
@@ -111,15 +116,16 @@ pub fn tool_name_attr(name: &str) -> KeyValue {
 
 /// 工具入参属性。参数序列化成 JSON 字符串。
 pub fn tool_call_arguments(arguments: &serde_json::Value) -> KeyValue {
+    let serialized = serde_json::to_string(arguments).unwrap_or_else(|_| "{}".to_owned());
     KeyValue::new(
         GEN_AI_TOOL_CALL_ARGUMENTS,
-        serde_json::to_string(arguments).unwrap_or_else(|_| "{}".to_owned()),
+        crate::eval::redact::redact(&serialized),
     )
 }
 
 /// 工具返回值属性。结果序列化成 JSON 字符串。
 pub fn tool_call_result(result: &str) -> KeyValue {
-    KeyValue::new(GEN_AI_TOOL_CALL_RESULT, result.to_owned())
+    KeyValue::new(GEN_AI_TOOL_CALL_RESULT, crate::eval::redact::redact(result))
 }
 
 /// 请求模型属性。

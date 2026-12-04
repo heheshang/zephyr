@@ -7,8 +7,9 @@ use crate::{
     agent::context::ExecutionContext,
     tool::{
         Tool,
-        file::read::{
-            csv_file::read_csv, spreadsheet::read_spreadsheet, text_file::read_text_file,
+        file::{
+            policy::Workspace,
+            read::{csv_file::read_csv, spreadsheet::read_spreadsheet, text_file::read_text_file},
         },
     },
 };
@@ -69,10 +70,13 @@ pub fn read_file(
     start_line: usize,
     end_line: Option<usize>,
 ) -> anyhow::Result<String> {
+    // 先过工作区边界，再做任何文件系统操作。
+    let workspace = Workspace::from_env()?;
+    let resolved = workspace.resolve_existing(file_path)?;
+    let file_path = resolved
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", resolved.display()))?;
     let path = Path::new(file_path);
-    if !path.exists() {
-        anyhow::bail!("Path does not exist: {}", path.display());
-    }
 
     let ext = path
         .extension()

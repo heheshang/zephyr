@@ -1,9 +1,12 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{agent::context::ExecutionContext, tool::Tool};
+use crate::{
+    agent::context::ExecutionContext,
+    tool::{Tool, file::policy::Workspace},
+};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListFilesArgs {
@@ -46,10 +49,9 @@ impl Tool for ListFileTool {
 }
 
 pub fn list_files(path: &str) -> anyhow::Result<String> {
-    let path = Path::new(path);
-    if !path.exists() {
-        anyhow::bail!("Path does not exist: {}", path.display());
-    }
+    let workspace = Workspace::from_env()?;
+    let resolved = workspace.resolve_existing(path)?;
+    let path = resolved.as_path();
     if !path.is_dir() {
         anyhow::bail!("Path is not a directory: {}", path.display());
     }

@@ -270,7 +270,22 @@ impl Agent {
 
         // 工具执行：与"审批后执行"共用同一份逻辑，
         // 保证两条路径给模型看到的错误措辞一致。
-        let (status, content) = self.execute_tool(&tool_name, &args_json, context).await;
+        //
+        // 取消信号在这里也生效：等待中的工具 future 会被直接丢弃。
+        // 注意：宿主侧已 spawn 的子进程（例如 podman exec）不保证被一并
+        // 终止；需要强一致的路径应把 token 继续传给沙箱执行器。
+        let cancellation = context.cancellation.clone();
+        let (status, content) = match cancellation {
+            Some(cancellation) => tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    scope.finish("tool execution cancelled", true);
+                    anyhow::bail!(crate::execution::CANCELLED_MESSAGE)
+                }
+                result = self.execute_tool(&tool_name, &args_json, context) => result,
+            },
+            None => self.execute_tool(&tool_name, &args_json, context).await,
+        };
 
         tracing::info!("Tool call result ({tool_call_id}): {content}");
         let mut after_callback_result = None;

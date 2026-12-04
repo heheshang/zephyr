@@ -103,7 +103,7 @@ impl ContextOptimizer {
                         let tool_result = ContentItem::ToolResult(ToolResult::new(
                             tool_call_id.clone(),
                             tr.name.clone(),
-                            tr.status.clone(),
+                            tr.status,
                             compressed_content,
                         ));
                         compacted.push(tool_result);
