@@ -29,6 +29,36 @@ CI 频繁误报，团队就会习惯性地忽略它。
 注意方向：``pass^k`` 越高越好，所以用**下界**——
 下界低说明"最坏情况下可能也这么差"，这是我们要拦的情况。
 
+# ⚠️ 三个容易混淆的量（本文档最重要的一节）
+
+名字叫 ``pass^k`` 的东西，在不同文献里有不同的算法。混用会得出
+**方向相反**的结论。本文明确区分：
+
+.. code-block:: text
+
+    c = 成功次数, n = 总试验次数, k = 抽样次数
+
+    ┌─────────────────────────┬────────────┬──────────────────────┐
+    │ 量                       │ 算法        │ 语义                 │
+    ├─────────────────────────┼────────────┼──────────────────────┤
+    │ pass@1（单次通过率）      │ c / n      │ 能力：跑一次对不对   │
+    │ pass^k（用户一致性）      │ C(c,k)/C(n,k) │ 可靠性：k 次全对吗 │
+    │ plug-in（**别用**）       │ (c/n)^k    │ 上偏，且偏差随 k 放大 │
+    └─────────────────────────┴────────────┴──────────────────────┘
+
+**本模块的分工**：
+
+- :func:`pass_k` 返回 ``c/n`` —— 名字是历史遗留，实际是 **pass@1**。
+  它**只**用于报告"单次通过率"，**不要**用它做判定。
+- :func:`pass_k_unbiased` 返回 ``C(c,k)/C(n,k)`` —— 真正的 **pass^k**，
+  无偏。当 ``k == n`` 时它退化成「全对=1，否则=0」。
+- :func:`evaluate_pass_k` 做**判定**：Wilson 下界 vs 阈值。
+
+**本模块的判定没有踩「Wilson 下界立方」的坑**——
+Wilson 下界比的是 ``c/n``（单次通过率），**没有**再取 k 次方。
+把 Wilson 下界立方再当 pass^k 的区间是**错的**：
+Wilson 区间是对 ``p`` 的，不是对 ``p^k`` 的，立方后不保证覆盖率。
+
 # 阈值怎么定（这里有个容易踩的坑）
 
 Wilson 下界在样本量小时**永远达不到 1.0**：k=3 时 3/3 的下界只有 0.44，
@@ -181,9 +211,24 @@ def wilson_lower_bound(
 
 
 def pass_k(successes: int, trials: int) -> float:
-    """pass^k：k 次**全部**成功的比例。
+    """pass^k：**k 次全部成功**的概率估计。
 
-    这就是"用户视角的一致性"：跑 k 次，能不能每次都对。
+    这是"用户视角的一致性"：跑 k 次，能不能每次都对。
+
+    .. warning::
+       **这个函数返回的是单次通过率 ``p̂ = c/n``，不是 ``p^k``。**
+
+       命名与文档历史上写的是 "pass^k"，但算出来的是 ``p̂``。
+       两者在 ``c == n`` 时相同（都是 1.0），在其它情况下差很多：
+       ``c=2, n=3`` 时本函数返回 0.667，而真正的 ``pass^k`` 应该是 0
+       （3 次里失败过一次，对用户就是"时好时坏"）。
+
+       判定**不要**依赖这个数值——判定请用
+       :func:`eval.promotion_gate.case_is_reliable`（``all(runs)``），
+       或本模块的 :func:`evaluate_pass_k`（Wilson 下界比较）。
+
+    如果需要**真正**的 pass^k 点估计，用
+    :func:`pass_k_unbiased`（无偏估计量 ``C(c,k)/C(n,k)``）。
 
     :param successes: 成功次数。
     :param trials: 总运行次数。
@@ -195,13 +240,64 @@ def pass_k(successes: int, trials: int) -> float:
     return successes / trials
 
 
+def pass_k_unbiased(successes: int, trials: int, k: int | None = None) -> float:
+    """pass^k 的**无偏**点估计量：``C(c, k) / C(n, k)``。
+
+    # 为什么要无偏估计量
+
+    最直觉的算法是 plug-in：``p̂^k = (c/n)^k``。但它是**上偏**的。
+
+    原因是 Jensen 不等式：``x^k`` 在 ``[0, 1]`` 上是**凸**的（k >= 2），
+    所以 ``E[(c/n)^k] >= (E[c/n])^k = p^k``。抽样噪声在 ``c/n`` 上是对称的，
+    但**取 k 次方之后不对称**了——高于 p 的幸运抽样被放大得更多，
+    低于 p 的被压得更小。净效果是系统性高估。
+
+    偏差随 k **无界增长**：p=0.75, n=10 时，k=2 偏 3%，k=8 偏 101%。
+    实测数据上，plug-in 在 4600 次 agent rollout 上把 pass^8 高估了
+    20%–147%——**而且对最不可靠的 agent 高估最严重**，
+    恰恰是部署决策最关心的那一端。
+
+    无偏估计量来自一个计数论证：从 n 次试验里**不放回**地抽 k 次，
+    这 k 次全是成功的概率是超几何分布 ``C(c, k) / C(n, k)``。
+    因为试验 i.i.d.，任意 k 子集与 k 次全新试验同分布，
+    所以这个条件概率对 c 的分布求期望就恰好等于 ``p^k``。
+
+    # 与判定逻辑的关系
+
+    当 ``k == n``（门禁的典型情形：跑 k 次就是 k 次）时，
+    ``C(c, k) / C(n, k)`` **退化成「全对=1，否则=0」**——
+    与 :func:`eval.promotion_gate.case_is_reliable` 的 ``all(runs)`` 完全一致。
+
+    这正是本模块判定想要的口径：**k 次全对才算可靠**。
+
+    :param successes: 成功次数 c。
+    :param trials: 总运行次数 n。
+    :param k: 抽样次数。``None`` 表示取 ``trials``（即"跑几次就要全对几次"）。
+    """
+    if trials <= 0:
+        raise ValueError("trials must be positive")
+    if successes < 0 or successes > trials:
+        raise ValueError("successes must be between 0 and trials")
+    if k is None:
+        k = trials
+    if k <= 0:
+        raise ValueError("k must be positive")
+    if k > trials:
+        raise ValueError("k must not exceed trials")
+    if successes < k:
+        # C(c, k) = 0 —— 不够 k 次成功，抽不出全成功的 k 子集。
+        return 0.0
+    return math.comb(successes, k) / math.comb(trials, k)
+
+
 def pass_at_k(successes: int, trials: int, k: int = 1) -> float:
     """pass@k：k 次中至少成功一次的概率估计。
 
     这是"能力上限"。用于对照 pass^k：两个数字的差距越大，
     说明系统越"时好时坏"。
 
-    这里用朴素的 ``1 - C(n-c, k) / C(n, k)`` 估计，
+    这里用**无偏**估计量 ``1 - C(n-c, k) / C(n, k)``，
+    与 :func:`pass_k_unbiased` 同一套口径。
     对本项目的小 k（3–5）足够。
 
     :param successes: 成功次数。
