@@ -337,6 +337,7 @@ mod tests {
             created_at: now_iso8601(),
             rationale: "test".to_owned(),
             evidence: vec!["c1".to_owned()],
+            cost: Default::default(),
             agents: Default::default(),
         }
     }

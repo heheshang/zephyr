@@ -21,6 +21,7 @@ pub enum Dimension {
     ToolPolicy,
     ToolChain,
     Temperature,
+    Cost,
 }
 
 impl Dimension {
@@ -32,6 +33,7 @@ impl Dimension {
             Self::ToolPolicy => "tool-policy",
             Self::ToolChain => "tool-chain",
             Self::Temperature => "temperature",
+            Self::Cost => "cost",
         }
     }
 }
@@ -76,6 +78,72 @@ pub fn generate_candidates(
 
     // 全部用例通过时，继续探索成本/延迟更低的基因组。
     if agent_evidence.is_empty() {
+        // 成本大头是上下文，不是单次回复上限：优先尝试压缩与记忆裁剪。
+        if !base.cost.enable_compaction {
+            let mut genome = base.clone();
+            genome.cost.enable_compaction = true;
+            candidates.push(finish(
+                genome,
+                base,
+                Dimension::Cost,
+                "启用工具结果压缩，减少大块工具输出占用的上下文".to_owned(),
+                Vec::new(),
+                generation,
+            ));
+        }
+        if base.cost.memory_top_k > 1 {
+            let mut genome = base.clone();
+            genome.cost.memory_top_k = 1;
+            candidates.push(finish(
+                genome,
+                base,
+                Dimension::Cost,
+                format!("降低记忆注入条数：{} -> 1", base.cost.memory_top_k),
+                Vec::new(),
+                generation,
+            ));
+        }
+        if base.cost.tool_result_compress_threshold > 800 {
+            let mut genome = base.clone();
+            genome.cost.tool_result_compress_threshold = 800;
+            genome.cost.tool_result_compress_top_k = 2;
+            candidates.push(finish(
+                genome,
+                base,
+                Dimension::Cost,
+                "更早压缩工具结果并减少保留片段：阈值 800 / top_k 2".to_owned(),
+                Vec::new(),
+                generation,
+            ));
+        }
+        if base.cost.context_token_threshold > 8_000 {
+            let mut genome = base.clone();
+            genome.cost.context_token_threshold = 8_000;
+            candidates.push(finish(
+                genome,
+                base,
+                Dimension::Cost,
+                format!(
+                    "降低上下文优化阈值：{} -> 8000",
+                    base.cost.context_token_threshold
+                ),
+                Vec::new(),
+                generation,
+            ));
+        }
+        if base.cost.tool_result_max_chars == 0 || base.cost.tool_result_max_chars > 1_000 {
+            let mut genome = base.clone();
+            genome.cost.tool_result_max_chars = 1_000;
+            candidates.push(finish(
+                genome,
+                base,
+                Dimension::Cost,
+                "工具结果进入上下文前截断到 1000 字符".to_owned(),
+                Vec::new(),
+                generation,
+            ));
+        }
+
         for (agent, gene) in &base.agents {
             let halved = (gene.max_tokens / 2).max(256);
             if halved != gene.max_tokens {
@@ -501,6 +569,7 @@ mod tests {
             created_at: String::new(),
             rationale: String::new(),
             evidence: Vec::new(),
+            cost: Default::default(),
             agents,
         }
     }
@@ -601,6 +670,7 @@ mod tests {
             created_at: String::new(),
             rationale: String::new(),
             evidence: Vec::new(),
+            cost: Default::default(),
             agents: [
                 ("assistant".to_owned(), assistant),
                 ("math".to_owned(), math),
@@ -724,6 +794,12 @@ mod tests {
         assert!(
             candidates.iter().any(|c| c.dimension == Dimension::Model),
             "全部通过时仍应尝试更便宜的模型"
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.dimension == Dimension::Cost && c.genome.cost.enable_compaction),
+            "全部通过时应尝试启用上下文压缩"
         );
     }
 

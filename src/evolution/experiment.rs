@@ -114,6 +114,7 @@ pub async fn evaluate_genome(
                 case.case_id.replace(':', "-")
             );
             let mut context = ExecutionContext::new(Session::new(session_id, None));
+            crate::session::cost::set_cost_config(&mut context.session, &genome.cost);
             push_user_message(&mut context, &case.input);
 
             let started = Instant::now();

@@ -24,15 +24,18 @@ impl ContextOptimizer {
         session: &mut Session,
         llm_request: &mut LlmRequest,
     ) -> anyhow::Result<()> {
+        let threshold = crate::session::cost::cost_config(session)
+            .map(|cost| cost.context_token_threshold)
+            .unwrap_or(self.token_threshold);
         let token_count_before = count_token(llm_request);
-        if token_count_before < self.token_threshold {
+        if token_count_before < threshold {
             return Ok(());
         }
 
         tracing::info!(
             "ContextOptimizer: {} tokens >= threshold {}, summarizing",
             token_count_before,
-            self.token_threshold
+            threshold
         );
 
         if llm_request.contents.len() <= self.summarization_keep_recent {

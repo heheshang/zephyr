@@ -326,6 +326,7 @@ impl Agent {
         // 工具失败时 span 标记为 ERROR，让外部框架能识别异常路径。
         let failed = matches!(status, ToolResultStatus::Error);
 
+        let result = truncate_tool_result(&context.session, result);
         self.record_event(
             context,
             vec![ContentItem::ToolResult(ToolResult::new(
@@ -361,4 +362,20 @@ impl Agent {
 /// 把它当作"空参数"交给工具，比中断整轮执行更接近用户意图。
 fn parse_arguments(args_json: &str) -> serde_json::Value {
     serde_json::from_str(args_json).unwrap_or(serde_json::Value::Null)
+}
+
+/// 按成本配置截断工具结果，避免大块输出把上下文撑爆。
+fn truncate_tool_result(session: &crate::session::model::Session, content: String) -> String {
+    let max = crate::session::cost::cost_config(session)
+        .map(|cost| cost.tool_result_max_chars)
+        .unwrap_or(0);
+    if max == 0 {
+        return content;
+    }
+    let count = content.chars().count();
+    if count <= max {
+        return content;
+    }
+    let truncated: String = content.chars().take(max).collect();
+    format!("{truncated}\n\n[truncated: original {count} chars]")
 }

@@ -28,7 +28,7 @@ use crate::{
         model::Agent,
         tree::{AgentOverrides, derive_tree_with},
     },
-    session::session_manager::SessionManager,
+    session::{cost::CostConfig, session_manager::SessionManager},
 };
 
 /// 控制流工具：不允许被工具策略禁用。
@@ -88,6 +88,9 @@ pub struct Genome {
     pub rationale: String,
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// 成本配置：上下文阈值 / 压缩 / 记忆 top_k / 工具结果压缩。
+    #[serde(default)]
+    pub cost: CostConfig,
     pub agents: BTreeMap<String, AgentGenome>,
 }
 
@@ -103,6 +106,7 @@ impl Genome {
             created_at: chrono::Utc::now().to_rfc3339(),
             rationale: "initial genome captured from the assembled agent tree".to_owned(),
             evidence: Vec::new(),
+            cost: CostConfig::default(),
             agents,
         }
     }

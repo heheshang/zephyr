@@ -191,6 +191,7 @@ pub async fn run_agent(
     if let Some(snapshot) = &snapshot {
         context.genome_id = snapshot.genome_id.clone();
         context.generation = snapshot.generation;
+        crate::session::cost::set_cost_config(&mut context.session, &snapshot.genome.cost);
     }
     let agent = snapshot
         .map(|snapshot| snapshot.root.clone())

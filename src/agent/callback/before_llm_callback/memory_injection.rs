@@ -69,12 +69,12 @@ impl MemoryInjectionCallback {
 
     /// 取得该查询词对应的记忆文本:先查缓存,未命中再检索。
     /// 注意:MutexGuard 不能跨 await 持有,所以查缓存和写缓存是分开的函数。
-    async fn recall(&self, query: &str) -> Option<String> {
+    async fn recall(&self, query: &str, top_k: usize) -> Option<String> {
         if let Some(hit) = self.cached(query) {
             return hit;
         }
 
-        match self.memory_manager.search(query, self.top_k).await {
+        match self.memory_manager.search(query, top_k).await {
             Ok(memories) if !memories.is_empty() => {
                 let text = RecallMemoryTool::format_memories(&memories);
                 self.store(query, Some(text.clone()));
@@ -95,12 +95,15 @@ impl MemoryInjectionCallback {
 
 #[async_trait::async_trait]
 impl BeforeLlmCallback for MemoryInjectionCallback {
-    async fn before_llm_call(&self, _session: &mut Session, request: &mut LlmRequest) {
+    async fn before_llm_call(&self, session: &mut Session, request: &mut LlmRequest) {
         let Some(query) = Self::latest_user_message(request) else {
             return;
         };
 
-        if let Some(formatted) = self.recall(&query).await {
+        let top_k = crate::session::cost::cost_config(session)
+            .map(|cost| cost.memory_top_k)
+            .unwrap_or(self.top_k);
+        if let Some(formatted) = self.recall(&query, top_k).await {
             tracing::info!("injected past experiences:\n{formatted}");
             request.append_instruction(format!(
                 "以下是过去解决类似问题的记录:\n\n<PAST_EXPERIENCES>\n{formatted}\n</PAST_EXPERIENCES>\n\n请参考成功的方法,避免重复失败的尝试。"

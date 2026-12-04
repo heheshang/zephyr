@@ -12,7 +12,7 @@ pub struct SearchCompressor;
 impl AfterToolCallback for SearchCompressor {
     async fn call(
         &self,
-        _context: &ExecutionContext,
+        context: &ExecutionContext,
         tool_call: &ChatCompletionMessageToolCall,
         tool_result: &str,
     ) -> Option<String> {
@@ -20,14 +20,23 @@ impl AfterToolCallback for SearchCompressor {
             return None;
         }
 
-        if tool_result.len() < 2000 {
+        let cost = crate::session::cost::cost_config(&context.session);
+        let threshold = cost
+            .as_ref()
+            .map(|cost| cost.tool_result_compress_threshold)
+            .unwrap_or(2_000);
+        if tool_result.len() < threshold {
             return None;
         }
 
         let args: WebSearchArgs = serde_json::from_str(&tool_call.function.arguments).ok()?;
+        let top_k = cost
+            .as_ref()
+            .map(|cost| cost.tool_result_compress_top_k)
+            .unwrap_or(3);
 
         let chunks = fixed_length_chunking(tool_result, 500, 50);
-        let results = vector_search(&args.query, &chunks, 3).await.ok()?;
+        let results = vector_search(&args.query, &chunks, top_k).await.ok()?;
         let compressed = results
             .iter()
             .map(|sh| sh.text.clone())

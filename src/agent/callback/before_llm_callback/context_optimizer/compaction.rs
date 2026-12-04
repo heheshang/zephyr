@@ -43,16 +43,19 @@ static TOOLRESULT_COMPACTION_RULES: LazyLock<HashMap<&'static str, &'static str>
     });
 
 impl ContextOptimizer {
-    pub fn compact(&self, _session: &Session, llm_request: &mut LlmRequest) {
+    pub fn compact(&self, session: &Session, llm_request: &mut LlmRequest) {
+        let threshold = crate::session::cost::cost_config(session)
+            .map(|cost| cost.context_token_threshold)
+            .unwrap_or(self.token_threshold);
         let token_count_before = count_token(llm_request);
-        if token_count_before < self.token_threshold {
+        if token_count_before < threshold {
             return;
         }
 
         tracing::info!(
             "ContextOptimizer: {} tokens >= threshold {}, compacting",
             token_count_before,
-            self.token_threshold
+            threshold
         );
 
         let mut compacted = Vec::new();

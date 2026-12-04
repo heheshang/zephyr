@@ -52,17 +52,27 @@ impl ContextOptimizer {
 #[async_trait::async_trait]
 impl BeforeLlmCallback for ContextOptimizer {
     async fn before_llm_call(&self, session: &mut Session, llm_request: &mut LlmRequest) {
-        if count_token(llm_request) <= self.token_threshold {
+        let cost = crate::session::cost::cost_config(session);
+        let threshold = cost
+            .as_ref()
+            .map(|cost| cost.context_token_threshold)
+            .unwrap_or(self.token_threshold);
+        let enable_compaction = cost
+            .as_ref()
+            .map(|cost| cost.enable_compaction)
+            .unwrap_or(self.enable_compaction);
+
+        if count_token(llm_request) <= threshold {
             return;
         }
 
         // 压缩会改变内容长度，所以摘要前要重新统计一次。
-        if self.enable_compaction {
+        if enable_compaction {
             self.compact(session, llm_request);
         }
 
         if self.enable_summarization
-            && count_token(llm_request) > self.token_threshold
+            && count_token(llm_request) > threshold
             && let Err(err) = self.summarize(session, llm_request).await
         {
             tracing::warn!("Summarization skipped: {err}");

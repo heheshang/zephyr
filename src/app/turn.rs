@@ -67,6 +67,7 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     app.agents = snapshot.agents.clone();
     app.context.genome_id = snapshot.genome_id.clone();
     app.context.generation = snapshot.generation;
+    crate::session::cost::set_cost_config(&mut app.context.session, &snapshot.genome.cost);
     let defaults = crate::app::prompts::defaults();
     app.customized_prompts = snapshot
         .genome
