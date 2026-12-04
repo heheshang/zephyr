@@ -41,22 +41,25 @@ pub mod a2a;
 pub mod builder;
 pub mod commands;
 pub mod evaluation;
-pub mod gate_writeback;
 pub mod help;
-pub mod improve_cli;
-pub mod improve_runner;
 pub mod input;
 pub mod profiles;
 pub mod prompts;
 pub mod render;
-pub mod runner;
 pub mod turn;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     agent::{context::ExecutionContext, model::Agent},
     app::evaluation::SharedEvaluator,
+    evolution::{EvolutionStore, LiveTree},
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::memory_manager::TaskMemoryManager,
 };
@@ -154,10 +157,79 @@ pub struct App {
     /// 服务端来不及被调用。这个标记让 `/a2a` 能解释原因，
     /// 而不是含糊地说"未启动"。
     pub one_shot: bool,
+    /// 当前生效的进化树。每个回合开始时从这里取快照。
+    pub live: std::sync::Arc<LiveTree>,
+    /// 进化状态仓库（基因组 / 指标 / 激活历史）。
+    pub evolution_store: Option<std::sync::Arc<EvolutionStore>>,
+    /// 是否启用自动进化循环。
+    pub evolution_auto: bool,
+    /// 每多少个用户回合触发一次自动进化。
+    pub evolution_every_turns: u64,
+    /// 距离上次触发已经过去的用户回合数。
+    pub turns_since_evolution: u64,
+    /// 是否有进化循环正在后台运行（防止重复触发）。
+    pub evolution_running: Arc<AtomicBool>,
     /// 哪些 agent 的系统提示词用了非内置默认值。
     ///
     /// 由改进层解析得出（磁盘提示词或被接受的改进版本）。
     /// `/status` 展示它，让用户知道"现在跑的不是内置提示词"——
     /// 否则提示词被改过这件事完全不可见。
     pub customized_prompts: Vec<String>,
+}
+
+impl App {
+    /// 回合结束后按节奏触发一次后台进化。
+    pub fn schedule_evolution_if_due(&mut self) {
+        if self.one_shot || !self.evolution_auto {
+            return;
+        }
+        if self.evolution_running.load(Ordering::SeqCst) {
+            return;
+        }
+        self.turns_since_evolution += 1;
+        if self.turns_since_evolution < self.evolution_every_turns {
+            return;
+        }
+        self.turns_since_evolution = 0;
+
+        let cases = match crate::evolution::load_default_cases() {
+            Ok(cases) if !cases.is_empty() => cases,
+            _ => return,
+        };
+        let cycle = crate::evolution::EvolutionCycle {
+            baseline: self.live.baseline(),
+            live: self.live.clone(),
+            store: self.evolution_store.clone(),
+            cases,
+            registry: crate::evolution::load_registry(&self.model),
+            config: crate::evolution::ExperimentConfig {
+                trials: crate::env::env_usize(crate::constant::EVOLUTION_TRIALS_ENV, 2).max(2),
+                judge_model: Some(self.model.clone()),
+                max_cases: Some(
+                    crate::env::env_usize(crate::constant::EVOLUTION_MAX_CASES_ENV, 6).max(2),
+                ),
+                capture_outcome: true,
+                blocked_tools: vec!["add_knowledge".to_owned()],
+                model_prices: std::collections::HashMap::new(),
+            },
+            max_candidates: crate::env::env_usize(crate::constant::EVOLUTION_MAX_CANDIDATES_ENV, 4)
+                .max(1),
+        };
+
+        self.evolution_running.store(true, Ordering::SeqCst);
+        let running = self.evolution_running.clone();
+        tokio::spawn(async move {
+            match cycle.run().await {
+                Ok(outcome) => match outcome.promoted {
+                    Some(genome) => eprintln!(
+                        "evolution: activated generation {} ({})",
+                        genome.generation, genome.id
+                    ),
+                    None => eprintln!("evolution: no candidate passed the gate"),
+                },
+                Err(error) => eprintln!("evolution: cycle failed: {error:#}"),
+            }
+            running.store(false, Ordering::SeqCst);
+        });
+    }
 }

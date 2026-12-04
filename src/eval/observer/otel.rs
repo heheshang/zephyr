@@ -368,8 +368,6 @@ mod tests {
     /// 被导出到别人的 exporter 里——断言随机失败。
     ///
     /// 所以这里用一把静态锁把"设置 provider + 跑断言"整个临界区串起来。
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// 拿到锁并安装测试 provider，返回 (guard, provider, exporter)。
     ///
     /// guard 必须活到测试结束——它保证 provider 不会被别的测试换掉。
@@ -378,7 +376,9 @@ mod tests {
         SdkTracerProvider,
         InMemorySpanExporter,
     ) {
-        let guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = crate::eval::OTEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let exporter = InMemorySpanExporterBuilder::new().build();
         let provider = SdkTracerProvider::builder()
             .with_span_processor(SimpleSpanProcessor::new(exporter.clone()))

@@ -103,6 +103,15 @@ pub struct TraceRecord {
     pub error: Option<String>,
     /// 起始时间（ISO-8601）。
     pub started_at: String,
+    /// 端到端耗时（毫秒）。旧轨迹没有该字段时按 0 读。
+    #[serde(default)]
+    pub latency_ms: u64,
+    /// 本次运行使用的进化基因 id。
+    #[serde(default)]
+    pub genome_id: String,
+    /// 基因代数。
+    #[serde(default)]
+    pub generation: u64,
 }
 
 /// 一次工具调用的记录。
@@ -181,6 +190,9 @@ impl TraceRecord {
             success,
             error,
             started_at: started_at.into(),
+            latency_ms: 0,
+            genome_id: String::new(),
+            generation: 0,
         }
     }
 

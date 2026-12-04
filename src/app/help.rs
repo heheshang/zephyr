@@ -17,7 +17,7 @@ pub const HELP: &str = "\
 - `/knowledge` 列出知识库中的文档
 - `/a2a` 查看 A2A 服务端与已接入的远端 agent
 - `/eval` 查看评估采集层状态
-- `/improve` 查看生效提示词与可用证据数量（只读）
+- `/evolve` 查看当前基因组与评估指标；`/evolve run` 跑一轮自动进化
 - `/clear` 清屏并重画横幅
 - `/quit` 退出
 

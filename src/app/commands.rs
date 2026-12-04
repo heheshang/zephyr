@@ -2,7 +2,7 @@
 //!
 //! 命令分三类：
 //!
-//! - **查询类**（`/status` `/agents` `/tools` `/history` `/knowledge` `/a2a`）——只读；
+//! - **查询类**（`/status` `/agents` `/tools` `/history` `/knowledge` `/a2a` `/evolve`）——只读；
 //! - **变更类**（`/new` `/remember` `/clear`）——改会话状态；
 //! - **控制类**（`/quit`）——返回 `false` 让主循环退出。
 
@@ -55,7 +55,7 @@ pub async fn handle_command(app: &mut App, input: &str) -> anyhow::Result<bool> 
         "/knowledge" => print_knowledge(app)?,
         "/a2a" => print_a2a(app)?,
         "/eval" => print_eval(app),
-        "/improve" => print_improve()?,
+        "/evolve" => evolve(app, parts.next()).await?,
         "/clear" => {
             print!("\x1b[2J\x1b[H");
             crate::app::render::flush()?;
@@ -200,85 +200,164 @@ fn print_eval(app: &App) {
     println!("  · DeepEval — CI 确定性门禁、pass^k 稳定性门禁");
 }
 
-/// 打印改进层状态。
+/// `/evolve`：查看当前基因组；`/evolve run` 跑一轮自动进化。
 ///
-/// # 为什么只读
-///
-/// 这个命令**不触发**改进循环。改进循环要调 LLM、要跑评估，
-/// 是有成本也有副作用的动作——不该被一条随手敲的命令触发。
-///
-/// 触发改进循环应该有明确的入口（下一期的 CLI 子命令），
-/// 并且默认**不自动提升**。
-fn print_improve() -> anyhow::Result<()> {
-    println!("== RSI 改进层 ==");
+/// 全自动模式下，跑完即把通过的候选热替换为生效版本；下一次
+/// `run_turn` 会取到新的快照。
+async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
+    if subcommand == Some("rollback") {
+        return rollback_evolution(app);
+    }
+    if subcommand != Some("run") {
+        return print_evolution_status(app);
+    }
 
-    let store = crate::app::improve_runner::open_store(crate::constant::IMPROVE_DB);
-    let Some(store) = store else {
-        println!("  状态仓库: 不可用（.zephyr/improve.db 打不开）");
+    if app
+        .evolution_running
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        println!("已有进化循环在运行。");
         return Ok(());
+    }
+
+    let cases = crate::evolution::load_default_cases()?;
+    if cases.is_empty() {
+        println!(
+            "没有可用的进化用例：{}",
+            crate::constant::EVAL_REGRESSION_CASES
+        );
+        return Ok(());
+    }
+
+    let registry = crate::evolution::load_registry(&app.model);
+    let cycle = crate::evolution::EvolutionCycle {
+        baseline: app.live.baseline(),
+        live: app.live.clone(),
+        store: app.evolution_store.clone(),
+        cases,
+        registry,
+        config: crate::evolution::ExperimentConfig {
+            trials: 2,
+            judge_model: Some(app.model.clone()),
+            max_cases: Some(12),
+            capture_outcome: true,
+            blocked_tools: vec!["add_knowledge".to_owned()],
+            model_prices: std::collections::HashMap::new(),
+        },
+        max_candidates: 6,
     };
 
-    let defaults = crate::app::prompts::defaults();
-    println!("  状态仓库: {}", crate::constant::IMPROVE_DB);
-
-    for key in defaults.keys() {
-        let target = crate::improve::EditableTarget::prompt(key);
-        match store.active_version(&target)? {
-            Some(active) => println!(
-                "  {key}: 第 {} 版（提案 {}，生效于 {}）",
-                active.version, active.proposal_id, active.activated_at
-            ),
-            None => println!("  {key}: 使用内置默认提示词"),
+    println!("== 进化循环开始 ==");
+    let outcome = match cycle.run().await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            app.evolution_running
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return Err(error);
         }
+    };
+    app.evolution_running
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    println!(
+        "基线：质量 {:.3}，回答 {:.3}，工具 {:.3}，链路 {:.3}，p95 {}ms，tokens {}",
+        outcome.baseline.quality_score(),
+        outcome.baseline.answer_accuracy,
+        outcome.baseline.tool_accuracy,
+        outcome.baseline.chain_score,
+        outcome.baseline.latency_p95_ms,
+        outcome.baseline.mean_total_tokens,
+    );
+    for candidate in &outcome.candidates {
+        println!(
+            "  [{}] {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {}",
+            candidate.dimension.as_str(),
+            candidate.genome_id,
+            candidate.metrics.quality_score(),
+            candidate.metrics.answer_accuracy,
+            candidate.metrics.tool_accuracy,
+            candidate.metrics.chain_score,
+            candidate.metrics.latency_p95_ms,
+            candidate.metrics.mean_total_tokens,
+            candidate.decision.reason(),
+        );
     }
 
-    let evidence_count = crate::improve::load_all_evidence(
-        crate::constant::EVAL_REGRESSION_CASES,
-        crate::constant::EVAL_KNOWN_BAD_CASES,
-    )?
-    .len();
-    println!("  可用证据: {evidence_count} 条");
-    println!(
-        "  判定脚本: {}",
-        if crate::improve::feedback::gate_available(crate::constant::IMPROVE_GATE_SCRIPT) {
-            crate::constant::IMPROVE_GATE_SCRIPT
-        } else {
-            "(缺失——改进循环无法评估)"
+    match &outcome.promoted {
+        Some(genome) => {
+            println!(
+                "已生效：generation {}（genome {}）",
+                genome.generation, genome.id
+            );
+            let snapshot = app.live.current();
+            app.root = snapshot.root.clone();
+            app.agents = snapshot.agents.clone();
         }
-    );
+        None => println!("本轮没有候选通过门槛，保持当前版本。"),
+    }
+    Ok(())
+}
 
-    println!("\n改进循环默认不自动提升：评估通过的候选需要人工确认后才会生效。");
+fn rollback_evolution(app: &mut App) -> anyhow::Result<()> {
+    let Some(store) = &app.evolution_store else {
+        println!("进化仓库不可用，无法回滚。");
+        return Ok(());
+    };
+    let current = app.live.current();
+    let previous = store
+        .list_genomes()?
+        .into_iter()
+        .filter(|genome| genome.generation < current.generation)
+        .max_by_key(|genome| genome.generation);
+    let Some(previous) = previous else {
+        println!("没有可回滚的历史版本。");
+        return Ok(());
+    };
+    let generation = app.live.rollback(&previous)?;
+    let snapshot = app.live.current();
+    app.root = snapshot.root.clone();
+    app.agents = snapshot.agents.clone();
     println!(
-        "  promotion 门槛: {}",
-        if crate::improve::PromotionGate::new().is_available() {
-            "可用（三档判定：accept / needs_more_evidence / reject）"
-        } else {
-            "(缺失——无法做 promotion 门槛判定)"
-        }
+        "已回滚到 genome {} 的内容，生成新代数 {generation}。",
+        previous.id
     );
+    Ok(())
+}
 
-    // 元改进（第四期）：改进机制自身的生效状态。
-    if let Some(meta_store) =
-        crate::app::improve_runner::open_meta_store(crate::constant::IMPROVE_DB)
+fn print_evolution_status(app: &App) -> anyhow::Result<()> {
+    let snapshot = app.live.current();
+    println!("== 进化引擎 ==");
+    println!(
+        "  generation: {}  genome: {}",
+        snapshot.generation, snapshot.genome_id
+    );
+    println!("  agents:");
+    for (name, gene) in &snapshot.genome.agents {
+        let tools = gene
+            .enabled_tools
+            .as_ref()
+            .map(|tools| tools.len().to_string())
+            .unwrap_or_else(|| "all".to_owned());
+        println!(
+            "    {name}: model={} steps={} max_tokens={} temperature={:?} tools={} chain={:?}",
+            gene.model, gene.max_steps, gene.max_tokens, gene.temperature, tools, gene.tool_chain,
+        );
+    }
+
+    if let Some(store) = &app.evolution_store
+        && let Some(metrics) = store.aggregate(&snapshot.genome_id)?
     {
-        println!("\n== 改进机制自身 ==");
-        for (label, target) in [
-            (
-                "提案提示词",
-                crate::improve::MetaTarget::proposal_prompt("default"),
-            ),
-            ("预算轮数", crate::improve::MetaTarget::budget("default")),
-        ] {
-            match meta_store.active_version(&target)? {
-                Some(active) => println!(
-                    "  {label}: 第 {} 版（提案 {}，生效于 {}）",
-                    active.version, active.proposal_id, active.activated_at
-                ),
-                None => println!("  {label}: 使用内置默认值"),
-            }
-        }
-        println!("  元改进一律需人工确认——改进机制不能自己给自己发奖牌。");
+        println!(
+            "  最近评估：质量 {:.3}，回答 {:.3}，工具 {:.3}，链路 {:.3}，p95 {}ms，tokens {}",
+            metrics.quality_score(),
+            metrics.answer_accuracy,
+            metrics.tool_accuracy,
+            metrics.chain_score,
+            metrics.latency_p95_ms,
+            metrics.mean_total_tokens,
+        );
     }
 
+    println!("  用 `/evolve run` 跑一轮：证据 → 候选 → 回放 → 门槛 → 自动生效。");
     Ok(())
 }

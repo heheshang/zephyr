@@ -77,3 +77,10 @@ pub use jsonl::{JsonlTraceWriter, TraceRecord};
 pub use outcome::{OutcomeSnapshot, OutcomeSource};
 pub use telemetry::{Telemetry, TelemetryConfig};
 pub use transcript::{Transcript, TranscriptBuilder};
+
+/// 进程级 OTel 全局 provider 的测试锁。
+///
+/// `global::set_tracer_provider` 是进程级单例；并行测试会互相覆盖。
+/// 所有会安装全局 provider 的测试共用这一把锁。
+#[cfg(test)]
+pub(crate) static OTEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

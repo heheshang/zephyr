@@ -300,6 +300,14 @@ pub struct ExecutionContext {
     /// 必须有共同的标识。
     pub trace_id: String,
 
+    /// 本次运行使用的进化基因 id。
+    ///
+    /// 轨迹按它分组，才能回答"这个版本的准确率/延迟是多少"。
+    pub genome_id: String,
+
+    /// 基因对应的代数。回滚会生成新代数，历史只增不减。
+    pub generation: u64,
+
     /// 本次回合累计的输入 token。
     pub input_tokens: u64,
     /// 本次回合累计的输出 token。
@@ -345,6 +353,8 @@ impl ExecutionContext {
             replan_count: 0,
             observer: ObserverContext::default(),
             trace_id: String::new(),
+            genome_id: "baseline".to_owned(),
+            generation: 0,
             input_tokens: 0,
             output_tokens: 0,
             total_steps: 0,

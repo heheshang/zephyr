@@ -65,15 +65,22 @@ impl Agent {
                 ChatCompletionToolChoiceOption::Mode(ToolChoiceOptions::Required)
             }
         };
-        let max_tokens =
-            crate::env::env_u64(crate::constant::LLM_MAX_TOKENS_ENV, 2048).clamp(1, 32_768) as u32;
-        let request = CreateChatCompletionRequestArgs::default()
+        // 每个 agent 可以有自己的 token 预算；没有覆盖时走全局默认。
+        let max_tokens = self
+            .max_tokens()
+            .unwrap_or_else(|| crate::env::env_u64(crate::constant::LLM_MAX_TOKENS_ENV, 2048))
+            .clamp(1, 32_768) as u32;
+        let mut request_builder = CreateChatCompletionRequestArgs::default();
+        request_builder
             .model(self.model().to_owned())
             .max_tokens(max_tokens)
             .tools(tools)
             .tool_choice(tool_choice)
-            .messages(messages)
-            .build()?;
+            .messages(messages);
+        if let Some(temperature) = self.temperature() {
+            request_builder.temperature(temperature);
+        }
+        let request = request_builder.build()?;
 
         // 输入内容：发给模型的完整上下文。
         let input_json =

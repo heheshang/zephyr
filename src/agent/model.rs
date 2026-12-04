@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt,
     sync::{Arc, OnceLock, Weak},
 };
@@ -10,7 +10,7 @@ use crate::{
     agent::callback::{
         after_tool_callback::AfterToolCallback, before_llm_callback::BeforeLlmCallback,
     },
-    constant::{AGENT_NAME, FINAL_ANSWER_TOOL_NAME},
+    constant::{AGENT_NAME, FINAL_ANSWER_TOOL_NAME, TRANSFER_TOOL_NAME},
     conversation::{AgentEvent, ContentItem, ToolResult, ToolResultStatus},
     execution::ExecutionContext,
     llm::llm_request::{LlmRequest, ToolChoice},
@@ -49,6 +49,17 @@ pub struct Agent {
     instructions: Vec<String>,
     toolbox: Arc<ToolBox>,
     max_steps: usize,
+
+    /// 单次回复的 max_tokens 覆盖值。`None` 时走全局 env 默认。
+    max_tokens: Option<u64>,
+    /// 采样温度覆盖值。`None` 时使用网关默认。
+    temperature: Option<f32>,
+    /// 该 agent 允许调用的工具白名单。`None` 表示工具箱里的全部工具。
+    ///
+    /// 这是进化引擎的工具策略维度：禁用某个工具 = 从白名单里去掉。
+    enabled_tools: Option<BTreeSet<String>>,
+    /// 首选工具链路（软约束，注入 instructions，不强制）。
+    tool_chain: Vec<String>,
     after_tool_callbacks: Vec<Arc<dyn AfterToolCallback>>,
     before_llm_callbacks: Vec<Arc<dyn BeforeLlmCallback>>,
     session_manager: Arc<dyn SessionManager>,
@@ -86,6 +97,10 @@ impl Agent {
             instructions,
             toolbox,
             max_steps: 10,
+            max_tokens: None,
+            temperature: None,
+            enabled_tools: None,
+            tool_chain: Vec::new(),
             name: AGENT_NAME.to_owned(),
             description: String::new(),
             after_tool_callbacks: Vec::new(),
@@ -125,6 +140,40 @@ impl Agent {
     /// 评估指标就不可比了。
     pub fn toolbox(&self) -> Arc<ToolBox> {
         self.toolbox.clone()
+    }
+
+    /// 单次回复的 max_tokens 覆盖值。
+    pub fn max_tokens(&self) -> Option<u64> {
+        self.max_tokens
+    }
+
+    /// 采样温度覆盖值。
+    pub fn temperature(&self) -> Option<f32> {
+        self.temperature
+    }
+
+    /// 允许调用的工具白名单。`None` 表示工具箱里的全部工具。
+    pub fn enabled_tools(&self) -> Option<&BTreeSet<String>> {
+        self.enabled_tools.as_ref()
+    }
+
+    /// 首选工具链路（软约束）。
+    pub fn tool_chain(&self) -> &[String] {
+        &self.tool_chain
+    }
+
+    /// 某工具在当前策略下是否可用。
+    ///
+    /// `transfer_to_agent` 与 `final_answer` 是控制流工具，
+    /// 不允许被进化策略禁用。
+    pub fn tool_enabled(&self, name: &str) -> bool {
+        if name == TRANSFER_TOOL_NAME || name == FINAL_ANSWER_TOOL_NAME {
+            return true;
+        }
+        match &self.enabled_tools {
+            Some(allowed) => allowed.contains(name),
+            None => true,
+        }
     }
 
     /// 单次运行的最大步数。
@@ -176,6 +225,26 @@ impl Agent {
 
     pub fn with_max_steps(mut self, max_steps: usize) -> Self {
         self.max_steps = max_steps;
+        self
+    }
+
+    pub fn with_max_tokens(mut self, max_tokens: u64) -> Self {
+        self.max_tokens = Some(max_tokens);
+        self
+    }
+
+    pub fn with_temperature(mut self, temperature: f32) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    pub fn with_enabled_tools(mut self, enabled: BTreeSet<String>) -> Self {
+        self.enabled_tools = Some(enabled);
+        self
+    }
+
+    pub fn with_tool_chain(mut self, chain: Vec<String>) -> Self {
+        self.tool_chain = chain;
         self
     }
 
@@ -284,6 +353,14 @@ impl Agent {
         let mut instructions = Vec::with_capacity(self.instructions.len() + 1);
         instructions.push(crate::constant::TOOL_OUTPUT_UNTRUSTED_INSTRUCTION.to_owned());
         instructions.extend(self.instructions.iter().cloned());
+        // 工具链路是软约束：只告诉模型首选顺序，不强制拦截。
+        // 真正的链路质量由进化门槛用 chain_score 衡量。
+        if !self.tool_chain.is_empty() {
+            instructions.push(format!(
+                "Preferred tool sequence: {}. Follow it when applicable; if a step cannot run, explain why and continue with the best alternative.",
+                self.tool_chain.join(" -> ")
+            ));
+        }
 
         let mut llm_request = LlmRequest::new(instructions, content_items)
             .with_tools(tools)
@@ -408,6 +485,7 @@ impl Agent {
     pub fn tool_definitions(&self) -> Vec<ChatCompletionTools> {
         self.toolbox
             .iter()
+            .filter(|(name, _)| self.tool_enabled(name))
             .filter_map(|(_, tool)| tool.definition().ok())
             .collect()
     }

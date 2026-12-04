@@ -229,6 +229,15 @@ impl Evaluator {
             crate::eval::cost::estimate_from_env(context.input_tokens, context.output_tokens);
         record.steps = context.total_steps;
         record.transfer_history = context.transfer_history.clone();
+        record.genome_id = context.genome_id.clone();
+        record.generation = context.generation;
+        record.latency_ms = chrono::DateTime::parse_from_rfc3339(started_at)
+            .map(|started| {
+                (chrono::Utc::now() - started.with_timezone(&chrono::Utc))
+                    .num_milliseconds()
+                    .max(0) as u64
+            })
+            .unwrap_or(0);
 
         if let Err(write_error) = writer.write(&record) {
             tracing::warn!("failed to write JSONL trace: {write_error:#}");

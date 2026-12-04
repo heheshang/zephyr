@@ -57,6 +57,27 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     // 这样 `zephyr` 既能当终端程序跑，也能安静地嵌进服务或测试。
     println!("\n{}", styled(&format!("you> {input}"), "1;36"));
 
+    // 进化在回合边界生效：先看仓库里是否有更新版本，再取一次快照。
+    // 整个回合（包括工具审批续跑）固定使用这份快照，避免中途换版本。
+    if let Err(error) = app.live.refresh() {
+        tracing::warn!("evolution refresh failed: {error:#}");
+    }
+    let snapshot = app.live.current();
+    app.root = snapshot.root.clone();
+    app.agents = snapshot.agents.clone();
+    app.context.genome_id = snapshot.genome_id.clone();
+    app.context.generation = snapshot.generation;
+    let defaults = crate::app::prompts::defaults();
+    app.customized_prompts = snapshot
+        .genome
+        .agents
+        .iter()
+        .filter_map(|(name, gene)| {
+            let default = defaults.get(name)?;
+            (default != &gene.instructions.join("\n\n")).then(|| name.clone())
+        })
+        .collect();
+
     push_user_message(&mut app.context, &input);
     // 每个用户回合都是新的一次执行：预算与路径统一在上下文里复位。
     app.context.begin_turn();
@@ -118,6 +139,9 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
                 // 采集层收尾：把本次回合的 Transcript + Outcome 落成 JSONL。
                 app.evaluator
                     .finish_turn(&app.context, &speaker, true, None, &started_at);
+
+                // 全自动进化：后台跑，不阻塞当前回合。
+                app.schedule_evolution_if_due();
 
                 return Ok(());
             }

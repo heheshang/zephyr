@@ -1,0 +1,216 @@
+//! 回放实验：把一个基因组放到同一批用例上跑 k 次，产出多维指标。
+//!
+//! 关键隔离：
+//! - 每次试验使用**独立会话**，候选不会接在基线历史上跑；
+//! - 派生树的工具箱 / 观测器 / callback 与基线共享，只有基因组维度不同；
+//! - 不传 session manager，避免候选实验写入线上会话库。
+
+use std::{collections::HashMap, sync::Arc, time::Instant};
+
+use crate::{
+    agent::{
+        context::ExecutionContext,
+        model::{Agent, AgentStatus},
+        runtime::push_user_message,
+    },
+    constant::{KNOWLEDGE_DB, MEMORY_DB},
+    eval::{
+        outcome::{OutcomeSnapshot, default_outcome_source},
+        transcript::{Transcript, TranscriptBuilder, TranscriptPart},
+    },
+    session::model::Session,
+};
+
+use super::{
+    case::EvolutionCase,
+    genome::Genome,
+    judge::AnswerJudge,
+    metrics::{AggregateMetrics, RunOutcome, ToolCall, aggregate, evaluate_case},
+    store::EvolutionStore,
+};
+
+#[derive(Clone, Debug)]
+pub struct ExperimentConfig {
+    /// 每条用例跑几次。pass^k 要求 k 次全对。
+    pub trials: usize,
+    /// 回答准确率 Judge 使用的模型；`None` 时退化为终态断言。
+    pub judge_model: Option<String>,
+    /// 限制参与实验的用例数，控制成本。
+    pub max_cases: Option<usize>,
+    /// 是否采集环境终态。
+    pub capture_outcome: bool,
+    /// 实验期间禁止的写工具。默认阻止知识库写入，避免进化评估污染线上数据。
+    pub blocked_tools: Vec<String>,
+    /// 模型单价（每百万 token）：模型替换维度用它比较成本。
+    pub model_prices: HashMap<String, (f64, f64)>,
+}
+
+impl Default for ExperimentConfig {
+    fn default() -> Self {
+        Self {
+            trials: 3,
+            judge_model: None,
+            max_cases: None,
+            capture_outcome: true,
+            blocked_tools: vec!["add_knowledge".to_owned()],
+            model_prices: HashMap::new(),
+        }
+    }
+}
+
+/// 在一个基因组上跑完整实验。
+pub async fn evaluate_genome(
+    genome: &Genome,
+    baseline: &Arc<Agent>,
+    cases: &[EvolutionCase],
+    config: &ExperimentConfig,
+    store: Option<&EvolutionStore>,
+) -> anyhow::Result<AggregateMetrics> {
+    let mut experiment_genome = genome.clone();
+    if !config.blocked_tools.is_empty() {
+        for gene in experiment_genome.agents.values_mut() {
+            if let Some(enabled) = &mut gene.enabled_tools {
+                for tool in &config.blocked_tools {
+                    enabled.remove(tool);
+                }
+            }
+            gene.tool_chain
+                .retain(|tool| !config.blocked_tools.contains(tool));
+        }
+    }
+    experiment_genome.validate(baseline)?;
+    let root = experiment_genome.apply(baseline, None)?;
+    let judge = config
+        .judge_model
+        .as_ref()
+        .map(|model| AnswerJudge::new(model.clone()));
+    let outcome_source = config
+        .capture_outcome
+        .then(|| default_outcome_source(Some(MEMORY_DB), Some(KNOWLEDGE_DB)));
+
+    let cases = match config.max_cases {
+        Some(limit) => &cases[..cases.len().min(limit)],
+        None => cases,
+    };
+
+    let mut runs = Vec::new();
+    for case in cases {
+        for trial in 0..config.trials.max(1) {
+            let session_id = format!(
+                "evolve-{}-{}-{trial}",
+                genome.id,
+                case.case_id.replace(':', "-")
+            );
+            let mut context = ExecutionContext::new(Session::new(session_id, None));
+            push_user_message(&mut context, &case.input);
+
+            let started = Instant::now();
+            let result = root.run_in_context(context).await;
+            let run_model = result
+                .as_ref()
+                .ok()
+                .map(|result| result.context.model.clone());
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let outcome = outcome_source
+                .as_ref()
+                .map(|source| source.capture())
+                .unwrap_or_else(OutcomeSnapshot::empty);
+
+            let run = match result {
+                Ok(result) => {
+                    let transcript = TranscriptBuilder::from_events(&result.context.session.events);
+                    let output = transcript.final_output().unwrap_or_default();
+                    let tools = extract_tools(&transcript);
+                    let judged = match &judge {
+                        Some(judge) => judge.judge(case, &output, &tools).await,
+                        None => None,
+                    };
+                    let complete = matches!(result.status, AgentStatus::Complete);
+                    RunOutcome {
+                        case_id: case.case_id.clone(),
+                        output,
+                        tools_called: tools,
+                        latency_ms,
+                        input_tokens: result.context.input_tokens,
+                        output_tokens: result.context.output_tokens,
+                        steps: result.context.total_steps,
+                        success: complete,
+                        error: (!complete)
+                            .then(|| format!("agent did not complete: {:?}", result.status)),
+                        outcome,
+                        judged: judged.as_ref().map(|(passed, _)| *passed),
+                        judge_reason: judged.map(|(_, reason)| reason),
+                    }
+                }
+                Err(error) => {
+                    let outcome = outcome_source
+                        .as_ref()
+                        .map(|source| source.capture())
+                        .unwrap_or_else(OutcomeSnapshot::empty);
+                    RunOutcome {
+                        case_id: case.case_id.clone(),
+                        output: String::new(),
+                        tools_called: Vec::new(),
+                        latency_ms,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        steps: 0,
+                        success: false,
+                        error: Some(format!("{error:#}")),
+                        outcome,
+                        judged: None,
+                        judge_reason: None,
+                    }
+                }
+            };
+
+            let mut metrics = evaluate_case(&genome.id, case, trial, &run);
+            if let Some(model) = &run_model
+                && let Some((input_rate, output_rate)) = config.model_prices.get(model)
+            {
+                metrics.cost_usd = Some(crate::eval::cost::estimate(
+                    metrics.input_tokens,
+                    metrics.output_tokens,
+                    *input_rate,
+                    *output_rate,
+                ));
+            }
+            if let Some(store) = store {
+                store.save_run(&metrics)?;
+            }
+            runs.push(metrics);
+        }
+    }
+
+    Ok(aggregate(&genome.id, &runs))
+}
+
+fn extract_tools(transcript: &Transcript) -> Vec<ToolCall> {
+    let mut results = HashMap::new();
+    for message in &transcript.messages {
+        for part in &message.parts {
+            if let TranscriptPart::ToolCallResponse { id, success, .. } = part {
+                results.insert(id.clone(), *success);
+            }
+        }
+    }
+
+    let mut calls = Vec::new();
+    for message in &transcript.messages {
+        for part in &message.parts {
+            if let TranscriptPart::ToolCall {
+                id,
+                name,
+                arguments,
+            } = part
+            {
+                calls.push(ToolCall {
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                    success: results.get(id).copied().unwrap_or(true),
+                });
+            }
+        }
+    }
+    calls
+}

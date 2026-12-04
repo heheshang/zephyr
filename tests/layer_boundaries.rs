@@ -59,7 +59,7 @@ fn assert_no_dependency(file: &Path, forbidden: &[&str]) {
 
 /// 能力层不得依赖编排层/应用层。
 ///
-/// 编排层包括 `agent` / `improve` / `a2a` / `multi_agent` / `gaia`；
+/// 编排层包括 `agent` / `evolution` / `a2a` / `multi_agent` / `gaia`；
 /// 应用层是 `app`。能力层之间允许按需依赖（例如 `knowledge → search`），
 /// 但不得反向引用更上层。
 #[test]
@@ -68,7 +68,7 @@ fn capability_layers_do_not_depend_on_orchestration_or_app() {
     let forbidden = [
         "crate::agent",
         "crate::app",
-        "crate::improve",
+        "crate::evolution",
         "crate::a2a",
         "crate::multi_agent",
         "crate::gaia",
@@ -93,7 +93,7 @@ fn the_shared_kernel_does_not_depend_on_upper_layers() {
         "crate::agent",
         "crate::app",
         "crate::eval",
-        "crate::improve",
+        "crate::evolution",
         "crate::a2a",
         "crate::multi_agent",
         "crate::gaia",

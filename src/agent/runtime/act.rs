@@ -37,6 +37,31 @@ impl Agent {
                         continue;
                     }
 
+                    // 进化策略可以禁用某个工具。正常情况下它已经被
+                    // `prepare_llm_request` 从 tools 列表里过滤掉，但模型
+                    // 仍可能幻觉出工具名——这里再兜一层，避免策略被绕过。
+                    if !self.tool_enabled(&tool_call.function.name) {
+                        let arguments = parse_arguments(&tool_call.function.arguments);
+                        self.record_event(
+                            context,
+                            vec![ContentItem::ToolCall(ToolCall::new(
+                                tool_call.id.clone(),
+                                tool_call.function.name.clone(),
+                                arguments,
+                            ))],
+                        );
+                        self.record_event(
+                            context,
+                            vec![ContentItem::ToolResult(ToolResult::new(
+                                tool_call.id.clone(),
+                                tool_call.function.name.clone(),
+                                ToolResultStatus::Error,
+                                "tool disabled by evolution policy".to_owned(),
+                            ))],
+                        );
+                        continue;
+                    }
+
                     if let Some(tool) = self.toolbox().get(&tool_call.function.name)
                         && tool.requires_confirmation()
                     {

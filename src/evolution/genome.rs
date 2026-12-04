@@ -1,0 +1,318 @@
+//! 可进化基因组：一个 agent 树在六个维度上的完整状态。
+//!
+//! ```text
+//!   Genome
+//!   └── agents: BTreeMap<agent 名, AgentGenome>
+//!         ├── instructions    提示词 / 回答准确率
+//!         ├── model           模型替换
+//!         ├── max_steps       响应时间 / 步数
+//!         ├── max_tokens      token 使用量
+//!         ├── temperature     行为稳定性
+//!         ├── enabled_tools   工具调用准确率
+//!         └── tool_chain      工具调用链路
+//! ```
+//!
+//! Genome 是**纯数据**，不持有 `Agent`。应用时从基线树整树派生，
+//! 保证除被替换的维度外，工具箱 / 观测器 / callback / 会话管理器完全一致。
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    agent::{
+        model::Agent,
+        tree::{AgentOverrides, derive_tree_with},
+    },
+    session::session_manager::SessionManager,
+};
+
+/// 控制流工具：不允许被工具策略禁用。
+pub const PROTECTED_TOOLS: &[&str] = &["transfer_to_agent", "final_answer"];
+
+/// 单个 agent 的进化基因。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AgentGenome {
+    pub agent: String,
+    pub instructions: Vec<String>,
+    pub model: String,
+    pub max_steps: usize,
+    pub max_tokens: u64,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    /// 该 agent 工具箱里**曾经可用**的全部工具。
+    ///
+    /// `enabled_tools` 可能因为策略被裁剪；这个字段保留完整集合，
+    /// 让后续代可以把误删的工具加回来。
+    #[serde(default)]
+    pub available_tools: BTreeSet<String>,
+    /// `None` 表示继承工具箱全部工具；`Some` 是显式白名单。
+    #[serde(default)]
+    pub enabled_tools: Option<BTreeSet<String>>,
+    /// 首选工具链路（软约束）。
+    #[serde(default)]
+    pub tool_chain: Vec<String>,
+}
+
+impl AgentGenome {
+    pub fn from_agent(agent: &Agent) -> Self {
+        Self {
+            agent: agent.name().to_owned(),
+            instructions: agent.instructions().to_vec(),
+            model: agent.model().to_owned(),
+            max_steps: agent.max_steps(),
+            max_tokens: agent
+                .max_tokens()
+                .unwrap_or_else(|| crate::env::env_u64(crate::constant::LLM_MAX_TOKENS_ENV, 2048)),
+            temperature: agent.temperature(),
+            available_tools: agent.toolbox().names().into_iter().collect(),
+            enabled_tools: Some(agent.toolbox().names().into_iter().collect()),
+            tool_chain: agent.tool_chain().to_vec(),
+        }
+    }
+}
+
+/// 一棵 agent 树的完整进化状态。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Genome {
+    pub id: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    pub generation: u64,
+    pub created_at: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    pub agents: BTreeMap<String, AgentGenome>,
+}
+
+impl Genome {
+    /// 从启动时的基线树生成第 0 代基因组。
+    pub fn from_tree(root: &Arc<Agent>) -> Self {
+        let mut agents = BTreeMap::new();
+        collect_agents(root, &mut agents);
+        Self {
+            id: "genesis".to_owned(),
+            parent_id: None,
+            generation: 0,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            rationale: "initial genome captured from the assembled agent tree".to_owned(),
+            evidence: Vec::new(),
+            agents,
+        }
+    }
+
+    /// 由当前基因组派生一个候选。调用方负责填写 id / rationale / evidence。
+    pub fn fork(&self, generation: u64) -> Self {
+        let mut genome = self.clone();
+        genome.parent_id = Some(self.id.clone());
+        genome.generation = generation;
+        genome.created_at = chrono::Utc::now().to_rfc3339();
+        genome.id = format!("g{generation}-{}", genome.fingerprint());
+        genome
+    }
+
+    /// 内容指纹：用于候选去重与版本 id。
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        serde_json::to_string(self)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// 转成 `derive_tree_with` 需要的逐 agent 覆盖。
+    pub fn overrides(&self) -> HashMap<String, AgentOverrides> {
+        self.agents
+            .iter()
+            .map(|(name, gene)| {
+                (
+                    name.clone(),
+                    AgentOverrides {
+                        instructions: Some(gene.instructions.clone()),
+                        model: Some(gene.model.clone()),
+                        max_steps: Some(gene.max_steps),
+                        max_tokens: Some(gene.max_tokens),
+                        temperature: gene.temperature,
+                        enabled_tools: gene.enabled_tools.clone(),
+                        tool_chain: Some(gene.tool_chain.clone()),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// 从基线树派生并应用本基因组。
+    ///
+    /// `session_manager = Some(...)` 用于热替换；实验/回放传 `None`，
+    /// 让每个候选使用独立的会话，避免污染线上会话。
+    pub fn apply(
+        &self,
+        baseline: &Arc<Agent>,
+        session_manager: Option<Arc<dyn SessionManager>>,
+    ) -> anyhow::Result<Arc<Agent>> {
+        derive_tree_with(baseline, &self.overrides(), session_manager)
+    }
+
+    /// 校验基因组是否可安全应用。
+    pub fn validate(&self, baseline: &Arc<Agent>) -> anyhow::Result<()> {
+        let mut baseline_agents = BTreeMap::new();
+        collect_agents(baseline, &mut baseline_agents);
+        let mut toolboxes: HashMap<String, BTreeSet<String>> = HashMap::new();
+        collect_toolboxes(baseline, &mut toolboxes);
+
+        for name in baseline_agents.keys() {
+            if !self.agents.contains_key(name) {
+                anyhow::bail!("genome is missing agent '{name}'");
+            }
+        }
+        for name in self.agents.keys() {
+            if !baseline_agents.contains_key(name) {
+                anyhow::bail!("genome contains unknown agent '{name}'");
+            }
+        }
+
+        for (name, gene) in &self.agents {
+            if gene.model.trim().is_empty() {
+                anyhow::bail!("agent '{name}' has an empty model");
+            }
+            if gene.max_steps == 0 || gene.max_steps > 64 {
+                anyhow::bail!("agent '{name}' has invalid max_steps {}", gene.max_steps);
+            }
+            if gene.max_tokens == 0 || gene.max_tokens > 32_768 {
+                anyhow::bail!("agent '{name}' has invalid max_tokens {}", gene.max_tokens);
+            }
+            if let Some(temperature) = gene.temperature
+                && !(0.0..=2.0).contains(&temperature)
+            {
+                anyhow::bail!("agent '{name}' has invalid temperature {temperature}");
+            }
+
+            let available: BTreeSet<String> = toolboxes.get(name).cloned().unwrap_or_default();
+            if let Some(enabled) = &gene.enabled_tools {
+                for tool in enabled {
+                    if !available.contains(tool) {
+                        anyhow::bail!("agent '{name}' enables unknown tool '{tool}'");
+                    }
+                }
+                for tool in PROTECTED_TOOLS {
+                    if available.contains(*tool) && !enabled.contains(*tool) {
+                        anyhow::bail!("agent '{name}' cannot disable protected tool '{tool}'");
+                    }
+                }
+            }
+            for tool in &gene.tool_chain {
+                if !available.contains(tool) {
+                    anyhow::bail!("agent '{name}' chain references unknown tool '{tool}'");
+                }
+                if let Some(enabled) = &gene.enabled_tools
+                    && !enabled.contains(tool)
+                {
+                    anyhow::bail!("agent '{name}' chain references disabled tool '{tool}'");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 按名字索引派生树。
+    pub fn index(root: &Arc<Agent>) -> HashMap<String, Arc<Agent>> {
+        let mut agents = HashMap::new();
+        collect_index(root, &mut agents);
+        agents
+    }
+}
+
+fn collect_agents(agent: &Arc<Agent>, out: &mut BTreeMap<String, AgentGenome>) {
+    out.insert(agent.name().to_owned(), AgentGenome::from_agent(agent));
+    for sub in agent.sub_agents() {
+        collect_agents(sub, out);
+    }
+}
+
+fn collect_toolboxes(agent: &Arc<Agent>, out: &mut HashMap<String, BTreeSet<String>>) {
+    out.insert(
+        agent.name().to_owned(),
+        agent.toolbox().names().into_iter().collect(),
+    );
+    for sub in agent.sub_agents() {
+        collect_toolboxes(sub, out);
+    }
+}
+
+fn collect_index(agent: &Arc<Agent>, out: &mut HashMap<String, Arc<Agent>>) {
+    out.insert(agent.name().to_owned(), agent.clone());
+    for sub in agent.sub_agents() {
+        collect_index(sub, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::ToolBox;
+
+    fn tree() -> Arc<Agent> {
+        let math = Arc::new(
+            Agent::new(
+                "m".to_owned(),
+                vec!["math".to_owned()],
+                Arc::new(ToolBox::new()),
+            )
+            .with_name("math".to_owned())
+            .with_max_steps(3),
+        );
+        let root = Arc::new(
+            Agent::new(
+                "m".to_owned(),
+                vec!["root".to_owned()],
+                Arc::new(ToolBox::new()),
+            )
+            .with_name("assistant".to_owned()),
+        );
+        root.set_sub_agents(vec![math]).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_genome_round_trips_through_tree_derivation() {
+        let baseline = tree();
+        let genome = Genome::from_tree(&baseline);
+        let derived = genome.apply(&baseline, None).unwrap();
+        assert_eq!(derived.instructions(), &["root".to_owned()]);
+        assert_eq!(derived.sub_agents()[0].instructions(), &["math".to_owned()]);
+    }
+
+    #[test]
+    fn overrides_are_applied_per_agent() {
+        let baseline = tree();
+        let mut genome = Genome::from_tree(&baseline);
+        genome.agents.get_mut("math").unwrap().max_steps = 17;
+        genome.agents.get_mut("math").unwrap().model = "cheap".to_owned();
+        genome.agents.get_mut("assistant").unwrap().instructions = vec!["new root".to_owned()];
+
+        let derived = genome.apply(&baseline, None).unwrap();
+        assert_eq!(derived.instructions(), &["new root".to_owned()]);
+        assert_eq!(derived.sub_agents()[0].max_steps(), 17);
+        assert_eq!(derived.sub_agents()[0].model(), "cheap");
+    }
+
+    #[test]
+    fn validation_rejects_missing_agents_and_bad_budgets() {
+        let baseline = tree();
+        let mut genome = Genome::from_tree(&baseline);
+        assert!(genome.validate(&baseline).is_ok());
+
+        genome.agents.get_mut("math").unwrap().max_steps = 0;
+        assert!(genome.validate(&baseline).is_err());
+
+        let mut genome = Genome::from_tree(&baseline);
+        genome.agents.remove("math");
+        assert!(genome.validate(&baseline).is_err());
+    }
+}

@@ -98,7 +98,11 @@ impl A2AConfig {
 /// 与终端里的对话共享上下文。
 ///
 /// 返回服务端实际监听的地址，失败时返回 `Err`。
-pub async fn start_server(root: &Arc<Agent>, config: &A2AConfig) -> anyhow::Result<String> {
+pub async fn start_server(
+    root: &Arc<Agent>,
+    live: &Arc<crate::evolution::LiveTree>,
+    config: &A2AConfig,
+) -> anyhow::Result<String> {
     // 对外暴露时，Agent Card 里的 url 必须写客户端能直接访问的地址。
     // 监听 0.0.0.0 时不能把 0.0.0.0 写进卡片——那是通配地址，
     // 客户端拿到它没法用。这里用 127.0.0.1 作为"本机可达"的示例地址。
@@ -147,6 +151,8 @@ pub async fn start_server(root: &Arc<Agent>, config: &A2AConfig) -> anyhow::Resu
         task_store,
         root.session_manager().clone(),
     );
+
+    state = state.with_live(live.clone());
 
     if let Some(authenticator) = authenticator {
         state = state.with_authenticator(authenticator);

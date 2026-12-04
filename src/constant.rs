@@ -267,13 +267,23 @@ pub const ZEPHYR_OTEL_TRACE_ID_ENV: &str = "ZEPHYR_OTEL_TRACE_ID";
 ///
 /// 与记忆库、知识库同在 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
 /// **不清空**：数据跨会话保留，这是 RSI 状态继承的前提。
-pub const IMPROVE_DB: &str = ".zephyr/improve.db";
+/// 进化引擎的基因组 / 指标 / 激活历史。
+pub const EVOLUTION_DB: &str = ".zephyr/evolution.db";
 
-/// 启用改进层（读取可版本化的提示词等）的环境变量名。
-///
-/// **默认开启**：改进层是"装了就能用"的能力。设为 `0` / `false` 才关闭，
-/// 关闭后提示词完全回退到 `src/app/prompts.rs` 的内置常量。
-pub const ZEPHYR_IMPROVE_ENABLED_ENV: &str = "ZEPHYR_IMPROVE_ENABLED";
+/// 是否启用自动进化循环（默认开启）。
+pub const EVOLUTION_AUTO_ENV: &str = "ZEPHYR_EVOLUTION_AUTO";
+
+/// 每隔多少个用户回合触发一次自动进化。
+pub const EVOLUTION_EVERY_TURNS_ENV: &str = "ZEPHYR_EVOLUTION_EVERY_TURNS";
+
+/// 自动进化每条用例跑几次。
+pub const EVOLUTION_TRIALS_ENV: &str = "ZEPHYR_EVOLUTION_TRIALS";
+
+/// 自动进化最多使用多少条用例。
+pub const EVOLUTION_MAX_CASES_ENV: &str = "ZEPHYR_EVOLUTION_MAX_CASES";
+
+/// 每轮最多评估多少个候选。
+pub const EVOLUTION_MAX_CANDIDATES_ENV: &str = "ZEPHYR_EVOLUTION_MAX_CANDIDATES";
 
 /// 回归用例文件（改进循环的证据来源之一）。
 ///
@@ -285,11 +295,6 @@ pub const EVAL_REGRESSION_CASES: &str = "eval/cases/regression.jsonl";
 ///
 /// 这些是**人工固化**的失败样本，是回归用例的补充。
 pub const EVAL_KNOWN_BAD_CASES: &str = "eval/cases/examples/known_bad.jsonl";
-
-/// 改进循环的判定脚本。
-///
-/// 它复用 `eval/deterministic_metrics.py`——判定口径必须只有一份。
-pub const IMPROVE_GATE_SCRIPT: &str = "eval/feedback_gate.py";
 
 pub const SYSTEM_INSTRUCTION: &str = r#"你是一名面向儿童(尤其是中国儿童)的学习助手。
 

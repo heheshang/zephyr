@@ -76,7 +76,7 @@ STRICT ?=
 .PHONY: help build build-release run repl ask check fmt fmt-check clippy \
         test test-all doc \
         eval-contract eval-gate eval-passk eval-observe eval-badcase \
-        eval-native eval-writeback eval-explore eval-curriculum badcase-refill eval-venv trace trace-list \
+        eval-native eval-explore eval-curriculum badcase-refill eval-venv trace trace-list \
         langfuse-up langfuse-down langfuse-logs langfuse-env langfuse-ready \
         langfuse-keys \
         pipeline pipeline-local \
@@ -117,7 +117,6 @@ help:
 	@echo "  eval-gate       运行确定性门禁（零 LLM 调用，CI 同款）"
 	@echo "  eval-passk      运行 pass^k 稳定性判定，例：make eval-passk PASS_K=3"
 	@echo "  eval-native     运行 DeepEval 原生断言（需先 make eval-venv）"
-	@echo "  eval-writeback  把门禁结果回写进改进状态仓库"
 	@echo "  badcase-refill  从本地轨迹挑出失败用例，固化成候选回归用例"
 	@echo "  eval-explore    探索期门禁（只要求 regression 档通过）"
 	@echo "  eval-curriculum  按课程顺序跑门禁（易失败的先跑）"
@@ -336,21 +335,6 @@ badcase-refill:
 		--from-traces $(TRACE_DIR) \
 		--output eval/cases/candidates.jsonl \
 		--tier regression
-
-## eval-writeback: 把门禁结果回写进改进状态仓库
-#
-# 让「改进历史」与「CI 历史」对得上账：
-# 否则 CI 判负了，但 zephyr-improve show 看不到任何记录。
-#
-# 用法：
-#   make eval-writeback REPORT=path/to/gate.json PROPOSAL=proposal-math-123
-eval-writeback:
-	@if [ -z "$(REPORT)" ] || [ -z "$(PROPOSAL)" ]; then \
-		echo "⚠️  需要 REPORT=<gate.json> 与 PROPOSAL=<proposal-id>"; \
-		exit 1; \
-	fi; \
-	$(PYTHON) eval/test_deepeval_gate.py --tool-threshold "$(TOOL_THRESHOLD)" --json > "$(REPORT)"; \
-	$(CARGO) run --quiet --bin zephyr-improve -- write-back "$(REPORT)" "$(PROPOSAL)"
 
 ## eval-native: 运行 DeepEval 原生断言（可选增强路径）
 eval-native:

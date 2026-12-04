@@ -186,7 +186,16 @@ pub async fn run_agent(
     let text = message.text();
     push_user_message(&mut context, &text);
 
-    let result = state.agent.run_in_context(context).await?;
+    // 进化树按任务粒度取一次快照：正在跑的任务不受后续切换影响。
+    let snapshot = state.live.as_ref().map(|live| live.current());
+    if let Some(snapshot) = &snapshot {
+        context.genome_id = snapshot.genome_id.clone();
+        context.generation = snapshot.generation;
+    }
+    let agent = snapshot
+        .map(|snapshot| snapshot.root.clone())
+        .unwrap_or_else(|| state.agent.clone());
+    let result = agent.run_in_context(context).await?;
 
     // 提取执行轨迹：转移路径、工具调用。这些信息本已存在于会话事件里，
     // 这里显式化，好让 A2A 客户端（尤其是测试）能观测到 agent 的真实行为。
@@ -215,10 +224,14 @@ pub async fn run_agent(
             );
             metadata.insert(
                 "final_agent".to_owned(),
-                serde_json::Value::String(result.context.session.events.last().map_or_else(
-                    || state.agent.name().to_owned(),
-                    |event| event.author.clone(),
-                )),
+                serde_json::Value::String(
+                    result
+                        .context
+                        .session
+                        .events
+                        .last()
+                        .map_or_else(|| agent.name().to_owned(), |event| event.author.clone()),
+                ),
             );
             artifact.metadata = Some(metadata);
 

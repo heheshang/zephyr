@@ -34,16 +34,15 @@ use crate::{
     app::{
         App, Features,
         a2a::{A2AConfig, attach_peers, discover_peers, start_server},
-        improve_runner::{self, ResolvedPrompts},
         profiles::{ASSISTANT, CODER, MATH, RESEARCHER},
         prompts::defaults as default_prompts,
         render::styled,
     },
     constant::{
-        GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, KNOWLEDGE_DB, MEMORY_DB, SESSION_DB, STRATEGY_DB,
+        EVOLUTION_DB, GPT_6_LUNA_PRO_MODEL, KNOWLEDGE_DB, MEMORY_DB, SESSION_DB, STRATEGY_DB,
         TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
     },
-    improve::PromptStore,
+    evolution::{EvolutionStore, LiveTree},
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::{memory_manager::TaskMemoryManager, strategy_manager::StrategyRuleManager},
     session::{
@@ -189,31 +188,28 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 
     let callbacks = Callbacks::new(memory.clone(), strategy);
 
-    // ---- 提示词解析（改进层） ----
+    // ---- 初始提示词 ----
     //
-    // 优先级：内置常量 < 磁盘提示词 < 被接受的改进版本。
-    //
-    // 改进层是**可选能力**：打不开数据库或磁盘有问题时只 warning，
-    // 提示词回退到内置常量——行为与改进层不存在时完全一致。
-    let prompts = resolve_prompts(&default_prompts());
-    let customized_prompts = prompts.customized.clone();
+    // 基线树使用内置提示词；之后的进化由 `LiveTree` 在回合边界热替换。
+    let defaults = default_prompts();
+    let instruction = |name: &str| defaults.get(name).cloned().unwrap_or_default();
 
     let researcher = Arc::new(callbacks.decorate(make_agent(
         &RESEARCHER,
-        instruction_for(&prompts, RESEARCHER.name),
+        instruction(RESEARCHER.name),
         researcher_tools,
         observer.clone(),
         session_manager.clone(),
     )));
     let math = Arc::new(callbacks.decorate(make_agent(
         &MATH,
-        instruction_for(&prompts, MATH.name),
+        instruction(MATH.name),
         math_tools,
         observer.clone(),
         session_manager.clone(),
     )));
 
-    let mut coder_instructions = instruction_for(&prompts, CODER.name);
+    let mut coder_instructions = instruction(CODER.name);
     if !sandbox_prompt.is_empty() {
         coder_instructions.push_str("\n\n");
         coder_instructions.push_str(&sandbox_prompt);
@@ -228,22 +224,38 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 
     let root = Arc::new(callbacks.decorate(make_agent(
         &ASSISTANT,
-        instruction_for(&prompts, ASSISTANT.name),
+        instruction(ASSISTANT.name),
         available_tools,
         observer.clone(),
         session_manager.clone(),
     )));
     root.set_sub_agents(vec![researcher.clone(), math.clone(), coder.clone()])?;
 
-    let agents = [
-        ("assistant", root.clone()),
-        ("researcher", researcher),
-        ("math", math),
-        ("coder", coder),
-    ]
-    .into_iter()
-    .map(|(name, agent)| (name.to_owned(), agent))
-    .collect();
+    let evolution_store = match EvolutionStore::open(EVOLUTION_DB) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            eprintln!("{} 进化状态仓库不可用: {error:#}", styled("!", "1;33"));
+            None
+        }
+    };
+    let live = Arc::new(LiveTree::new(
+        root.clone(),
+        session_manager.clone(),
+        evolution_store.clone(),
+    )?);
+    let evolution_auto = crate::env::env_flag(crate::constant::EVOLUTION_AUTO_ENV, true);
+    let evolution_every_turns =
+        crate::env::env_usize(crate::constant::EVOLUTION_EVERY_TURNS_ENV, 10).max(1) as u64;
+    if evolution_auto {
+        println!(
+            "{} 自动进化: 每 {evolution_every_turns} 个回合评估一次（ZEPHYR_EVOLUTION_AUTO=0 关闭）",
+            styled("+", "1;32")
+        );
+    }
+
+    let snapshot = live.current();
+    let root = snapshot.root.clone();
+    let agents = snapshot.agents.clone();
 
     let session_id = format!("chat-{}", Uuid::new_v4());
     let session = root
@@ -259,7 +271,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     let a2a_addr = if one_shot {
         None
     } else {
-        match start_server(&root, &a2a_config).await {
+        match start_server(&root, &live, &a2a_config).await {
             Ok(addr) => {
                 println!("{} A2A 服务端: {addr}", styled("+", "1;32"));
                 Some(addr)
@@ -283,7 +295,13 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         a2a_peer_names,
         evaluator,
         one_shot,
-        customized_prompts,
+        live,
+        evolution_store,
+        evolution_auto,
+        evolution_every_turns,
+        turns_since_evolution: 0,
+        evolution_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        customized_prompts: Vec::new(),
         features: Features {
             mcp,
             code,
@@ -397,53 +415,6 @@ fn add_knowledge_tools(toolbox: &mut ToolBox, knowledge: &Option<Arc<KnowledgeBa
     if let Some(manager) = knowledge {
         toolbox.insert(Box::new(SearchKnowledgeTool::new(manager.clone())));
     }
-}
-
-/// 解析最终生效的提示词。
-///
-/// # 失败策略
-///
-/// 改进层是**可选能力**——打不开数据库、磁盘读失败都只 warning，
-/// 提示词回退到内置常量。这样"改进层坏了"不会让整个 agent 起不来，
-/// 与记忆库、知识库的处理方式一致。
-///
-/// # 返回
-///
-/// `(最终提示词, 哪些 agent 用了非默认值)`
-fn resolve_prompts(defaults: &std::collections::BTreeMap<String, String>) -> ResolvedPrompts {
-    // 改进层可以被显式关闭。关闭后提示词**完全**回退到内置常量——
-    // 连磁盘上的文件都不读，这样"关掉之后一定不会生效"是可验证的。
-    if !crate::env::env_flag(crate::constant::ZEPHYR_IMPROVE_ENABLED_ENV, true) {
-        return ResolvedPrompts {
-            contents: defaults.clone(),
-            customized: Vec::new(),
-        };
-    }
-
-    let prompt_store = PromptStore::new(ZEPHYR_DIR);
-    let store = improve_runner::open_store(IMPROVE_DB);
-
-    match improve_runner::resolve(defaults, store.as_ref(), &prompt_store) {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            eprintln!(
-                "{} 改进层提示词解析失败，使用内置默认值: {error:#}",
-                styled("!", "1;33")
-            );
-            ResolvedPrompts {
-                contents: defaults.clone(),
-                customized: Vec::new(),
-            }
-        }
-    }
-}
-
-/// 取某个 agent 的提示词。
-///
-/// 解析结果里没有这个 agent 时返回空串——调用点会把它拼进
-/// `instructions`，空串意味着"没有额外指令"，不会让 agent 起不来。
-fn instruction_for(prompts: &ResolvedPrompts, agent_name: &str) -> String {
-    prompts.get(agent_name).unwrap_or_default().to_owned()
 }
 
 /// 构造一个 agent。

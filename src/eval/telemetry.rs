@@ -563,6 +563,9 @@ mod tests {
 
     #[test]
     fn disabled_telemetry_does_not_export() {
+        let _guard = crate::eval::OTEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let telemetry = Telemetry::init(TelemetryConfig {
             enabled: false,
             record_content: true,
@@ -587,6 +590,9 @@ mod tests {
 
     #[test]
     fn missing_credentials_degrade_to_no_export_without_erroring() {
+        let _guard = crate::eval::OTEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         // 缺凭据是最常见的"没配遥测"形态。
         // 这里必须**不返回 Err**——遥测是可选能力，缺配置不该让进程起不来。
         //
@@ -603,6 +609,9 @@ mod tests {
 
     #[test]
     fn enabled_telemetry_never_fails_to_init() {
+        let _guard = crate::eval::OTEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         // 无论进程环境里有没有凭据，`init` 都必须成功返回——
         // 缺凭据时降级为"不导出"，这才是"装了就能用"的语义。
         //

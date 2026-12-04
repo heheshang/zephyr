@@ -83,8 +83,10 @@ pub mod task;
 
 /// 服务端共享状态。
 pub struct A2AServerState {
-    /// 被暴露的 agent。
+    /// 被暴露的 agent（启动时的基线；实际请求优先使用 `live`）。
     pub agent: Arc<Agent>,
+    /// 进化后的实时 agent 树；`None` 时退回 `agent`。
+    pub live: Option<Arc<crate::evolution::LiveTree>>,
     /// Agent Card。
     pub card: AgentCard,
     /// 任务存储。
@@ -114,12 +116,19 @@ impl A2AServerState {
     ) -> Self {
         Self {
             agent,
+            live: None,
             card,
             task_store,
             session_manager,
             authenticator: None,
             cancellations: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 绑定进化树：请求开始时取当前快照。
+    pub fn with_live(mut self, live: Arc<crate::evolution::LiveTree>) -> Self {
+        self.live = Some(live);
+        self
     }
 
     /// 为任务注册（或取回）一个取消信号。

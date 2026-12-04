@@ -1,0 +1,361 @@
+//! 进化状态仓库：基因组、逐次运行指标、生效版本。
+//!
+//! SQLite 单文件，和主程序的其他状态同在 `.zephyr/`。所有内容都以
+//! JSON 落库，模式演进时用 `serde(default)` 保持向后兼容。
+
+use std::sync::Mutex;
+
+use rusqlite::{Connection, params};
+
+use super::{
+    genome::Genome,
+    metrics::{CaseAggregate, RunMetrics},
+};
+
+pub struct EvolutionStore {
+    conn: Mutex<Connection>,
+}
+
+impl EvolutionStore {
+    pub fn open(path: &str) -> anyhow::Result<Self> {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        Self::init_schema(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn init_schema(conn: &Connection) -> anyhow::Result<()> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS genomes (
+                id              TEXT PRIMARY KEY,
+                parent_id       TEXT,
+                generation      INTEGER NOT NULL,
+                created_at      TEXT NOT NULL,
+                rationale       TEXT NOT NULL,
+                evidence        TEXT NOT NULL,
+                content         TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_genomes_generation
+                ON genomes(generation);
+            CREATE TABLE IF NOT EXISTS evaluations (
+                genome_id       TEXT NOT NULL,
+                case_id         TEXT NOT NULL,
+                trial           INTEGER NOT NULL,
+                tier            TEXT NOT NULL,
+                pass            INTEGER NOT NULL,
+                success         INTEGER NOT NULL,
+                answer_accuracy REAL NOT NULL,
+                tool_accuracy   REAL NOT NULL,
+                chain_score     REAL NOT NULL,
+                latency_ms      INTEGER NOT NULL,
+                input_tokens    INTEGER NOT NULL,
+                output_tokens   INTEGER NOT NULL,
+                total_tokens    INTEGER NOT NULL,
+                cost_usd        REAL,
+                steps           INTEGER NOT NULL,
+                tools_called    TEXT NOT NULL,
+                error           TEXT,
+                created_at      TEXT NOT NULL,
+                PRIMARY KEY (genome_id, case_id, trial)
+            );
+            CREATE INDEX IF NOT EXISTS idx_evaluations_genome
+                ON evaluations(genome_id);
+            CREATE TABLE IF NOT EXISTS activations (
+                generation      INTEGER PRIMARY KEY,
+                genome_id       TEXT NOT NULL,
+                activated_at    TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS state (
+                key             TEXT PRIMARY KEY,
+                value           TEXT NOT NULL
+            );",
+        )?;
+        Ok(())
+    }
+
+    pub fn save_genome(&self, genome: &Genome) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO genomes
+                (id, parent_id, generation, created_at, rationale, evidence, content)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                genome.id,
+                genome.parent_id,
+                genome.generation as i64,
+                genome.created_at,
+                genome.rationale,
+                serde_json::to_string(&genome.evidence)?,
+                serde_json::to_string(genome)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_genome(&self, id: &str) -> anyhow::Result<Option<Genome>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare("SELECT content FROM genomes WHERE id = ?1")?;
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(row) => {
+                let content: String = row.get(0)?;
+                Ok(Some(serde_json::from_str(&content)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn latest_genome(&self) -> anyhow::Result<Option<Genome>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT content FROM genomes
+             ORDER BY generation DESC, created_at DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query([])?;
+        match rows.next()? {
+            Some(row) => {
+                let content: String = row.get(0)?;
+                Ok(Some(serde_json::from_str(&content)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn active_genome(&self) -> anyhow::Result<Option<Genome>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare("SELECT value FROM state WHERE key = 'active_genome_id'")?;
+        let mut rows = stmt.query([])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let id: String = row.get(0)?;
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        self.get_genome(&id)
+    }
+
+    pub fn activate(&self, genome: &Genome) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let now = now_iso8601();
+        conn.execute(
+            "INSERT OR REPLACE INTO activations (generation, genome_id, activated_at)
+             VALUES (?1, ?2, ?3)",
+            params![genome.generation as i64, genome.id, now],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO state (key, value) VALUES ('active_genome_id', ?1)",
+            params![genome.id],
+        )?;
+        Ok(())
+    }
+
+    pub fn current_generation(&self) -> anyhow::Result<u64> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let max: Option<i64> =
+            conn.query_row("SELECT MAX(generation) FROM genomes", [], |row| row.get(0))?;
+        Ok(max.unwrap_or(0).max(0) as u64)
+    }
+
+    pub fn save_run(&self, run: &RunMetrics) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO evaluations
+                (genome_id, case_id, trial, tier, pass, success,
+                 answer_accuracy, tool_accuracy, chain_score, latency_ms,
+                 input_tokens, output_tokens, total_tokens, cost_usd, steps,
+                 tools_called, error, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                     ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                run.genome_id,
+                run.case_id,
+                run.trial as i64,
+                run.tier,
+                run.pass as i64,
+                run.success as i64,
+                run.answer_accuracy,
+                run.tool_accuracy,
+                run.chain_score,
+                run.latency_ms as i64,
+                run.input_tokens as i64,
+                run.output_tokens as i64,
+                run.total_tokens as i64,
+                run.cost_usd,
+                run.steps as i64,
+                serde_json::to_string(&run.tools_called)?,
+                run.error,
+                now_iso8601(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_runs(&self, genome_id: &str) -> anyhow::Result<Vec<RunMetrics>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT case_id, trial, tier, pass, success, answer_accuracy,
+                    tool_accuracy, chain_score, latency_ms, input_tokens,
+                    output_tokens, total_tokens, cost_usd, steps,
+                    tools_called, error
+             FROM evaluations WHERE genome_id = ?1
+             ORDER BY case_id, trial",
+        )?;
+        let rows = stmt.query_map(params![genome_id], |row| {
+            let tools_called: String = row.get(14)?;
+            Ok(RunMetrics {
+                genome_id: genome_id.to_owned(),
+                case_id: row.get(0)?,
+                tier: row.get(2)?,
+                trial: row.get::<_, i64>(1)? as usize,
+                pass: row.get::<_, i64>(3)? != 0,
+                success: row.get::<_, i64>(4)? != 0,
+                answer_accuracy: row.get(5)?,
+                tool_accuracy: row.get(6)?,
+                chain_score: row.get(7)?,
+                latency_ms: row.get::<_, i64>(8)? as u64,
+                input_tokens: row.get::<_, i64>(9)? as u64,
+                output_tokens: row.get::<_, i64>(10)? as u64,
+                total_tokens: row.get::<_, i64>(11)? as u64,
+                cost_usd: row.get(12)?,
+                steps: row.get::<_, i64>(13)? as usize,
+                tools_called: serde_json::from_str(&tools_called).unwrap_or_default(),
+                error: row.get(15)?,
+            })
+        })?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(row?);
+        }
+        Ok(runs)
+    }
+
+    pub fn list_genomes(&self) -> anyhow::Result<Vec<Genome>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt =
+            conn.prepare("SELECT content FROM genomes ORDER BY generation DESC, created_at DESC")?;
+        let rows = stmt.query_map([], |row| {
+            let content: String = row.get(0)?;
+            Ok(content)
+        })?;
+        let mut genomes = Vec::new();
+        for content in rows {
+            genomes.push(serde_json::from_str(&content?)?);
+        }
+        Ok(genomes)
+    }
+
+    /// 从逐次运行指标里恢复聚合（用于展示历史版本）。
+    pub fn aggregate(
+        &self,
+        genome_id: &str,
+    ) -> anyhow::Result<Option<super::metrics::AggregateMetrics>> {
+        let runs = self.load_runs(genome_id)?;
+        if runs.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(super::metrics::aggregate(genome_id, &runs)))
+    }
+
+    /// 最近一次某个用例的失败，供证据层使用。
+    pub fn failed_cases(&self, genome_id: &str) -> anyhow::Result<Vec<CaseAggregate>> {
+        let runs = self.load_runs(genome_id)?;
+        let aggregate = super::metrics::aggregate(genome_id, &runs);
+        Ok(aggregate
+            .per_case
+            .into_iter()
+            .filter(|case| case.pass_k < 1.0)
+            .collect())
+    }
+}
+
+pub fn now_iso8601() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evolution::{genome::Genome, metrics::RunMetrics};
+
+    fn genome() -> Genome {
+        Genome {
+            id: "g1".to_owned(),
+            parent_id: None,
+            generation: 1,
+            created_at: now_iso8601(),
+            rationale: "test".to_owned(),
+            evidence: vec!["c1".to_owned()],
+            agents: Default::default(),
+        }
+    }
+
+    fn run() -> RunMetrics {
+        RunMetrics {
+            genome_id: "g1".to_owned(),
+            case_id: "c1".to_owned(),
+            tier: "regression".to_owned(),
+            trial: 0,
+            pass: true,
+            success: true,
+            answer_accuracy: 1.0,
+            tool_accuracy: 1.0,
+            chain_score: 1.0,
+            latency_ms: 42,
+            input_tokens: 10,
+            output_tokens: 5,
+            total_tokens: 15,
+            cost_usd: None,
+            steps: 1,
+            tools_called: vec!["calculator".to_owned()],
+            error: None,
+        }
+    }
+
+    #[test]
+    fn genomes_and_runs_round_trip() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = EvolutionStore::open(dir.path().join("evolve.db").to_str().unwrap())?;
+        let genome = genome();
+        store.save_genome(&genome)?;
+        store.save_run(&run())?;
+        store.activate(&genome)?;
+
+        assert_eq!(store.latest_genome()?.unwrap().id, "g1");
+        assert_eq!(store.active_genome()?.unwrap().generation, 1);
+        assert_eq!(store.load_runs("g1")?.len(), 1);
+        assert_eq!(store.current_generation()?, 1);
+        Ok(())
+    }
+}

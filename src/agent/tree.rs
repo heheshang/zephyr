@@ -37,11 +37,11 @@
 //! ```
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Weak},
 };
 
-use crate::agent::model::Agent;
+use crate::{agent::model::Agent, session::session_manager::SessionManager};
 impl Agent {
     /// 组装 agent 树：把 `sub_agents` 挂到当前 agent 下面。
     ///
@@ -211,36 +211,94 @@ impl Agent {
 /// 派生树的节点名与原树相同。如果派生出的树被挂回原树旁边，
 /// `set_sub_agents` 的全局唯一性检查会拒绝它——这是对的：
 /// 两棵同名树不能同时存在于一个转移目标集合里。
-pub fn derive_tree(
+/// 单个 agent 的可替换维度。
+///
+/// `None` 表示继承原节点的值。进化引擎按维度生成候选，
+/// 只有被选中的维度才会出现在这里。
+#[derive(Clone, Debug, Default)]
+pub struct AgentOverrides {
+    pub instructions: Option<Vec<String>>,
+    pub model: Option<String>,
+    pub max_steps: Option<usize>,
+    pub max_tokens: Option<u64>,
+    pub temperature: Option<f32>,
+    pub enabled_tools: Option<BTreeSet<String>>,
+    pub tool_chain: Option<Vec<String>>,
+}
+
+impl AgentOverrides {
+    /// 只替换提示词。
+    pub fn instructions(instructions: Vec<String>) -> Self {
+        Self {
+            instructions: Some(instructions),
+            ..Self::default()
+        }
+    }
+}
+
+/// 按 `overrides` 整树派生；`None` 的维度继承原节点。
+///
+/// `session_manager` 为 `Some` 时，派生树的每个节点都共享这个管理器。
+/// 回放/实验应传 `None`（保持 `Agent::new` 的独立内存实现，避免污染线上会话）；
+/// **热替换必须传 `Some`**，否则线上树会静默失去持久化会话。
+pub fn derive_tree_with(
     root: &Arc<Agent>,
-    overrides: &HashMap<String, Vec<String>>,
+    overrides: &HashMap<String, AgentOverrides>,
+    session_manager: Option<Arc<dyn SessionManager>>,
 ) -> anyhow::Result<Arc<Agent>> {
     fn derive(
         source: &Arc<Agent>,
-        overrides: &HashMap<String, Vec<String>>,
+        overrides: &HashMap<String, AgentOverrides>,
+        session_manager: &Option<Arc<dyn SessionManager>>,
     ) -> anyhow::Result<Arc<Agent>> {
-        // 先递归派生子节点——它们需要被 set_sub_agents 挂到副本上。
         let mut sub_copies = Vec::with_capacity(source.sub_agents().len());
         for sub in source.sub_agents() {
-            sub_copies.push(derive(sub, overrides)?);
+            sub_copies.push(derive(sub, overrides, session_manager)?);
         }
 
-        let instructions = overrides
-            .get(source.name())
-            .cloned()
-            .unwrap_or_else(|| source.instructions().to_vec());
+        let empty = AgentOverrides::default();
+        let ov = overrides.get(source.name()).unwrap_or(&empty);
 
-        // 复制除 instructions 外的全部配置。
-        //
-        // callbacks 逐个复制：它们是 `Arc<dyn ...>`，克隆的是**共享的同一个实例**，
-        // 这正是我们要的——候选与基线共用同一套 callback，
-        // 否则差异会混入 callback 的行为变化。
-        let mut copy = Agent::new(source.model().to_owned(), instructions, source.toolbox())
+        let instructions = ov
+            .instructions
+            .clone()
+            .unwrap_or_else(|| source.instructions().to_vec());
+        let model = ov
+            .model
+            .clone()
+            .unwrap_or_else(|| source.model().to_owned());
+        let max_steps = ov.max_steps.unwrap_or_else(|| source.max_steps());
+
+        let mut copy = Agent::new(model, instructions, source.toolbox())
             .with_name(source.name().to_owned())
             .with_description(source.description().to_owned())
-            .with_max_steps(source.max_steps())
+            .with_max_steps(max_steps)
             .with_disallow_transfer_to_peers(source.disallow_transfer_to_peers())
             .with_observer(source.observer().clone());
+
+        if let Some(max_tokens) = ov.max_tokens.or_else(|| source.max_tokens()) {
+            copy = copy.with_max_tokens(max_tokens);
+        }
+        if let Some(temperature) = ov.temperature.or_else(|| source.temperature()) {
+            copy = copy.with_temperature(temperature);
+        }
+        if let Some(enabled) = ov
+            .enabled_tools
+            .clone()
+            .or_else(|| source.enabled_tools().cloned())
+        {
+            copy = copy.with_enabled_tools(enabled);
+        }
+        let chain = ov
+            .tool_chain
+            .clone()
+            .unwrap_or_else(|| source.tool_chain().to_vec());
+        if !chain.is_empty() {
+            copy = copy.with_tool_chain(chain);
+        }
+        if let Some(manager) = session_manager {
+            copy = copy.with_session_manager(manager.clone());
+        }
 
         for callback in source.after_tool_callbacks() {
             copy = copy.with_after_tool_callbacks(callback.clone());
@@ -249,7 +307,6 @@ pub fn derive_tree(
             copy = copy.with_before_llm_callbacks(callback.clone());
         }
 
-        // `set_sub_agents` 需要 `Arc<Self>`——先包成 Arc 再挂子节点。
         let copy = Arc::new(copy);
         if !sub_copies.is_empty() {
             copy.set_sub_agents(sub_copies)?;
@@ -258,7 +315,24 @@ pub fn derive_tree(
         Ok(copy)
     }
 
-    derive(root, overrides)
+    derive(root, overrides, &session_manager)
+}
+
+/// 只替换 instructions 的整树派生（保留原有调用方）。
+pub fn derive_tree(
+    root: &Arc<Agent>,
+    overrides: &HashMap<String, Vec<String>>,
+) -> anyhow::Result<Arc<Agent>> {
+    let overrides = overrides
+        .iter()
+        .map(|(name, instructions)| {
+            (
+                name.clone(),
+                AgentOverrides::instructions(instructions.clone()),
+            )
+        })
+        .collect();
+    derive_tree_with(root, &overrides, None)
 }
 
 #[cfg(test)]

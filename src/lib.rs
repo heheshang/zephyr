@@ -5,7 +5,7 @@
 //!       │
 //!   应用层        app/（组装、命令、回合、渲染）
 //!       │
-//!   编排层        agent / improve / a2a / multi_agent / gaia
+//!   编排层        agent / evolution / a2a / multi_agent / gaia
 //!       │
 //!   能力层        tool / knowledge / memory / llm / eval / planning / sandbox / search / skill
 //!       │
@@ -43,9 +43,9 @@ pub mod constant;
 pub mod conversation;
 pub mod env;
 pub mod eval;
+pub mod evolution;
 pub mod execution;
 pub mod gaia;
-pub mod improve;
 pub mod knowledge;
 pub mod llm;
 pub mod memory;
