@@ -427,13 +427,13 @@ async fn build_replay_tree(agent: &str, instructions: &str) -> anyhow::Result<Ar
     let toolbox: ToolBox = build_basic_toolbox();
 
     // 目标 agent 拿到全部基础工具——回放要看到真实的工具选择。
+    // 模型沿用该 agent 的 profile，保证回放与线上路由一致。
+    let model = crate::app::profiles::profile(agent)
+        .map(|profile| profile.model())
+        .unwrap_or_else(|| crate::constant::GPT_6_LUNA_PRO_MODEL.to_owned());
     let target = Arc::new(
-        Agent::new(
-            crate::constant::GPT_6_LUNA_PRO_MODEL.to_owned(),
-            vec![instructions.to_owned()],
-            Arc::new(toolbox),
-        )
-        .with_name(agent.to_owned()),
+        Agent::new(model, vec![instructions.to_owned()], Arc::new(toolbox))
+            .with_name(agent.to_owned()),
     );
 
     Ok(target)

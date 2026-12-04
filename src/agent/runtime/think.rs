@@ -52,7 +52,7 @@ impl Agent {
         &self,
         client: &async_openai::Client<OpenAIConfig>,
         llm_request: LlmRequest,
-        context: &ExecutionContext,
+        context: &mut ExecutionContext,
     ) -> anyhow::Result<CreateChatCompletionResponse> {
         let messages = llm_request.build_message()?;
         // 用请求里的工具列表，而不是 self.tool_definitions()：
@@ -114,6 +114,11 @@ impl Agent {
             .usage
             .as_ref()
             .map(|usage| (usage.prompt_tokens, usage.completion_tokens));
+
+        // 把用量累加到执行上下文：JSONL 轨迹与成本观测都从这里取。
+        if let Some((input_tokens, output_tokens)) = usage {
+            context.record_usage(input_tokens, output_tokens);
+        }
 
         scope.finish(output_json.as_deref(), usage, None);
 

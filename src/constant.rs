@@ -18,6 +18,22 @@ pub const LLM_REQUEST_TIMEOUT_SECS_ENV: &str = "ZEPHYR_LLM_REQUEST_TIMEOUT_SECS"
 /// 只对可重试错误生效：网络错误、429、5xx。
 pub const LLM_MAX_ATTEMPTS_ENV: &str = "ZEPHYR_LLM_MAX_ATTEMPTS";
 
+/// 各 agent 的模型覆盖项。
+///
+/// 默认都使用 `GPT_6_LUNA_PRO_MODEL`；设置这些变量可以做简单的成本路由
+/// （例如把 `math` 换成更便宜的小模型），而不必改代码。
+pub const MODEL_ASSISTANT_ENV: &str = "ZEPHYR_MODEL_ASSISTANT";
+pub const MODEL_RESEARCHER_ENV: &str = "ZEPHYR_MODEL_RESEARCHER";
+pub const MODEL_MATH_ENV: &str = "ZEPHYR_MODEL_MATH";
+pub const MODEL_CODER_ENV: &str = "ZEPHYR_MODEL_CODER";
+
+/// 成本估算单价（每百万 token，美元）。
+///
+/// 两个变量都设置时，轨迹里才写 `estimated_cost_usd`；不设则保持 `null`，
+/// 避免用臆造的价格误导成本分析。
+pub const PRICE_INPUT_PER_MTOK_ENV: &str = "ZEPHYR_PRICE_INPUT_PER_MTOK";
+pub const PRICE_OUTPUT_PER_MTOK_ENV: &str = "ZEPHYR_PRICE_OUTPUT_PER_MTOK";
+
 /// 单次回复的最大 token 数。
 ///
 /// 默认 2048；长文任务可通过环境变量调高（上限在运行时夹到 32768）。

@@ -300,6 +300,18 @@ pub struct ExecutionContext {
     /// 必须有共同的标识。
     pub trace_id: String,
 
+    /// 本次回合累计的输入 token。
+    pub input_tokens: u64,
+    /// 本次回合累计的输出 token。
+    pub output_tokens: u64,
+    /// 本次回合的累计步数（**跨 agent 转移不重置**）。
+    ///
+    /// `current_step` 是单个 agent 的步数预算，转移时会清零；
+    /// 这里记录整次用户回合真正走了多少步，供轨迹与成本观测使用。
+    pub total_steps: usize,
+    /// 当前执行 agent 使用的模型名（转移后取最后一个 agent）。
+    pub model: String,
+
     /// 本次运行的取消信号（可选）。
     ///
     /// A2A 服务端会为每个任务注册一个；终端 REPL 目前不设置。
@@ -333,9 +345,24 @@ impl ExecutionContext {
             replan_count: 0,
             observer: ObserverContext::default(),
             trace_id: String::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_steps: 0,
+            model: String::new(),
             cancellation: None,
             token_sink: None,
         }
+    }
+
+    /// 累加一次 LLM 调用的 token 用量。
+    pub fn record_usage(&mut self, input_tokens: u32, output_tokens: u32) {
+        self.input_tokens += u64::from(input_tokens);
+        self.output_tokens += u64::from(output_tokens);
+    }
+
+    /// 本次回合累计 token。
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens + self.output_tokens
     }
 
     /// 绑定一个取消信号。
@@ -364,6 +391,7 @@ impl ExecutionContext {
 
     pub fn increment_step(&mut self) {
         self.current_step += 1;
+        self.total_steps += 1;
     }
 
     /// 开始一个全新的用户回合。
@@ -374,11 +402,15 @@ impl ExecutionContext {
     /// 上一轮的预算悄悄吃掉这一轮的额度。
     pub fn begin_turn(&mut self) {
         self.current_step = 0;
+        self.total_steps = 0;
         self.transfer_count = 0;
         self.transfer_history.clear();
         self.transfer_to = None;
         self.replan_requested = false;
         self.replan_count = 0;
+        self.input_tokens = 0;
+        self.output_tokens = 0;
+        self.model.clear();
     }
 
     /// 记录一次 agent 转移，返回累计转移次数。
@@ -578,10 +610,13 @@ mod tests {
         context.record_transfer("assistant", "math");
         context.transfer_to = Some("coder".to_owned());
         context.request_replan();
+        context.record_usage(10, 5);
+        context.model = "test-model".to_owned();
 
         context.begin_turn();
 
         assert_eq!(context.current_step, 0);
+        assert_eq!(context.total_steps, 0);
         assert_eq!(context.transfer_count, 0);
         assert!(context.transfer_history.is_empty());
         assert_eq!(context.transfer_to, None);
@@ -590,5 +625,31 @@ mod tests {
             context.replan_count, 0,
             "重规划额度按回合复位，不能被上一轮吃掉"
         );
+        assert_eq!(context.input_tokens, 0);
+        assert_eq!(context.output_tokens, 0);
+        assert_eq!(context.total_tokens(), 0);
+        assert!(context.model.is_empty());
+    }
+
+    #[test]
+    fn token_usage_accumulates_across_calls() {
+        let mut context = context();
+        context.record_usage(10, 5);
+        context.record_usage(3, 2);
+
+        assert_eq!(context.input_tokens, 13);
+        assert_eq!(context.output_tokens, 7);
+        assert_eq!(context.total_tokens(), 20);
+    }
+
+    #[test]
+    fn total_steps_are_not_reset_by_transfer() {
+        let mut context = context();
+        context.increment_step();
+        context.record_transfer("assistant", "math");
+        context.increment_step();
+
+        assert_eq!(context.current_step, 1, "新 agent 的步数预算");
+        assert_eq!(context.total_steps, 2, "整回合累计步数");
     }
 }

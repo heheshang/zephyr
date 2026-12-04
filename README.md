@@ -49,7 +49,8 @@ AI Agent framework in Rust.
 | 会话管理     | `SessionManager` 抽象；默认 SQLite 持久化，打开失败回退内存实现            | `src/session/sqlite_manager.rs`                                      |
 | 事件溯源     | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                     | `src/conversation.rs`                                                 |
 | 长期记忆     | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                    | `src/memory/`                                                        |
-| 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）** | `src/knowledge/`                                                     |
+| 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排** | `src/knowledge/`                                                     |
+| 检索评估     | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                    | `src/knowledge/rerank.rs`                                            |
 | 知识库工具   | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                | `src/tool/knowledge_tool.rs`                                         |
 | 上下文优化   | token 计数、结果压缩、滑动窗口、增量摘要                                  | `src/agent/callback/before_llm_callback/context_optimizer/`          |
 | 结构化输出   | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                     | `src/llm/ask.rs`                                                     |
@@ -65,6 +66,8 @@ AI Agent framework in Rust.
 | CI Rust 门禁 | PR/push 自动跑 `fmt` + `clippy -D warnings` + 全量测试（跳过网络用例）    | `.github/workflows/eval-gate.yml`                                    |
 | A2A 鉴权     | HTTP Bearer Token（常量时间比较），Agent Card 公开、`/rpc` 受保护         | `src/a2a/auth.rs`                                                    |
 | Agent 树     | `set_sub_agents` 组装父子关系，转移目标 = 子 + 父 + 兄弟                  | `src/agent/tree.rs`                                                  |
+| Agent 装配   | `AgentProfile` 声明名字/描述/步数/模型/工具归属；模型可用环境变量覆盖      | `src/app/profiles.rs`                                                |
+| 轨迹与成本   | `TraceRecord` 记录 model / token / steps / transfer_history / 估算成本    | `src/eval/jsonl.rs`、`src/eval/cost.rs`                              |
 | 终端组装层   | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                 | `src/app/`                                                           |
 | 规划工具     | `create_tasks` 任务清单，供复杂多步任务使用                               | `src/tool/planning.rs`、`src/planning/`                              |
 | 反思工具     | `reflection` 显式暴露"是否需要重新规划"的决策点                           | `src/tool/reflection.rs`                                             |

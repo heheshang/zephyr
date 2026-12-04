@@ -219,6 +219,17 @@ impl Evaluator {
         );
         record.link_tool_results();
 
+        // 执行轨迹与用量：让"跑了多少步 / 换了几个 agent / 花了多少 token"
+        // 在 JSONL 里可查。成本由消费方按 model 单价换算。
+        record.model = context.model.clone();
+        record.input_tokens = context.input_tokens;
+        record.output_tokens = context.output_tokens;
+        record.total_tokens = context.total_tokens();
+        record.estimated_cost_usd =
+            crate::eval::cost::estimate_from_env(context.input_tokens, context.output_tokens);
+        record.steps = context.total_steps;
+        record.transfer_history = context.transfer_history.clone();
+
         if let Err(write_error) = writer.write(&record) {
             tracing::warn!("failed to write JSONL trace: {write_error:#}");
         }

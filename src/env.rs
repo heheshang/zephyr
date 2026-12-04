@@ -42,6 +42,14 @@ pub fn env_u64(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+/// 读取浮点型环境变量；缺失或无法解析时返回 `None`。
+pub fn env_f64(name: &str) -> Option<f64> {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+}
+
 /// 读取 `usize` 环境变量；缺失或无法解析时返回默认值。
 pub fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)

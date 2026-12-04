@@ -88,6 +88,8 @@ impl Agent {
         if let Some(sink) = &context.token_sink {
             sink.on_agent_start(self.name());
         }
+        // 轨迹里记录"最后实际执行的是哪个模型"；模型路由后各 agent 可能不同。
+        context.model = self.model().to_owned();
 
         let client = async_openai::Client::new();
         loop {

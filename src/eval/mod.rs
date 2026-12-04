@@ -59,6 +59,7 @@
 //! 属性的**字符串常量**统一放在 [`crate::constant`]，避免在业务代码里硬编码
 //! 易漂移的字符串。
 
+pub mod cost;
 pub mod genai;
 pub mod jsonl;
 pub mod observer;

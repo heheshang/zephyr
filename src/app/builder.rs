@@ -35,6 +35,7 @@ use crate::{
         App, Features,
         a2a::{A2AConfig, attach_peers, discover_peers, start_server},
         improve_runner::{self, ResolvedPrompts},
+        profiles::{ASSISTANT, CODER, MATH, RESEARCHER},
         prompts::defaults as default_prompts,
         render::styled,
     },
@@ -52,8 +53,6 @@ use crate::{
     tool::{
         GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox,
         code::register_code_tools,
-        file::list::ListFileTool,
-        file::read::ReadFileTool,
         knowledge_tool::{AddKnowledgeTool, SearchKnowledgeTool},
         memory_tool::RecallMemoryTool,
     },
@@ -70,7 +69,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     // 既重复又让"目录在哪"这件事实散成三份。
     std::fs::create_dir_all(ZEPHYR_DIR)?;
 
-    let model = GPT_6_LUNA_PRO_MODEL.to_owned();
+    let model = ASSISTANT.model();
 
     // 会话持久化是可选能力：打不开库时回退内存实现，只 warning。
     let session_manager: Arc<dyn SessionManager> = match SqliteSessionManager::open(SESSION_DB) {
@@ -109,19 +108,15 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     // 专家 agent 各领一部分工具：把工具**从公共箱搬进专家箱**，
     // 避免同一个工具同时出现在根助手和专家的工具箱里。
     //
+    // "谁拥有哪些工具"由 `profiles.rs` 声明；这里只负责按声明搬运。
     // 搬运而不是复制：根助手看到的是"能自己干"的那部分，
     // 委派给专家的部分由专家独占。
-    let mut math_tools = ToolBox::new();
-    if let Some(calculator) = available_tools.remove("calculator") {
-        math_tools.insert(calculator);
-    }
-    let mut researcher_tools = ToolBox::new();
-    if let Some(web_search) = available_tools.remove("web_search") {
-        researcher_tools.insert(web_search);
-    }
-    researcher_tools.insert(Box::new(GithubStarsTool));
+    available_tools.insert(Box::new(GithubStarsTool));
 
-    let mut coder_tools = ToolBox::new();
+    let mut math_tools = MATH.take_tools(&mut available_tools);
+    let mut researcher_tools = RESEARCHER.take_tools(&mut available_tools);
+    let mut coder_tools = CODER.take_tools(&mut available_tools);
+
     let sandbox_prompt = match register_code_tools(&mut coder_tools).await {
         Ok(prompt) => prompt,
         Err(err) => {
@@ -129,8 +124,6 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
             String::new()
         }
     };
-    coder_tools.insert(Box::new(ReadFileTool));
-    coder_tools.insert(Box::new(ListFileTool));
 
     let code = coder_tools.contains("execute_python") || coder_tools.contains("bash_tool");
     let skills = sandbox_prompt.contains("Available Skills");
@@ -206,45 +199,37 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     let customized_prompts = prompts.customized.clone();
 
     let researcher = Arc::new(callbacks.decorate(make_agent(
-        "researcher",
-        "联网检索与 GitHub 数据专家",
-        instruction_for(&prompts, "researcher"),
+        &RESEARCHER,
+        instruction_for(&prompts, RESEARCHER.name),
         researcher_tools,
-        12,
         observer.clone(),
         session_manager.clone(),
     )));
     let math = Arc::new(callbacks.decorate(make_agent(
-        "math",
-        "数学计算专家",
-        instruction_for(&prompts, "math"),
+        &MATH,
+        instruction_for(&prompts, MATH.name),
         math_tools,
-        6,
         observer.clone(),
         session_manager.clone(),
     )));
 
-    let mut coder_instructions = instruction_for(&prompts, "coder");
+    let mut coder_instructions = instruction_for(&prompts, CODER.name);
     if !sandbox_prompt.is_empty() {
         coder_instructions.push_str("\n\n");
         coder_instructions.push_str(&sandbox_prompt);
     }
     let coder = Arc::new(callbacks.decorate(make_agent(
-        "coder",
-        "代码执行与沙箱专家",
+        &CODER,
         coder_instructions,
         coder_tools,
-        12,
         observer.clone(),
         session_manager.clone(),
     )));
 
     let root = Arc::new(callbacks.decorate(make_agent(
-        "assistant",
-        "通用助手，负责理解任务并分派专家",
-        instruction_for(&prompts, "assistant"),
+        &ASSISTANT,
+        instruction_for(&prompts, ASSISTANT.name),
         available_tools,
-        24,
         observer.clone(),
         session_manager.clone(),
     )));
@@ -462,24 +447,18 @@ fn instruction_for(prompts: &ResolvedPrompts, agent_name: &str) -> String {
 /// `observer` 决定这次运行怎么被记录（默认是 `NullObserver`，什么都不记）。
 /// 同一个观测器实例共享给整棵 agent 树，所有 span 才落在同一棵树上。
 fn make_agent(
-    name: &str,
-    description: &str,
+    profile: &crate::app::profiles::AgentProfile,
     instructions: String,
     toolbox: ToolBox,
-    max_steps: usize,
     observer: crate::observation::SharedObserver,
     session_manager: Arc<dyn SessionManager>,
 ) -> Agent {
-    Agent::new(
-        GPT_6_LUNA_PRO_MODEL.to_owned(),
-        vec![instructions],
-        Arc::new(toolbox),
-    )
-    .with_name(name.to_owned())
-    .with_description(description.to_owned())
-    .with_max_steps(max_steps)
-    .with_observer(observer)
-    .with_session_manager(session_manager)
+    Agent::new(profile.model(), vec![instructions], Arc::new(toolbox))
+        .with_name(profile.name.to_owned())
+        .with_description(profile.description.to_owned())
+        .with_max_steps(profile.max_steps)
+        .with_observer(observer)
+        .with_session_manager(session_manager)
 }
 
 #[cfg(test)]
