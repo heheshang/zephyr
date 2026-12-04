@@ -82,8 +82,11 @@ pub fn generate_candidates(
         };
         let evidence: Vec<String> = failures.iter().map(|case| case.case_id.clone()).collect();
 
-        // 1. 提示词：把失败模式写成可执行指引。
-        let mut hints = Vec::new();
+        // 1. 提示词：按失败类型拆成三个独立候选，避免“一条坏提示
+        //    拖垮整个候选”。门槛可以只接受其中不伤回归的那个。
+        let mut tool_hints = Vec::new();
+        let mut chain_hints = Vec::new();
+        let mut answer_hints = Vec::new();
         for case_metrics in failures {
             if let Some(case) = case_by_id.get(case_metrics.case_id.as_str()) {
                 let missing: Vec<&String> = case
@@ -92,7 +95,7 @@ pub fn generate_candidates(
                     .filter(|tool| !case_metrics.tools_called.contains(tool))
                     .collect();
                 if !missing.is_empty() {
-                    hints.push(format!(
+                    tool_hints.push(format!(
                         "For tasks like '{}', explicitly call: {}.",
                         case.input,
                         missing
@@ -103,27 +106,36 @@ pub fn generate_candidates(
                     ));
                 }
                 if case_metrics.chain_score < 0.8 && !case.expected_tools.is_empty() {
-                    hints.push(format!(
+                    chain_hints.push(format!(
                         "Prefer this tool order when applicable: {}.",
                         case.expected_tools.join(" -> ")
                     ));
                 }
                 if case_metrics.answer_accuracy < 0.5 {
-                    hints.push(format!(
+                    answer_hints.push(format!(
                         "Before finishing '{}', verify the answer against the task requirements.",
                         case.input
                     ));
                 }
             }
         }
-        hints.sort();
-        hints.dedup();
-        if !hints.is_empty() {
+
+        for (label, hints) in [
+            ("工具", tool_hints),
+            ("链路", chain_hints),
+            ("答案", answer_hints),
+        ] {
+            let mut hints = hints;
+            hints.sort();
+            hints.dedup();
+            if hints.is_empty() {
+                continue;
+            }
             let mut genome = base.clone();
+            let mut added = 0;
             if let Some(target) = genome.agents.get_mut(agent) {
                 // 提示词会跨代累积：去重，并限制每代最多新增 5 条，
                 // 避免进化把 instructions 越堆越长。
-                let mut added = 0;
                 for hint in hints {
                     if added >= 5 {
                         break;
@@ -134,14 +146,15 @@ pub fn generate_candidates(
                     }
                 }
             }
-            let rationale = "根据失败用例补充工具/答案指引".to_owned();
-            candidates.push(finish(
-                genome,
-                base,
-                Dimension::Prompt,
-                rationale,
-                evidence.clone(),
-            ));
+            if added > 0 {
+                candidates.push(finish(
+                    genome,
+                    base,
+                    Dimension::Prompt,
+                    format!("根据失败用例补充{label}指引"),
+                    evidence.clone(),
+                ));
+            }
         }
 
         // 2. 工具策略：禁用"反复出现在失败用例、但从未被期望/从未在通过用例中
@@ -469,7 +482,14 @@ mod tests {
             case_metrics("c2", false, &["web_search"]),
         ]);
         let candidates = generate(cases, metrics);
-        assert!(candidates.iter().any(|c| c.dimension == Dimension::Prompt));
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|c| c.dimension == Dimension::Prompt)
+                .count(),
+            3,
+            "工具/链路/答案应各生成一个独立提示词候选"
+        );
         assert!(
             candidates
                 .iter()

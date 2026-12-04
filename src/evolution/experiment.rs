@@ -43,6 +43,10 @@ pub struct ExperimentConfig {
     pub blocked_tools: Vec<String>,
     /// 模型单价（每百万 token）：模型替换维度用它比较成本。
     pub model_prices: HashMap<String, (f64, f64)>,
+    /// 评估时统一覆盖 temperature（默认 0.0），降低 LLM 采样方差。
+    ///
+    /// 只覆盖未显式设置 temperature 的 agent；temperature 维度仍是可进化的。
+    pub temperature_override: Option<f32>,
 }
 
 impl Default for ExperimentConfig {
@@ -54,6 +58,7 @@ impl Default for ExperimentConfig {
             capture_outcome: true,
             blocked_tools: vec!["add_knowledge".to_owned()],
             model_prices: HashMap::new(),
+            temperature_override: Some(0.0),
         }
     }
 }
@@ -76,6 +81,13 @@ pub async fn evaluate_genome(
             }
             gene.tool_chain
                 .retain(|tool| !config.blocked_tools.contains(tool));
+        }
+    }
+    if let Some(temperature) = config.temperature_override {
+        for gene in experiment_genome.agents.values_mut() {
+            if gene.temperature.is_none() {
+                gene.temperature = Some(temperature);
+            }
         }
     }
     experiment_genome.validate(baseline)?;

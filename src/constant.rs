@@ -285,6 +285,9 @@ pub const EVOLUTION_MAX_CASES_ENV: &str = "ZEPHYR_EVOLUTION_MAX_CASES";
 /// 每轮最多评估多少个候选。
 pub const EVOLUTION_MAX_CANDIDATES_ENV: &str = "ZEPHYR_EVOLUTION_MAX_CANDIDATES";
 
+/// 评估时统一使用的 temperature（默认 0，降低采样方差）。
+pub const EVOLUTION_TEMPERATURE_ENV: &str = "ZEPHYR_EVOLUTION_TEMPERATURE";
+
 /// 回归用例文件（改进循环的证据来源之一）。
 ///
 /// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁

@@ -177,6 +177,29 @@ pub struct App {
     pub customized_prompts: Vec<String>,
 }
 
+/// 构造进化实验配置（自动调度与 `/evolve run` 共用）。
+///
+/// 所有成本/稳定性参数都从环境变量读取，避免两处写死不一致。
+pub fn evolution_experiment_config(model: &str) -> crate::evolution::ExperimentConfig {
+    let temperature = crate::env::env_f64(crate::constant::EVOLUTION_TEMPERATURE_ENV)
+        .map(|value| value.clamp(0.0, 2.0) as f32)
+        .unwrap_or(0.0);
+    crate::evolution::ExperimentConfig {
+        trials: crate::env::env_usize(crate::constant::EVOLUTION_TRIALS_ENV, 2).max(2),
+        judge_model: Some(model.to_owned()),
+        max_cases: Some(crate::env::env_usize(crate::constant::EVOLUTION_MAX_CASES_ENV, 6).max(2)),
+        capture_outcome: true,
+        blocked_tools: vec!["add_knowledge".to_owned()],
+        model_prices: HashMap::new(),
+        temperature_override: Some(temperature),
+    }
+}
+
+/// 每轮最多评估多少个候选。
+pub fn evolution_max_candidates() -> usize {
+    crate::env::env_usize(crate::constant::EVOLUTION_MAX_CANDIDATES_ENV, 4).max(1)
+}
+
 impl App {
     /// 回合结束后按节奏触发一次后台进化。
     pub fn schedule_evolution_if_due(&mut self) {
@@ -202,18 +225,8 @@ impl App {
             store: self.evolution_store.clone(),
             cases,
             registry: crate::evolution::load_registry(&self.model),
-            config: crate::evolution::ExperimentConfig {
-                trials: crate::env::env_usize(crate::constant::EVOLUTION_TRIALS_ENV, 2).max(2),
-                judge_model: Some(self.model.clone()),
-                max_cases: Some(
-                    crate::env::env_usize(crate::constant::EVOLUTION_MAX_CASES_ENV, 6).max(2),
-                ),
-                capture_outcome: true,
-                blocked_tools: vec!["add_knowledge".to_owned()],
-                model_prices: std::collections::HashMap::new(),
-            },
-            max_candidates: crate::env::env_usize(crate::constant::EVOLUTION_MAX_CANDIDATES_ENV, 4)
-                .max(1),
+            config: evolution_experiment_config(&self.model),
+            max_candidates: evolution_max_candidates(),
         };
 
         self.evolution_running.store(true, Ordering::SeqCst);
