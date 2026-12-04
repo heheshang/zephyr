@@ -133,6 +133,8 @@ cp .env.example .env
 | `ZEPHYR_EVOLUTION_TRIALS` | 每条用例试验次数 | 默认 `2`；越大越稳，成本越高 |
 | `ZEPHYR_EVOLUTION_MAX_CASES` | 每轮用例上限 | 默认 `6` |
 | `ZEPHYR_EVOLUTION_MAX_CANDIDATES` | 每轮候选上限 | 默认 `4` |
+| `ZEPHYR_EVOLUTION_GENERATIONS` | 多代搜索上限 | 默认 `1`；设为 `2+` 时逐代继续改进 |
+| `ZEPHYR_EVOLUTION_AUTO_ROLLBACK` | 自动回滚 | 默认 `1`；生效版本显著退化时回到父版本 |
 | `ZEPHYR_EVOLUTION_TEMPERATURE` | 评估温度 | 默认 `0.0`，并写入被提升的 genome |
 | `ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS` | 模型注册表 | JSON 文件或逗号分隔模型名；配置单价后成本参与门槛 |
 | `ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` | 采集层开关 | 默认都开；设 `0` 关闭 OTLP 导出 / JSONL 轨迹落盘                                                                                          |
@@ -1518,6 +1520,8 @@ cargo test --all-targets（跳过 3 个网络用例）
         │
         ▼
   LiveTree 原子热替换（下一回合/任务生效）
+        │
+        └─ 还有代数 → 以接受基因为起点继续下一轮
 ```
 
 **关键设计决策**：
@@ -1527,6 +1531,8 @@ cargo test --all-targets（跳过 3 个网络用例）
 - **提示去字面化**：提示不再嵌入 `case.input`，避免对单条用例过拟合。
 - **评估温度持久化**：候选 genome 写入评估时的 temperature，线上与评估一致。
 - **诊断落库**：`RunMetrics` 保存 `actual_output` 与 `judge_reason`，Judge 误判可事后定位。
+- **多代搜索与 Pareto**：每代以上一代接受的基因为起点；多个候选通过时只在 Pareto 前沿里挑综合质量最高者，避免单项刷分。
+- **自动回滚**：生效版本相对父版本在回归/回答/工具指标上显著退化时，自动回到父版本；只在样本口径一致时比较，阈值保守。
 - **代数单调**：候选代数取「全局最大代数 + 1」，回滚也生成新代数，历史只增不减。
 - **只激活生效版本**：`LiveTree` 维护不可变 baseline；REPL 每回合、A2A 每个任务取一次快照，任务中途不换版本。
 
@@ -1538,6 +1544,7 @@ cargo test --all-targets（跳过 3 个网络用例）
 | 2 | 候选靠其他用例提升，目标 capability 仍 0/3 | 新增目标用例守卫 | 拒绝假进化 |
 | 3 | 工具提示说「调用 calculator」，但 assistant 没有该工具 | 工具归属感知 + 强 transfer 规则 | capability 2/3，自动提升 |
 | 4 | 评估 temp=0 与生产不一致；Judge 要求回答复述 reflection | 温度持久化 + Judge 口径修正 + 诊断落库 | capability 3/3，最终 12/12 |
+| 5 | 单代贪心无法在全部通过后继续优化成本 | 多代搜索 + Pareto 选择 + 全绿成本候选 | 第 1 代 8/8 生效；第 2 代预算候选 8/8 但“不比基线更好”被拒 |
 
 最终基线：
 
@@ -1568,11 +1575,12 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 | 归属感知提示 + 去字面化 + 代数单调 | `1c37a80` |
 | 强化跨 agent 算术规则 | `99fc610` / `a525a11` |
 | 诊断落库 + 交集判定 + 温度持久化 | `8f695d4` |
+| 多代搜索 + Pareto + 自动回滚 | `e4daeb4` |
 
 ```text
 cargo fmt --check                          通过
 cargo clippy --all-targets -D warnings     零警告
-cargo test --lib                          23 条 evolution 测试通过
+cargo test --lib                          28 条 evolution 测试通过
 最终进化轮                                 12/12，capability 3/3
 ```
 
@@ -5784,6 +5792,8 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_EVOLUTION_TRIALS` | `2` | 每条用例回放次数；`pass^k` 需要 k 次全对 |
 | `ZEPHYR_EVOLUTION_MAX_CASES` | `6` | 每轮参与评估的用例上限 |
 | `ZEPHYR_EVOLUTION_MAX_CANDIDATES` | `4` | 每轮最多评估的候选数 |
+| `ZEPHYR_EVOLUTION_GENERATIONS` | `1` | 多代搜索上限；每代以上一代接受的基因为起点 |
+| `ZEPHYR_EVOLUTION_AUTO_ROLLBACK` | `1` | 生效版本相对父版本显著退化时自动回滚 |
 | `ZEPHYR_EVOLUTION_TEMPERATURE` | `0.0` | 评估温度；会写入被提升的 genome，保证线上一致 |
 | `ZEPHYR_MODEL_REGISTRY` | 未设置 | 模型注册表 JSON（含单价）；未配置时成本为 `null` |
 | `ZEPHYR_EVOLUTION_MODELS` | 内置 Qwen 备选 | 逗号分隔的候选模型名 |
@@ -6114,6 +6124,7 @@ cargo run --bin gaia               # GAIA 评测
 | 模型注册表未内置价格，成本参与门槛需要手工配置单价                     | 提供默认价格表或从网关账单拉取                                    |
 | 热替换只覆盖 genome 中的维度；新增工具/agent 拓扑仍需重启              | 把工具注册表与拓扑也纳入可版本化配置                              |
 | 目标守卫目前只要求 capability 用例改善，exploratory 失败不驱动进化     | 按 tier/权重配置目标集合                                          |
+| 自动回滚只在样本口径一致且退化超过保守阈值时触发                       | 引入更稳定的监控样本与在线漂移检测                                |
 | 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
 | `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
 | 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                         | 引入可持久化工作区卷                                              |
