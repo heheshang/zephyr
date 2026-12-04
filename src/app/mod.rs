@@ -48,6 +48,7 @@ pub mod improve_runner;
 pub mod input;
 pub mod prompts;
 pub mod render;
+pub mod runner;
 pub mod turn;
 
 use std::{collections::HashMap, sync::Arc};

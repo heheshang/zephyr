@@ -118,6 +118,11 @@
   - 规则检索**不用 sqlite-vec 的 ANN**（近似排序不保证精确，会漏掉卡在阈值边界的那条）；规则数有上限，全量算余弦成本可忽略。
   - 规则按 `agent_name` 分桶；库文件 `.zephyr/strategy.db`（与 `memory.db` 同目录不同文件）。
   - `created_at` 用**毫秒**精度——秒级精度下同一批规则时间戳相同，淘汰顺序变不确定（测试 `the_oldest_rule_is_evicted_first` 抓过这个）。
+- **提示词热替换**（`src/agent/tree.rs` 的 `derive_tree` + `src/app/runner.rs` 的 `run_with_instructions`）：
+  - `derive_tree` **递归**派生子节点，让父节点指向**派生后的副本**。只派生一个节点会让 coordinator 仍指向旧 agent，转移调用跑到旧提示词上——**静默失效**。
+  - 变量隔离：工具箱、观察器、callbacks 都是**同一份**（callbacks 逐个复制时共享同一个 `Arc` 实例）——否则差异会混入 callback 的行为变化，归因失效。
+  - `run_with_instructions`（通用，可换**任意多个** agent）与 `ReplayRunner`（判定专用，只换一个 agent）分工不同。
+  - **基线也走派生路径**（`run_baseline`，overrides 为空）——保证基线与候选除了 instructions 以外完全一致；否则差异里会混入「非 prompt 因素」。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。

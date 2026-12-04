@@ -307,7 +307,24 @@ badcase 语料与评测集，本仓库没有。当前做到的是**机制层可�
 
 ## 三、改造建议（按 ROI 排序）
 
-### 建议 0：先明确「改什么」——把 Harness 拆成可编辑目标
+### 总览：10 条建议的完成状态
+
+| 编号 | 建议                                   | 状态 | 核心落地                                    |
+| ---- | -------------------------------------- | ---- | ------------------------------------------- |
+| 0    | 把 Harness 拆成可编辑目标              | ✅   | `TargetKind` + `EditableTarget`（选 τ1）    |
+| 1    | 建立 `src/improve/` 编排层             | ✅   | 14 个模块 + 循环编排                        |
+| 2    | `ImprovementStore` 版本化继承载体      | ✅   | `proposals` / `evaluations` / `active_versions` |
+| 3    | Proposal 必须带证据                    | ✅   | `evidence_refs` 为空直接拒绝               |
+| 4    | Feedback 复用双投影                    | ✅   | Rust 只跑不判，判定交给 `eval/` 同一份     |
+| 5    | instructions 可热替换                  | ✅   | `derive_tree` + `run_with_instructions`     |
+| 6    | Optimization 三态 + 一键回滚           | ✅   | `Verdict` 三态 + `rollback_to` + CLI      |
+| 7    | `ReflectionTool` 接进控制流            | ✅   | `need_replan` 真正触发重规划               |
+| 8    | 记忆升级为策略规则（Expel）            | ✅   | `StrategyRule` + 四态冲突处理 + TTL        |
+| 9    | 回归集升级为评测数据系统               | ✅   | tier 分层 + 课程排序 + badcase 回流        |
+
+**总计：10/10 完成。** 每一节末尾都有「验收」小节，列出对应的测试。
+
+### 建议 0：先明确「改什么」——把 Harness 拆成可编辑目标 ✅ 已实现（选 τ1）
 
 RSI 的第一步是**选定可编辑目标**。本项目的 Harness 有四个天然切面，建议**先只做一个**，验证整条链路：
 
@@ -334,9 +351,36 @@ RSI 的第一步是**选定可编辑目标**。本项目的 Harness 有四个天
 
 关键约束：**`prompts.rs` 保留为 fallback**（文件缺失时用内置常量），不让 prompt 缺失导致 agent 起不来——这与仓库现有的「可选能力失败只 warning」风格一致。
 
+#### 实现（选 τ1 提示词）
+
+**选 τ1 的理由**：预期收益最高、风险最低（prompt 不改代码逻辑），
+且 PromptBreeder / APE / ProTeGi 已证明路径成熟。
+
+落地：
+
+| 位置 | 内容 |
+|------|------|
+| `src/improve/target.rs` | `TargetKind`（**闭集**——只有 `Prompt`）+ `EditableTarget`（`kind` + `key`）+ `Candidate`（content / rationale / **evidence_refs** / parent_version） |
+| `src/improve/prompt_store.rs` | `.zephyr/prompts/` 磁盘提示词目录 + `resolve_prompts()`（默认值 → 磁盘 → 生效版本，后者优先级更高） |
+| `src/app/prompts.rs` | 保留为 **fallback**（文件缺失时用内置常量） |
+
+**为什么 `TargetKind` 是闭集**：新增种类必须同时想清楚它的"内容"怎么表示、
+"生效"怎么做。RSI 的每一步改动都要可回滚，而"可回滚"的前提是
+"改了什么"是明确的。
+
+**为什么 `evidence_refs` 为空的候选会被拒绝**：没有证据的候选
+一定是噪音，产出它只是浪费一次 LLM 调用。
+
+#### 验收
+
+- `TargetKind` 是闭集，`from_str` 只认 `"prompt"` ✅（`src/improve/target.rs` 5 条测试）
+- `EditableTarget::prompt(key)` 定位到具体 agent 的提示词 ✅
+- `Candidate` 带 `evidence_refs`，为空时被 `validate` 拒绝 ✅
+- 提示词解析顺序：默认值 → 磁盘 → 生效版本 ✅（`tests/rsi_cycle.rs`）
+
 ---
 
-### 建议 1：建立 `src/improve/` —— RSI 循环的编排层（核心）
+### 建议 1：建立 `src/improve/` —— RSI 循环的编排层（核心） ✅ 已实现
 
 这是**最重要的一条**。当前 `src/` 下没有一处是"改进器"，RSI 无从谈起。
 
@@ -353,7 +397,48 @@ src/improve/
 └── store.rs        # 持久化（SQLite）
 ```
 
-### 建议 2：`ImprovementStore` —— 显式、可重载、可版本化、可追溯的继承载体
+#### 实际落地（文件名按职责微调）
+
+```
+src/improve/
+├── mod.rs              # 模块导出 + 状态机入口
+├── target.rs           # 建议 0：可编辑目标 τ
+├── proposal.rs         # 建议 3：候选生成（必须带证据）
+├── feedback.rs         # 建议 4：执行 + 取证
+├── replay.rs           # 回放评估（见下方「第二期的致命缺陷」）
+├── store.rs            # 建议 2：版本化继承载体
+├── gate.rs             # 建议 6：Promotion 门槛
+├── cycle.rs            # 改进循环编排（Proposal → Feedback → Optimization）
+├── meta.rs             # 建议 L4：改进机制自身可改进
+├── meta_cycle.rs       # L4 的元循环
+├── meta_store.rs       # L4 的元状态
+├── evidence.rs         # 证据加载（含 tier 分层与领域可插拔源）
+└── prompt_store.rs     # 提示词三层解析
+```
+
+**为什么多了 `replay.rs`**：第二期的 `FeedbackRunner` 把**历史失败轨迹**
+交给判定器重新判定。但历史轨迹里的工具调用是**已经发生的事实**——
+重新判定它，结果与候选提示词**完全无关**：
+
+```text
+  候选 = 完全无关的提示词   → passed=false
+  候选 = 另一个候选         → passed=false
+  候选 = 严格遵循原提示词     → passed=false
+```
+
+那时的判定器是一盏**永远亮的红灯**——它无法区分"好候选"与"坏候选"，
+因此第二期的 Feedback 阶段**实际上没有起到筛选作用**。
+
+正确做法是**用它跑一遍**（`replay.rs`），拿**新**轨迹去判定。
+判定器本身**不需要改**——它一直是对的，错的是喂给它的东西。
+
+#### 验收
+
+- 循环编排完整：提案 → 验证 → 落地 → 可回滚 ✅（`tests/rsi_cycle.rs` 27 条）
+- 回放产出**新轨迹**而非重判历史 ✅（`src/improve/replay.rs` 4 条测试）
+- 判定口径**只有一份**（Rust 侧只跑不判，判定交给 `eval/` 的同一个脚本）✅
+
+### 建议 2：`ImprovementStore` —— 显式、可重载、可版本化、可追溯的继承载体 ✅ 已实现
 
 阿里综述点名这是 RSI 的**基础设施前提**（"Observable, scalable, and modifiable training and inference infrastructure"）。RSI 综述也强调继承状态必须 _"explicit, reloadable, versioned, and traceable"_。
 
@@ -396,7 +481,36 @@ CREATE TABLE active_versions (
 
 **这张表就是 RSI 的「继承」实体**。没有它，改进只是"改了提示词文件"，有它，改进才是"可版本化的状态继承"。
 
-### 建议 3：Proposal —— 让 LLM 生成候选改动，但**必须带证据**
+#### 实现
+
+`src/improve/store.rs` —— 三张表与上表**逐字一致**（外加 `evidence_refs` JSON 列）。
+
+```text
+  proposals ────────▶ evaluations ────────▶ active_versions
+      │                     │                      │
+      │                     │                      └─ 当前生效版本（继承状态）
+      │                     └─ 评估证据（可重载）
+      └─ 候选改动（带 provenance：parent_version）
+```
+
+**`active_versions` 是「继承」实体**——它记录"当前生效的是哪个候选的第几版"。
+
+**关键：`promote` 与 `rollback_to` 都在这张表上操作**，
+所以回滚不是"重新改一遍提示词"，而是"把指针移回去"——
+一步到位，且版本号连续（见建议 6）。
+
+**provenance 的载体是 `parent_version`**：候选从哪个版本改的。
+没有它，"递归进展"无从判定——那只是随机游走。
+
+#### 验收
+
+- 三张表建表语句与设计一致 ✅（`src/improve/store.rs` 8 条测试）
+- `promote` 设置生效版本并**递增**版本号 ✅
+- `rollback_to` 把生效版本指回旧候选 ✅
+- 提案带 `evidence_refs`（provenance 可追溯）✅
+- 评估记录落进 `evaluations` ✅（`tests/rsi_cycle.rs`）
+
+### 建议 3：Proposal —— 让 LLM 生成候选改动，但**必须带证据** ✅ 已实现
 
 不要做一个"让 LLM 随便改提示词"的功能，那会产出垃圾。正确的做法（对齐 ProTeGi / Expel）：
 
@@ -416,7 +530,34 @@ pub struct Proposal {
 
 仓库里 `eval/badcase_to_regression.py` 已经存在，正好是 badcase → 回归用例的桥，可以直接复用它的产物作为 Proposal 的输入。
 
-### 建议 4：Feedback —— 复用现有的双投影，不重造轮子
+#### 实现
+
+`src/improve/proposal.rs` —— `ProposalGenerator`：
+
+| 约束 | 落地 |
+|------|------|
+| `evidence_refs` 为空 → **拒绝** | `ProposalError::NoEvidence` |
+| 证据必须带 `agent_name` | `ProposalError::MissingAgentName` |
+| 被改进的 agent 由证据决定 | 从证据的 `agent_name` 推导，不手工指定 |
+
+**为什么"没有证据就不产出"**：没有证据的提案一定是噪音，
+产出它只是浪费一次 LLM 调用。综述原话：
+_"the transition is from generating better candidates to accumulating credible evidence"_。
+
+**为什么 agent 名从证据推导**：提示词是**按 agent 分**的，
+改 A 的提示词修不了 B 的错。手工指定 agent 会引入归因错误——
+那比不产出更糟。
+
+**证据来源可插拔**（见 L5 一节）：`EvidenceSource` 让提案者能吃别的领域的证据。
+
+#### 验收
+
+- 无证据 → 报错不产出 ✅（`src/improve/proposal.rs` 3 条测试）
+- 证据无 `agent_name` → 报错 ✅
+- agent 名从证据推导 ✅
+- 提案提示词要求引用 `evidence_refs` ✅
+
+### 建议 4：Feedback —— 复用现有的双投影，不重造轮子 ✅ 已实现
 
 **这是本项目最大的优势所在**。`src/eval/` 已经把「同一份事实的两种投影」做对了：
 
@@ -448,7 +589,48 @@ Feedback 阶段要做的事**只是编排**，不需要新造评测：
 
 这引出一个具体改造：
 
-### 建议 5：`Agent` 的 instructions 从「构造期固定」变为「可热替换」
+#### 实现
+
+`src/improve/feedback.rs` —— `FeedbackRunner`：
+
+| 阶段 | 落地 |
+|------|------|
+| 1. 冻结基线 | `active_versions` 当前内容 |
+| 2. 装载候选 | 派生候选树（见建议 5） |
+| 3. 取证 | 跑回归集 → 产出**新轨迹**（`replay.rs`） |
+| 4. 产出评估行 | 写进 `evaluations`（含 `baseline_value` 对比） |
+
+**关键：Rust 侧不判定，只负责跑与收集。**
+
+判定逻辑**只在 `eval/` 里有一份**（`deterministic_metrics.py`）。
+Rust 侧若另写一套，两边就会漂移——CI 用一套口径，
+改进循环用另一套口径，于是"改进门禁说通过了，CI 说失败了"。
+
+依赖方向：
+
+```text
+  src/improve/feedback.rs  ──▶  启动 python eval/ 脚本
+        │                          ▲
+        └── 不 import 任何判定逻辑 ──┘
+```
+
+`src/improve/` 对 `eval/` 是**调用方**，不是依赖方。
+采集层（`src/eval/`）保持"薄而稳定"——它不知道谁在消费它的产物。
+
+**`replay.rs` 修的是第二期的致命缺陷**：那时把**历史失败轨迹**
+交给判定器重新判定，而历史轨迹里的工具调用是**已经发生的事实**——
+重判它，结果与候选提示词**完全无关**（永远 `passed=false`）。
+判定器一直是对的，错的是喂给它的东西。
+
+#### 验收
+
+- Rust 侧**不 import** 任何判定逻辑 ✅（`src/improve/feedback.rs` 4 条测试）
+- 回放产出**新轨迹**（新工具调用、新输出）✅
+- 判定结果来自 `eval/` 脚本的 JSON 输出 ✅
+- 评估记录带 `baseline_value` 对比 ✅
+- **不绕过 `src/eval/` 自己埋点** ✅（这是「必须避开的陷阱 3」）
+
+### 建议 5：`Agent` 的 instructions 从「构造期固定」变为「可热替换」 ✅ 已实现
 
 当前 `Agent` 的 `instructions` 是构造时传入的 `Vec<String>`，且字段全私有（这是阶段 ㉑ 有意的封装决策，**不要破坏它**）。解法不是把字段改回 `pub`，而是**在 runner 层做替换**：
 
@@ -481,7 +663,55 @@ impl Agent {
 
 > ⚠️ 注意 `src/agent/tree.rs` 的父子引用用的是 `Weak<Agent>` + `OnceLock`。派生副本会**断开父子关系**——所以热替换版必须是**整棵树一起派生**，不能只派生一个节点。这是一个实现时容易踩的坑。
 
-### 建议 6：Optimization —— 接受 / 拒绝 / 回滚三态，且回滚必须能一键执行
+#### 实现
+
+三层落地：
+
+| 层 | 位置 | 职责 |
+|----|------|------|
+| 派生副本 | `src/agent/model.rs` 的 `Agent::with_instructions` | 单个 agent 的不可变派生 |
+| **整树派生** | `src/agent/tree.rs` 的 `derive_tree` | 递归派生，保持父子关系 |
+| **通用入口** | `src/app/runner.rs` 的 `run_with_instructions` | 在指定提示词版本下跑一次 |
+
+**`derive_tree` 是关键**——它递归派生子节点，让父节点指向**派生后的副本**，
+而不是原来的。只派生一个节点会让 coordinator 仍指向旧 agent，
+转移调用跑到旧提示词上——**静默失效**。
+
+**变量隔离**：`derive_tree` 复制除 instructions 外的全部配置，
+但 **callbacks 逐个复制时共享同一个 `Arc` 实例**——候选与基线共用同一套 callback，
+否则差异会混入 callback 的行为变化。
+
+#### `run_with_instructions` 与 `ReplayRunner` 的分工
+
+两者都做「换提示词再跑」，但用途不同：
+
+| | `ReplayRunner` | `run_with_instructions` |
+|---|---|---|
+| 换几个 agent | **一个** | **任意多个** |
+| 输入来源 | `Evidence.input` | 任意字符串 |
+| 输出 | `ReplayResult`（判定器形状） | `RunOutcome`（原始结果） |
+| 用途 | 判定候选提示词好坏 | **多 agent 的整体对比** |
+
+`ReplayRunner` 是**判定专用**的窄接口；`run_with_instructions` 是**通用**的——
+想用候选提示词跑一次看看会怎样、不想引入判定语义时用它。
+
+**基线也走派生路径**（`run_baseline`，overrides 为空）——
+保证基线与候选**除了 instructions 以外完全一致**。
+若基线走原树、候选走派生树，两者在 callbacks 注册顺序等细节上可能有差异，
+那会让差异里混入"非 prompt 因素"。
+
+#### 验收
+
+`tests/prompt_overrides.rs`（6 条）：
+
+- 派生树的**父子关系没断**（子 agent 的 parent 指向派生副本）✅
+- **工具箱是共享的同一份**（`Arc::ptr_eq`）✅
+- **基线不被派生修改**（候选与基线能并存）✅
+- 空 overrides 产出等价树 ✅
+- **可同时替换多个 agent** ✅
+- 两边看到同样的工具 ✅
+
+### 建议 6：Optimization —— 接受 / 拒绝 / 回滚三态，且回滚必须能一键执行 ✅ 已实现
 
 ```rust
 pub enum Verdict {
@@ -498,6 +728,52 @@ pub enum Verdict {
 - 至少在 N 个 badcase 上有**净改善**。
 
 **Rollback 必须是一等公民**。`active_versions` 表的设计让回滚 = 把 `version` 指回旧版本 + 在 `evaluations` 里记一笔 `verdict=rollback`。阿里综述把 "rollback versions, safety alerts, incident logs, and human review" 列为递归自修改下的必要安全设施——本项目应该把 rollback 做成**一条命令**，而不是一次手工改文件。
+
+#### 实现
+
+`src/improve/gate.rs` —— `PromotionGate` + `Verdict`：
+
+```rust
+pub enum Verdict {
+    Accept,             // 提升为 active
+    Reject,             // 丢弃
+    NeedsMoreEvidence,  // 证据不足（pass^k 样本不够）
+}
+```
+
+**判定顺序**（`src/improve/gate.rs`）：
+
+1. 候选引入**退化** → `Reject`；
+2. 候选**无修复**（持平）→ `Reject`；
+3. `pass^k` 样本不够 → `NeedsMoreEvidence`；
+4. 否则 → `Accept`。
+
+**回滚**：`ImprovementStore::rollback_to(proposal_id)` 把 `active_versions`
+的指针移回旧候选，**版本号连续**（不是"重新改一遍提示词"）。
+
+CLI 入口（`src/app/improve_cli.rs`）：
+
+```text
+  propose <agent>   生成提案
+  list <agent>      列出提案与生效版本
+  show <id>         展示提案详情
+  promote <id>      提升为生效版本
+  rollback <agent>  回滚到上一版
+```
+
+**回滚在无上一版时**会**明确报错**而非静默失败——
+静默失败是最糟的一种：用户以为回滚了，实际没有。
+
+#### 验收
+
+- 三态判定可区分 ✅（`src/improve/gate.rs` 4 条测试）
+- **退化 → Reject** ✅
+- **持平 → Reject** ✅
+- **样本不够 → NeedsMoreEvidence** ✅
+- **Rust 侧判定与 Python 侧一致** ✅（`the_rust_promotion_gate_agrees_with_the_python_one`）
+- 回滚把生效版本指回旧候选 ✅（`src/improve/store.rs`）
+- 无上一版时回滚**明确报错** ✅（`tests/rsi_cycle.rs`）
+- CLI 全流程可跑 ✅（`tests/rsi_cycle.rs` 27 条）
 
 ### 建议 7：把 `ReflectionTool` 接进控制流 ✅ 已实现
 
