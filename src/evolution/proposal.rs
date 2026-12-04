@@ -53,6 +53,9 @@ pub const DEFAULT_PROPOSAL_TEMPLATE: &str = r#"You are improving the system inst
 ## Current instructions
 {instructions}
 
+## Team tools
+{tools}
+
 ## Failing cases
 {evidence}
 
@@ -72,6 +75,9 @@ pub const STRICT_PROPOSAL_TEMPLATE: &str = r#"You are improving the system instr
 ## Current instructions
 {instructions}
 
+## Team tools
+{tools}
+
 ## Failing cases
 {evidence}
 
@@ -81,6 +87,7 @@ Rules must be general and testable; do not copy numbers, inputs, or outputs from
 Do not duplicate any existing instruction.
 Cite the case ids you used in evidence_refs. The rationale MUST literally contain at least one cited case id.
 Prefer a minimal set of rules; fewer, sharper rules beat many vague ones.
+If a required tool is owned by another agent, the rule MUST say to transfer to that agent and MUST override any default "do not transfer tasks you can do yourself" policy.
 Return JSON only."#;
 
 /// 渲染提案模板。
@@ -88,11 +95,13 @@ pub fn render_proposal_prompt(
     template: &str,
     agent: &str,
     instructions: &[String],
+    tools: &str,
     evidence: &str,
 ) -> String {
     template
         .replace("{agent}", agent)
         .replace("{instructions}", &instructions.join("\n\n"))
+        .replace("{tools}", tools)
         .replace("{evidence}", evidence)
         .replace("{max_rules}", &MAX_RULES.to_string())
 }
@@ -180,6 +189,22 @@ pub async fn propose_prompt_candidate(
     let gene = base.agents.get(agent)?;
     let allowed_refs: HashSet<String> = failures.iter().map(|run| run.case_id.clone()).collect();
 
+    let team_tools = base
+        .agents
+        .iter()
+        .map(|(name, gene)| {
+            format!(
+                "- {name}: {}",
+                gene.available_tools
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
     let mut evidence = String::new();
     for run in failures.iter().take(6) {
         let case = case_by_id.get(run.case_id.as_str());
@@ -201,6 +226,7 @@ pub async fn propose_prompt_candidate(
         template.unwrap_or(DEFAULT_PROPOSAL_TEMPLATE),
         agent,
         &gene.instructions,
+        &team_tools,
         &evidence,
     );
 
