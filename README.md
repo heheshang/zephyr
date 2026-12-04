@@ -62,6 +62,7 @@ AI Agent framework in Rust.
 | 进化持久化   | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段 | `src/evolution/store.rs` |
 | 成本维度     | 上下文阈值 / 压缩开关 / 记忆 top_k / 工具结果压缩与硬截断 | `src/session/cost.rs`、`src/evolution/genome.rs` |
 | token 明细   | 指令 / 记忆 / 策略 / 历史 / 工具调用 / 工具结果 / 工具 schema | `src/execution.rs`、`src/eval/jsonl.rs` |
+| LLM 提案     | 用失败证据（真实回答 + Judge 理由）生成带引用的候选规则；拒绝幻觉引用 | `src/evolution/proposal.rs` |
 | 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排** | `src/knowledge/`                                                     |
 | 检索评估     | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                    | `src/knowledge/rerank.rs`                                            |
 | 知识库工具   | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                | `src/tool/knowledge_tool.rs`                                         |
@@ -137,6 +138,7 @@ cp .env.example .env
 | `ZEPHYR_EVOLUTION_MAX_CANDIDATES` | 每轮候选上限 | 默认 `4` |
 | `ZEPHYR_EVOLUTION_GENERATIONS` | 多代搜索上限 | 默认 `1`；设为 `2+` 时逐代继续改进 |
 | `ZEPHYR_EVOLUTION_AUTO_ROLLBACK` | 自动回滚 | 默认 `1`；生效版本显著退化时回到父版本 |
+| `ZEPHYR_EVOLUTION_LLM_PROPOSALS` | LLM 提案 | 默认 `1`；每代用失败证据生成一个额外提示词候选 |
 | `ZEPHYR_EVOLUTION_TEMPERATURE` | 评估温度 | 默认 `0.0`，并写入被提升的 genome |
 | `ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS` | 模型注册表 | JSON 文件或逗号分隔模型名；配置单价后成本参与门槛 |
 | `ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` | 采集层开关 | 默认都开；设 `0` 关闭 OTLP 导出 / JSONL 轨迹落盘                                                                                          |
@@ -1537,7 +1539,8 @@ cargo test --all-targets（跳过 3 个网络用例）
 - **自动回滚**：生效版本相对父版本在回归/回答/工具指标上显著退化时，自动回到父版本；只在样本口径一致时比较，阈值保守。
 - **成本维度**：`CostConfig` 随 genome 生效（上下文阈值、压缩开关、记忆 top_k、工具结果压缩/硬截断），回调在运行时读取；全绿后仍可继续做成本优化。
 - **token 结构归因**：`TokenBreakdown` 记录 instructions / memory / strategy / history / tool_calls / tool_results / tool_schema，落 JSONL 与进化数据库；实测 tool_schema 约占 71%。
-- **延迟收益用中位数判定**：p95 在 8 次样本下几乎等于最大值，一次网络抖动就能制造 70% 的假收益；p95 只作为上限守卫。
+- **延迟判定用中位数**：p95 在 8 次样本下几乎等于最大值，一次网络抖动就能制造 70% 的假收益；延迟守卫与收益都用中位数，p95 只保留 60s 绝对异常上限。
+- **LLM 提案**：把失败证据（输入、实际工具、最终回答、Judge 理由）交给 LLM 生成带引用的规则；Rust 侧拒绝幻觉引用、空规则与超长规则，候选仍由回放与门槛决定。
 - **代数单调**：候选代数取「全局最大代数 + 1」，回滚也生成新代数，历史只增不减。
 - **只激活生效版本**：`LiveTree` 维护不可变 baseline；REPL 每回合、A2A 每个任务取一次快照，任务中途不换版本。
 
@@ -1552,6 +1555,7 @@ cargo test --all-targets（跳过 3 个网络用例）
 | 5 | 单代贪心无法在全部通过后继续优化成本 | 多代搜索 + Pareto 选择 + 全绿成本候选 | 第 1 代 8/8 生效；第 2 代预算候选 8/8 但“不比基线更好”被拒 |
 | 6 | 只调 max_tokens 对 4k 上下文几乎无效 | 新增上下文阈值 / 压缩 / 记忆 top_k / 工具结果硬截断 | 5 个成本候选全部 8/8，但 token 仅 4124–4155（基线 4147），无一项达 20% 改善 |
 | 7 | token 到底花在哪不清楚；p95 异常导致假提升 | 新增 token 结构归因；延迟收益改用中位数 | tool_schema 占 70.8%；compaction 假提升被回滚，重跑后正确拒绝 |
+| 8 | 固定模板无法提出新假设；p95 上限仍会误杀好候选 | LLM 基于失败证据提案；延迟守卫也改用中位数 | 提案通过引用校验并被回放，但未修好 capability，门槛拒绝；好候选不再被 44.8s 异常误杀 |
 
 最终基线：
 
@@ -1585,11 +1589,12 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 | 多代搜索 + Pareto + 自动回滚 | `e4daeb4` |
 | 成本维度与工具结果截断 | `f08eb5d` |
 | token 结构 + 中位数延迟门槛 | `aa55eaf` |
+| LLM 提示词提案 + 中位延迟守卫 | `25fe974` |
 
 ```text
 cargo fmt --check                          通过
 cargo clippy --all-targets -D warnings     零警告
-cargo test --lib                          30 条 evolution 测试通过
+cargo test --lib                          34 条 evolution 测试通过
 最终进化轮                                 12/12，capability 3/3
 ```
 
@@ -2759,6 +2764,7 @@ pub trait AgentObserver: Send + Sync {
 | `store.rs` | `.zephyr/evolution.db`：genomes / evaluations / activations / state；落 `actual_output` / `judge_reason` |
 | `cycle.rs` | 证据 → 候选 → 回放 → 判定 → 自动生效的编排 |
 | `registry.rs` | 模型注册表（`ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS`） |
+| `proposal.rs` | LLM 基于失败证据提出带引用的规则；校验幻觉引用/长度/理由提及 |
 | `../session/cost.rs` | `CostConfig`：上下文阈值 / 压缩 / 记忆 top_k / 工具结果压缩与硬截断，随 genome 注入 `Session.state` |
 | `../execution.rs` | `TokenBreakdown`：每次请求的 token 结构，随轨迹落库 |
 
@@ -5805,6 +5811,7 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_EVOLUTION_MAX_CANDIDATES` | `4` | 每轮最多评估的候选数 |
 | `ZEPHYR_EVOLUTION_GENERATIONS` | `1` | 多代搜索上限；每代以上一代接受的基因为起点 |
 | `ZEPHYR_EVOLUTION_AUTO_ROLLBACK` | `1` | 生效版本相对父版本显著退化时自动回滚 |
+| `ZEPHYR_EVOLUTION_LLM_PROPOSALS` | `1` | 每代用失败证据生成一个额外提示词候选 |
 | `ZEPHYR_EVOLUTION_TEMPERATURE` | `0.0` | 评估温度；会写入被提升的 genome，保证线上一致 |
 | `ZEPHYR_MODEL_REGISTRY` | 未设置 | 模型注册表 JSON（含单价）；未配置时成本为 `null` |
 | `ZEPHYR_EVOLUTION_MODELS` | 内置 Qwen 备选 | 逗号分隔的候选模型名 |
@@ -6138,6 +6145,7 @@ cargo run --bin gaia               # GAIA 评测
 | 目标守卫目前只要求 capability 用例改善，exploratory 失败不驱动进化     | 按 tier/权重配置目标集合                                          |
 | 自动回滚只在样本口径一致且退化超过保守阈值时触发                       | 引入更稳定的监控样本与在线漂移检测                                |
 | 当前用例的上下文约 3.4k token，其中工具 schema 占 70.8%                | 按需工具披露 / 精简工具描述 / 把低频工具移出 assistant              |
+| LLM 提案可能通过证据校验但实际无效                                     | 由回放与目标守卫拒绝；可增加提案规则的真实性/可执行性约束          |
 | 当前用例的上下文低于压缩/摘要阈值，压缩类成本杠杆难以触发              | 增加长上下文用例，或按实际请求大小动态设定阈值                    |
 | 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
 | `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
