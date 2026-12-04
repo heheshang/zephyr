@@ -208,6 +208,9 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
     if subcommand == Some("rollback") {
         return rollback_evolution(app);
     }
+    if subcommand == Some("meta") {
+        return run_meta_evolution(app).await;
+    }
     if subcommand != Some("run") {
         return print_evolution_status(app);
     }
@@ -241,6 +244,8 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         max_generations: crate::app::evolution_max_generations(),
         auto_rollback: crate::app::evolution_auto_rollback(),
         llm_proposals: crate::app::evolution_llm_proposals(),
+        proposal_template: None,
+        activate: true,
     };
 
     println!("== 进化循环开始 ==");
@@ -298,6 +303,45 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
             app.agents = snapshot.agents.clone();
         }
         None => println!("本轮没有候选通过门槛，保持当前版本。"),
+    }
+    Ok(())
+}
+
+async fn run_meta_evolution(app: &mut App) -> anyhow::Result<()> {
+    let Some(store) = &app.evolution_store else {
+        println!("进化仓库不可用，无法做元改进。");
+        return Ok(());
+    };
+    let cases = crate::evolution::load_default_cases()?;
+    if cases.is_empty() {
+        println!("没有可用的进化用例。");
+        return Ok(());
+    }
+
+    println!("== 元改进开始 ==");
+    println!("每个模板会跑一轮普通进化探针（不激活线上版本）。");
+    let meta = crate::evolution::MetaCycle {
+        baseline: app.live.baseline(),
+        live: app.live.clone(),
+        store: store.clone(),
+        cases,
+        registry: crate::evolution::load_registry(&app.model),
+        config: crate::app::evolution_experiment_config(&app.model),
+    };
+    let outcome = meta.run().await?;
+
+    println!(
+        "基线模板：最佳被接受质量 {:?}",
+        outcome.baseline.best_accepted_quality
+    );
+    println!(
+        "候选模板：最佳被接受质量 {:?}",
+        outcome.candidate.best_accepted_quality
+    );
+    if outcome.activated {
+        println!("已激活候选提案模板；下一轮 /evolve run 使用新模板。");
+    } else {
+        println!("候选模板没有显著更好，保持当前模板。");
     }
     Ok(())
 }

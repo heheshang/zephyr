@@ -40,9 +40,62 @@ pub struct PromptProposal {
 /// 最多允许追加多少条规则。
 pub const MAX_RULES: usize = 3;
 /// 每条规则的最大字符数。
-pub const MAX_RULE_CHARS: usize = 300;
+pub const MAX_RULE_CHARS: usize = 500;
 /// 全部规则的总字符上限。
-pub const MAX_TOTAL_RULE_CHARS: usize = 800;
+pub const MAX_TOTAL_RULE_CHARS: usize = 1_200;
+
+/// 默认的提案模板。元改进只允许改这份文本。
+pub const DEFAULT_PROPOSAL_TEMPLATE: &str = r#"You are improving the system instructions of one AI agent based on real failures.
+
+## Agent
+{agent}
+
+## Current instructions
+{instructions}
+
+## Failing cases
+{evidence}
+
+## Task
+Propose at most {max_rules} short, general rules to append to the current instructions.
+Rules must address the observed failure modes. Do not quote specific test inputs verbatim.
+Cite the case ids you used in evidence_refs. The rationale MUST literally contain at least one of the cited case ids, for example: "capability:reflect-before-calc failed because...".
+Do not propose rules that would break unrelated successful behavior.
+Return JSON only."#;
+
+/// 元改进的候选模板：更强调规则的形状、可测试性与去重。
+pub const STRICT_PROPOSAL_TEMPLATE: &str = r#"You are improving the system instructions of one AI agent based on real failures.
+
+## Agent
+{agent}
+
+## Current instructions
+{instructions}
+
+## Failing cases
+{evidence}
+
+## Task
+Propose at most {max_rules} rules. Each rule MUST use the shape "When <condition>, do <action>."
+Rules must be general and testable; do not copy numbers, inputs, or outputs from the failing cases.
+Do not duplicate any existing instruction.
+Cite the case ids you used in evidence_refs. The rationale MUST literally contain at least one cited case id.
+Prefer a minimal set of rules; fewer, sharper rules beat many vague ones.
+Return JSON only."#;
+
+/// 渲染提案模板。
+pub fn render_proposal_prompt(
+    template: &str,
+    agent: &str,
+    instructions: &[String],
+    evidence: &str,
+) -> String {
+    template
+        .replace("{agent}", agent)
+        .replace("{instructions}", &instructions.join("\n\n"))
+        .replace("{evidence}", evidence)
+        .replace("{max_rules}", &MAX_RULES.to_string())
+}
 
 /// 校验提案；失败时返回原因。
 pub fn validate(proposal: &PromptProposal, allowed_refs: &HashSet<String>) -> Result<(), String> {
@@ -100,6 +153,7 @@ pub async fn propose_prompt_candidate(
     cases: &[EvolutionCase],
     runs: &[RunMetrics],
     generation: u64,
+    template: Option<&str>,
 ) -> Option<Candidate> {
     let case_by_id: std::collections::HashMap<&str, &EvolutionCase> = cases
         .iter()
@@ -143,18 +197,11 @@ pub async fn propose_prompt_candidate(
         ));
     }
 
-    let prompt = format!(
-        "You are improving the system instructions of one AI agent based on real failures.\n\n\
-         ## Agent\n{agent}\n\n\
-         ## Current instructions\n{}\n\n\
-         ## Failing cases\n{evidence}\n\n\
-         ## Task\n\
-         Propose at most {MAX_RULES} short, general rules to append to the current instructions.\n\
-         Rules must address the observed failure modes. Do not quote specific test inputs verbatim.\n\
-         Cite the case ids you used in evidence_refs. The rationale MUST literally contain at least one of the cited case ids, for example: \"capability:reflect-before-calc failed because...\".\n\
-         Do not propose rules that would break unrelated successful behavior.\n\
-         Return JSON only.",
-        gene.instructions.join("\n\n"),
+    let prompt = render_proposal_prompt(
+        template.unwrap_or(DEFAULT_PROPOSAL_TEMPLATE),
+        agent,
+        &gene.instructions,
+        &evidence,
     );
 
     let proposal = crate::llm::ask::ask::<PromptProposal>(model, &prompt)

@@ -245,6 +245,8 @@ impl App {
             max_generations: evolution_max_generations(),
             auto_rollback: evolution_auto_rollback(),
             llm_proposals: evolution_llm_proposals(),
+            proposal_template: None,
+            activate: true,
         };
 
         self.evolution_running.store(true, Ordering::SeqCst);

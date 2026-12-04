@@ -17,6 +17,7 @@ use super::{
     gate::{Decision, decide_with_targets, should_rollback},
     genome::Genome,
     live::LiveTree,
+    meta::PROPOSAL_TEMPLATE_TARGET,
     metrics::{AggregateMetrics, pareto_best},
     proposal::propose_prompt_candidate,
     registry::ModelSpec,
@@ -62,6 +63,10 @@ pub struct EvolutionCycle {
     pub auto_rollback: bool,
     /// 是否让 LLM 基于失败证据生成额外提示词候选。
     pub llm_proposals: bool,
+    /// 覆盖 LLM 提案模板；`None` 时使用默认/元改进生效版本。
+    pub proposal_template: Option<String>,
+    /// 是否把最终结果激活到 `LiveTree`。元改进探针设为 `false`。
+    pub activate: bool,
 }
 
 impl EvolutionCycle {
@@ -142,6 +147,10 @@ impl EvolutionCycle {
             if self.llm_proposals
                 && let Some(store) = &self.store
             {
+                let proposal_template = self
+                    .proposal_template
+                    .clone()
+                    .or_else(|| store.meta_active(PROPOSAL_TEMPLATE_TARGET).ok().flatten());
                 let runs = store.load_runs(&current_genome.id)?;
                 let model = self
                     .config
@@ -162,6 +171,7 @@ impl EvolutionCycle {
                     &self.cases,
                     &runs,
                     next_generation,
+                    proposal_template.as_deref(),
                 )
                 .await
                 {
@@ -245,7 +255,9 @@ impl EvolutionCycle {
             generations_run += 1;
         }
 
-        if let Some(genome) = &promoted {
+        if self.activate
+            && let Some(genome) = &promoted
+        {
             self.live.activate(genome)?;
         }
 

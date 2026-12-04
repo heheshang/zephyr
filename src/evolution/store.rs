@@ -75,6 +75,18 @@ impl EvolutionStore {
             CREATE TABLE IF NOT EXISTS state (
                 key             TEXT PRIMARY KEY,
                 value           TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS meta_state (
+                key             TEXT PRIMARY KEY,
+                content         TEXT NOT NULL,
+                activated_at    TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS meta_activations (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                target          TEXT NOT NULL,
+                content         TEXT NOT NULL,
+                rationale       TEXT NOT NULL,
+                activated_at    TEXT NOT NULL
             );",
         )?;
 
@@ -284,6 +296,40 @@ impl EvolutionStore {
         Ok(runs)
     }
 
+    /// 读取某个元目标的生效内容。
+    pub fn meta_active(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare("SELECT content FROM meta_state WHERE key = ?1")?;
+        let mut rows = stmt.query(params![key])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// 激活一个元目标内容，并保留历史。
+    pub fn set_meta_active(&self, key: &str, content: &str, rationale: &str) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let now = now_iso8601();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta_state (key, content, activated_at)
+             VALUES (?1, ?2, ?3)",
+            params![key, content, now],
+        )?;
+        conn.execute(
+            "INSERT INTO meta_activations (target, content, rationale, activated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![key, content, rationale, now],
+        )?;
+        Ok(())
+    }
+
     pub fn list_genomes(&self) -> anyhow::Result<Vec<Genome>> {
         let conn = self
             .conn
@@ -389,6 +435,12 @@ mod tests {
         assert_eq!(runs[0].actual_output, "4");
         assert_eq!(runs[0].judge_reason.as_deref(), Some("answer contains 4"));
         assert_eq!(store.current_generation()?, 1);
+
+        store.set_meta_active("proposal_template", "template-v1", "because")?;
+        assert_eq!(
+            store.meta_active("proposal_template")?.as_deref(),
+            Some("template-v1")
+        );
         Ok(())
     }
 }
