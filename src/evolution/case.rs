@@ -65,6 +65,7 @@ pub fn load_cases(paths: &[PathBuf]) -> anyhow::Result<Vec<EvolutionCase>> {
 /// 默认用例路径：回归集 + 已知坏例。
 pub fn default_case_paths() -> Vec<PathBuf> {
     vec![
+        PathBuf::from(crate::constant::EVAL_CAPABILITY_CASES),
         PathBuf::from(crate::constant::EVAL_REGRESSION_CASES),
         PathBuf::from(crate::constant::EVAL_KNOWN_BAD_CASES),
     ]

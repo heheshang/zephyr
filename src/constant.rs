@@ -289,6 +289,9 @@ pub const EVOLUTION_MAX_CANDIDATES_ENV: &str = "ZEPHYR_EVOLUTION_MAX_CANDIDATES"
 ///
 /// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁
 /// 必须看同一批用例，否则两边会得出矛盾结论。
+/// capability 用例（新能力，优先加载以便小样本进化覆盖）。
+pub const EVAL_CAPABILITY_CASES: &str = "eval/cases/capability.jsonl";
+
 pub const EVAL_REGRESSION_CASES: &str = "eval/cases/regression.jsonl";
 
 /// 已知 badcase 文件（改进循环的证据来源之一）。
