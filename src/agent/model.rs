@@ -233,6 +233,15 @@ impl Agent {
         self
     }
 
+    /// 注入会话管理器。
+    ///
+    /// 整棵 agent 树应共享同一个实例：转移后的子 agent 与根助手必须
+    /// 读写同一份会话，否则多轮上下文会在交接处断裂。
+    pub fn with_session_manager(mut self, session_manager: Arc<dyn SessionManager>) -> Self {
+        self.session_manager = session_manager;
+        self
+    }
+
     pub async fn prepare_llm_request(
         &self,
         context: &mut ExecutionContext,

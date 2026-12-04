@@ -34,18 +34,21 @@
 //!   task_store/mod.rs        ── TaskStore trait + 对外 re-export
 //!   task_store/lifecycle.rs  ── 任务状态机与历史裁剪等纯函数
 //!   task_store/memory.rs     ── InMemoryTaskStore（进程内 HashMap）
+//!   task_store/sqlite.rs     ── SqliteTaskStore（持久化实现）
 //!   task_store/session.rs    ── SessionTaskStore（复用 SessionManager 持久化）
 //! ```
 //!
 //! # 存储实现
 //!
 //! - [`InMemoryTaskStore`]：进程内 `HashMap`，重启即丢，适合开发与测试；
+//! - [`SqliteTaskStore`]：任务 JSON 落 SQLite，进程重启后仍可查询/续接；
 //! - [`SessionTaskStore`]：把任务状态存进 `Session.state`，复用 `SessionManager`
-//!   的持久化能力（当前 `SessionManager` 只有内存实现，因此它同样是进程内存储）。
+//!   的持久化能力（会话管理器换成 SQLite 后同样持久化）。
 
 pub mod lifecycle;
 mod memory;
 mod session;
+mod sqlite;
 
 use crate::a2a::types::Task;
 
@@ -54,6 +57,7 @@ pub use lifecycle::{
 };
 pub use memory::InMemoryTaskStore;
 pub use session::SessionTaskStore;
+pub use sqlite::SqliteTaskStore;
 
 /// 任务存储的抽象。
 ///

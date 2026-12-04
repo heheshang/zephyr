@@ -46,19 +46,23 @@ AI Agent framework in Rust.
 | ReAct 运行时 | `think → act → observe` 循环，最多 `max_steps` 步                         | `src/agent/runtime/`                                                 |
 | 工具系统     | 统一 `Tool` trait，schema 由 `schemars` 自动生成                          | `src/tool.rs`、`src/tool/`                                           |
 | 工具人工确认 | 危险工具挂起为 `PendingToolCall`，等待外部批准后恢复                      | `src/session/tool_confirmation.rs`                                     |
-| 会话管理     | `SessionManager` 抽象，当前**只有内存实现**（进程重启即丢）               | `src/session/`                                                       |
+| 会话管理     | `SessionManager` 抽象；默认 SQLite 持久化，打开失败回退内存实现            | `src/session/sqlite_manager.rs`                                      |
 | 事件溯源     | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                     | `src/conversation.rs`                                                 |
 | 长期记忆     | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                    | `src/memory/`                                                        |
 | 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）** | `src/knowledge/`                                                     |
 | 知识库工具   | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                | `src/tool/knowledge_tool.rs`                                         |
 | 上下文优化   | token 计数、结果压缩、滑动窗口、增量摘要                                  | `src/agent/callback/before_llm_callback/context_optimizer/`          |
 | 结构化输出   | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                     | `src/llm/ask.rs`                                                     |
+| LLM 可靠性   | 统一超时 + 429/5xx 指数退避；流式失败且未吐字时自动回退到一次性请求       | `src/llm/retry.rs`、`src/agent/runtime/think.rs`                     |
+| 流式输出     | SSE content delta 实时输出；工具参数内部聚合；`ZEPHYR_STREAMING=0` 可退回完整 Markdown 渲染 | `src/agent/runtime/think.rs`、`src/app/turn.rs`                      |
 | MCP 客户端   | 通过子进程 stdio 接入外部 MCP Server，动态注册工具                        | `src/tool/mcp/`                                                      |
 | 文件工具边界 | 读/列/删/解压受 `ZEPHYR_WORKSPACE_ROOT` 约束，拒绝 `..`、绝对路径与 symlink 逃逸 | `src/tool/file/policy.rs`                                            |
 | 工具输出安全 | 外部工具结果包进 `<tool_output>` 并声明为不可信数据，防止 prompt injection | `src/conversation.rs`、`src/agent/model.rs`                           |
 | 遥测脱敏     | OTel 内容属性导出前脱敏 `sk-*` / Bearer / JSON/env 里的 key、token        | `src/eval/redact.rs`                                                 |
 | A2A 协议     | Agent Card + JSON-RPC over HTTP：既能当服务端被调用，也能当客户端调远端   | `src/a2a/`                                                           |
 | A2A 异步/取消 | `returnImmediately` 真正后台执行；`CancelTask` 通过取消信号中止 LLM/工具 | `src/a2a/server/dispatch.rs`、`src/a2a/server/executor.rs`           |
+| A2A 任务持久化 | 任务 JSON 落 SQLite，重启后仍可按 `taskId` / `contextId` 查询与续接      | `src/a2a/task_store/sqlite.rs`                                       |
+| CI Rust 门禁 | PR/push 自动跑 `fmt` + `clippy -D warnings` + 全量测试（跳过网络用例）    | `.github/workflows/eval-gate.yml`                                    |
 | A2A 鉴权     | HTTP Bearer Token（常量时间比较），Agent Card 公开、`/rpc` 受保护         | `src/a2a/auth.rs`                                                    |
 | Agent 树     | `set_sub_agents` 组装父子关系，转移目标 = 子 + 父 + 兄弟                  | `src/agent/tree.rs`                                                  |
 | 终端组装层   | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                 | `src/app/`                                                           |
@@ -628,7 +632,7 @@ pub struct Session {
 }
 ```
 
-`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，当前**只有内存实现**（`InMemorySessionManager`），持久化后端（SQLite / Redis）尚未实现——trait 的存在正是为了让后端可替换。
+`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，默认实现是 **SQLite**（`SqliteSessionManager`，`.zephyr/sessions.db`），打开失败时回退 `InMemorySessionManager`；trait 的存在让后端可替换（Redis 等）。
 
 **两阶段审批协议** —— 这是本项目"人工介入"的核心机制，跨越两次 `run()` 调用：
 
@@ -655,7 +659,7 @@ sequenceDiagram
 
 两个设计细节值得强调：
 
-1. **审批结果放在 `session.state` 里跨调用传递**，而不是靠内存传递——因此"挂起 → 外部批准 → 恢复"这三步可以发生在**不同的 `run()` 调用**之间。> 注意：当前 `SessionManager` 只有内存实现，所以"进程重启后仍可恢复"是 trait 预留的能力，尚未落地。
+1. **审批结果放在 `session.state` 里跨调用传递**，而不是靠内存传递——因此"挂起 → 外部批准 → 恢复"这三步可以发生在**不同的 `run()` 调用**之间。默认的 SQLite 会话存储让这个协议在**进程重启后**仍然成立。
 2. **`ToolConfirmation.modified_arguments`** 允许审批者在批准的同时**改写工具参数**。例如批准 `delete_file` 但把路径换成别的目录，这比简单的 yes/no 实用得多。
 
 同时，这个阶段把 `runtime.rs` 按职责拆开（`refactor-after-ep10`），工具执行逻辑独立到 `src/agent/runtime/act.rs`（当时叫 `tool_exec.rs`，后随运行时拆分一并改名）。
@@ -1116,7 +1120,7 @@ pub struct SkillInfo {
 | `src/a2a/server/`             | 服务端：Agent Card + `POST /rpc` + 方法分派 + SSE             |
 | `src/a2a/client/`             | 客户端：发现 + 发消息 + 查任务                                |
 | `src/a2a/client_tool.rs`      | 把远端 A2A agent 包装成本地 `Tool`                            |
-| `src/a2a/task_store/`         | 任务存储（内存实现 + Session 桥接）+ 任务状态机               |
+| `src/a2a/task_store/`         | 任务存储（SQLite / 内存 / Session 桥接）+ 任务状态机          |
 | `src/a2a/sse.rs`              | SSE 流解析（服务端与客户端共用同一套规则）                    |
 
 关键设计：

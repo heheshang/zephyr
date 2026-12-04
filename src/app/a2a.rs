@@ -24,7 +24,7 @@ use crate::{
         client::A2AClient,
         client_tool::A2ATool,
         server::{A2AServer, A2AServerState},
-        task_store::InMemoryTaskStore,
+        task_store::{InMemoryTaskStore, SqliteTaskStore, TaskStore},
     },
     agent::model::Agent,
     tool::ToolBox,
@@ -32,6 +32,7 @@ use crate::{
 
 use crate::constant::{
     A2A_DEFAULT_HOST, A2A_DEFAULT_PORT, A2A_ENV_HOST, A2A_ENV_PEERS, A2A_ENV_PORT, A2A_ENV_TOKEN,
+    A2A_TASK_DB,
 };
 
 /// A2A 集成配置。
@@ -128,10 +129,22 @@ pub async fn start_server(root: &Arc<Agent>, config: &A2AConfig) -> anyhow::Resu
         (card, None)
     };
 
+    // 任务持久化是可选能力：打不开库时回退内存实现，只 warning。
+    if let Some(parent) = std::path::Path::new(A2A_TASK_DB).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let task_store: Arc<dyn TaskStore> = match SqliteTaskStore::open(A2A_TASK_DB) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            tracing::warn!("A2A task persistence disabled: {error}");
+            Arc::new(InMemoryTaskStore::new())
+        }
+    };
+
     let mut state = A2AServerState::new(
         root.clone(),
         card,
-        Arc::new(InMemoryTaskStore::new()),
+        task_store,
         root.session_manager().clone(),
     );
 

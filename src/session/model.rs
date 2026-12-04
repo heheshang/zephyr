@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
 use crate::conversation::AgentEvent;
 
@@ -17,7 +18,7 @@ use crate::conversation::AgentEvent;
 /// 会话是领域层，不应持有厂商 DTO。把 OpenAI 的类型搬到这里，会让
 /// `session` 对 `async-openai` 有编译期依赖，换供应商就要改领域模型。
 /// 只保留审批真正需要的四个字段：id、名字、原始参数（JSON 文本）、确认提示。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingToolCall {
     /// 对应的工具调用 id。
     pub tool_call_id: String,
@@ -29,7 +30,7 @@ pub struct PendingToolCall {
     pub confirmation_message: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Session {
     pub session_id: String,
     pub user_id: Option<String>,

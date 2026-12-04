@@ -7,6 +7,28 @@ pub const GPT_6_LUNA_PRO_MODEL: &str = "qwen-plus";
 
 pub const TEXT_EMBEDDING_3_SMALL_MODEL: &str = "text-embedding-v3";
 
+/// 单次 LLM 请求的超时时间（秒）。
+///
+/// 主 agent 循环、辅助 `ask()` 共用。没有超时时，接口挂起会把整个
+/// 回合无限期卡住。
+pub const LLM_REQUEST_TIMEOUT_SECS_ENV: &str = "ZEPHYR_LLM_REQUEST_TIMEOUT_SECS";
+
+/// LLM 请求的最大尝试次数（含首次）。
+///
+/// 只对可重试错误生效：网络错误、429、5xx。
+pub const LLM_MAX_ATTEMPTS_ENV: &str = "ZEPHYR_LLM_MAX_ATTEMPTS";
+
+/// 单次回复的最大 token 数。
+///
+/// 默认 2048；长文任务可通过环境变量调高（上限在运行时夹到 32768）。
+pub const LLM_MAX_TOKENS_ENV: &str = "ZEPHYR_LLM_MAX_TOKENS";
+
+/// 是否启用终端流式输出。
+///
+/// 默认开启。流式输出直接打印模型增量，**不做 Markdown 后处理**；
+/// 需要 termimad 完整渲染时设为 `0`。
+pub const ZEPHYR_STREAMING_ENABLED_ENV: &str = "ZEPHYR_STREAMING";
+
 pub const AGENT_NAME: &str = "zephyr";
 pub const FINAL_ANSWER_TOOL_NAME: &str = "final_answer";
 pub const TRANSFER_TOOL_NAME: &str = "transfer_to_agent";
@@ -181,6 +203,12 @@ pub const STRATEGY_DB: &str = ".zephyr/strategy.db";
 
 /// 文档知识库文件。与记忆库同目录、不同文件。
 pub const KNOWLEDGE_DB: &str = ".zephyr/knowledge.db";
+
+/// 会话历史库文件。进程重启后仍可恢复对话。
+pub const SESSION_DB: &str = ".zephyr/sessions.db";
+
+/// A2A 任务库文件。进程重启后任务仍可查询/续接。
+pub const A2A_TASK_DB: &str = ".zephyr/a2a_tasks.db";
 
 /// JSONL 轨迹文件的输出目录。
 ///

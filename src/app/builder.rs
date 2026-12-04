@@ -39,12 +39,16 @@ use crate::{
         render::styled,
     },
     constant::{
-        AGENT_NAME, GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, KNOWLEDGE_DB, MEMORY_DB, STRATEGY_DB,
-        TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
+        AGENT_NAME, GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, KNOWLEDGE_DB, MEMORY_DB, SESSION_DB,
+        STRATEGY_DB, TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
     },
     improve::PromptStore,
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::{memory_manager::TaskMemoryManager, strategy_manager::StrategyRuleManager},
+    session::{
+        session_manager::{InMemorySessionManager, SessionManager},
+        sqlite_manager::SqliteSessionManager,
+    },
     tool::{
         GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox,
         code::register_code_tools,
@@ -67,6 +71,15 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     std::fs::create_dir_all(ZEPHYR_DIR)?;
 
     let model = GPT_6_LUNA_PRO_MODEL.to_owned();
+
+    // 会话持久化是可选能力：打不开库时回退内存实现，只 warning。
+    let session_manager: Arc<dyn SessionManager> = match SqliteSessionManager::open(SESSION_DB) {
+        Ok(manager) => Arc::new(manager),
+        Err(error) => {
+            eprintln!("warning: session persistence disabled: {error}");
+            Arc::new(InMemorySessionManager::new())
+        }
+    };
 
     let (mut available_tools, mcp) = match build_toolbox().await {
         Ok(toolbox) => (toolbox, true),
@@ -199,6 +212,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         researcher_tools,
         12,
         observer.clone(),
+        session_manager.clone(),
     )));
     let math = Arc::new(callbacks.decorate(make_agent(
         "math",
@@ -207,6 +221,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         math_tools,
         6,
         observer.clone(),
+        session_manager.clone(),
     )));
 
     let mut coder_instructions = instruction_for(&prompts, "coder");
@@ -221,6 +236,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         coder_tools,
         12,
         observer.clone(),
+        session_manager.clone(),
     )));
 
     let root = Arc::new(callbacks.decorate(make_agent(
@@ -230,6 +246,7 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         available_tools,
         24,
         observer.clone(),
+        session_manager.clone(),
     )));
     root.set_sub_agents(vec![researcher.clone(), math.clone(), coder.clone()])?;
 
@@ -451,6 +468,7 @@ fn make_agent(
     toolbox: ToolBox,
     max_steps: usize,
     observer: crate::observation::SharedObserver,
+    session_manager: Arc<dyn SessionManager>,
 ) -> Agent {
     Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),
@@ -461,6 +479,7 @@ fn make_agent(
     .with_description(description.to_owned())
     .with_max_steps(max_steps)
     .with_observer(observer)
+    .with_session_manager(session_manager)
 }
 
 #[cfg(test)]

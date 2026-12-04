@@ -84,6 +84,11 @@ impl Agent {
         &self,
         context: &mut ExecutionContext,
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
+        // 流式输出按 agent 分段：转移后终端能显示新的发言者。
+        if let Some(sink) = &context.token_sink {
+            sink.on_agent_start(self.name());
+        }
+
         let client = async_openai::Client::new();
         loop {
             if context.is_cancelled() {
