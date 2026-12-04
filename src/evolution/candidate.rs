@@ -144,20 +144,39 @@ pub fn generate_candidates(
             ));
         }
 
-        // 2. 工具策略：禁用"实际调用过但从未被期望"的工具。
-        let expected: BTreeSet<&str> = failures
+        // 2. 工具策略：禁用"反复出现在失败用例、但从未被期望/从未在通过用例中
+        //    证明有用"的工具。
+        //
+        // 三条保护规则（缺一条都会误删兜底工具）：
+        // 1. 任一通过用例实际用过的工具不得禁用；
+        // 2. 至少 2 条失败用例把它作为多余调用，才构成禁用证据；
+        // 3. 控制流工具永远不可禁用。
+        let expected: BTreeSet<&str> = cases
             .iter()
-            .filter_map(|case| case_by_id.get(case.case_id.as_str()))
+            .filter(|case| case.agent_name == *agent)
             .flat_map(|case| case.expected_tools.iter().map(String::as_str))
             .collect();
-        let actual: BTreeSet<&str> = failures
+        let proven: BTreeSet<&str> = baseline
+            .per_case
             .iter()
+            .filter(|case| case.pass_k >= 1.0)
             .flat_map(|case| case.tools_called.iter().map(String::as_str))
             .collect();
-        let removable: Vec<&str> = actual
-            .iter()
-            .copied()
-            .filter(|tool| !expected.contains(tool) && !PROTECTED_TOOLS.contains(tool))
+        let mut actual_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for case_metrics in failures {
+            for tool in &case_metrics.tools_called {
+                *actual_counts.entry(tool.as_str()).or_default() += 1;
+            }
+        }
+        let removable: Vec<&str> = actual_counts
+            .into_iter()
+            .filter(|(tool, count)| {
+                *count >= 2
+                    && !expected.contains(tool)
+                    && !proven.contains(tool)
+                    && !PROTECTED_TOOLS.contains(tool)
+            })
+            .map(|(tool, _)| tool)
             .collect();
         if !removable.is_empty()
             && let Some(enabled) = gene.enabled_tools.clone()
@@ -378,9 +397,9 @@ mod tests {
         }
     }
 
-    fn case() -> EvolutionCase {
+    fn case(id: &str) -> EvolutionCase {
         EvolutionCase {
-            case_id: "c1".to_owned(),
+            case_id: id.to_owned(),
             agent_name: "math".to_owned(),
             input: "1+1".to_owned(),
             expected_tools: vec!["calculator".to_owned()],
@@ -391,11 +410,28 @@ mod tests {
         }
     }
 
-    fn metrics() -> AggregateMetrics {
+    fn case_metrics(id: &str, pass: bool, tools: &[&str]) -> CaseAggregate {
+        CaseAggregate {
+            case_id: id.to_owned(),
+            tier: "regression".to_owned(),
+            trials: 3,
+            passes: if pass { 3 } else { 0 },
+            pass_at_1: if pass { 1.0 } else { 0.0 },
+            pass_k: if pass { 1.0 } else { 0.0 },
+            answer_accuracy: if pass { 1.0 } else { 0.0 },
+            tool_accuracy: if pass { 1.0 } else { 0.0 },
+            chain_score: if pass { 1.0 } else { 0.0 },
+            mean_latency_ms: 100,
+            mean_total_tokens: 1000,
+            tools_called: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        }
+    }
+
+    fn metrics(per_case: Vec<CaseAggregate>) -> AggregateMetrics {
         AggregateMetrics {
             genome_id: "genesis".to_owned(),
             trials: 3,
-            case_count: 1,
+            case_count: per_case.len(),
             answer_accuracy: 0.0,
             tool_accuracy: 0.0,
             chain_score: 0.0,
@@ -406,29 +442,15 @@ mod tests {
             latency_p95_ms: 200,
             mean_total_tokens: 1000,
             mean_cost_usd: None,
-            per_case: vec![CaseAggregate {
-                case_id: "c1".to_owned(),
-                tier: "regression".to_owned(),
-                trials: 3,
-                passes: 0,
-                pass_at_1: 0.0,
-                pass_k: 0.0,
-                answer_accuracy: 0.0,
-                tool_accuracy: 0.0,
-                chain_score: 0.0,
-                mean_latency_ms: 100,
-                mean_total_tokens: 1000,
-                tools_called: vec!["web_search".to_owned()],
-            }],
+            per_case,
         }
     }
 
-    #[test]
-    fn candidates_cover_the_failing_dimensions() {
-        let candidates = generate_candidates(
+    fn generate(cases: Vec<EvolutionCase>, metrics: AggregateMetrics) -> Vec<Candidate> {
+        generate_candidates(
             &genome(),
-            &metrics(),
-            &[case()],
+            &metrics,
+            &cases,
             &[ModelSpec {
                 id: "qwen-turbo".to_owned(),
                 input_per_mtok: None,
@@ -436,7 +458,17 @@ mod tests {
                 notes: String::new(),
             }],
             12,
-        );
+        )
+    }
+
+    #[test]
+    fn candidates_cover_the_failing_dimensions() {
+        let cases = vec![case("c1"), case("c2")];
+        let metrics = metrics(vec![
+            case_metrics("c1", false, &["web_search"]),
+            case_metrics("c2", false, &["web_search"]),
+        ]);
+        let candidates = generate(cases, metrics);
         assert!(candidates.iter().any(|c| c.dimension == Dimension::Prompt));
         assert!(
             candidates
@@ -450,5 +482,36 @@ mod tests {
                 .any(|c| c.dimension == Dimension::ToolChain)
         );
         assert!(candidates.iter().any(|c| c.dimension == Dimension::Budget));
+    }
+
+    #[test]
+    fn a_single_failure_is_not_enough_to_disable_a_tool() {
+        let candidates = generate(
+            vec![case("c1")],
+            metrics(vec![case_metrics("c1", false, &["web_search"])]),
+        );
+        assert!(
+            !candidates
+                .iter()
+                .any(|c| c.dimension == Dimension::ToolPolicy),
+            "单条失败证据不应触发工具禁用"
+        );
+    }
+
+    #[test]
+    fn a_tool_proven_in_a_passing_case_is_not_disabled() {
+        let candidates = generate(
+            vec![case("c1"), case("c2")],
+            metrics(vec![
+                case_metrics("c1", false, &["web_search"]),
+                case_metrics("c2", true, &["web_search"]),
+            ]),
+        );
+        assert!(
+            !candidates
+                .iter()
+                .any(|c| c.dimension == Dimension::ToolPolicy),
+            "通过用例中实际用过的工具不得被禁用"
+        );
     }
 }
