@@ -40,9 +40,10 @@ use anyhow::Context;
 
 use crate::{
     agent::model::Agent,
+    constant::ZEPHYR_DIR,
     improve::{
-        EditableTarget, ImprovementStore, MetaStore, ProposalGenerator, TargetContents,
-        feedback::FeedbackRunner, replay::ReplayRunner, store::Verdict,
+        ActiveVersion, EditableTarget, Evidence, ImprovementStore, MetaStore, ProposalGenerator,
+        TargetContents, feedback::FeedbackRunner, replay::ReplayRunner, store::Verdict,
     },
 };
 
@@ -104,41 +105,20 @@ pub fn parse(args: &[String], defaults: &TargetContents) -> anyhow::Result<Comma
             let agent = require_agent(args, 1, defaults, "list")?;
             Ok(Command::List { agent })
         }
-        "show" => {
-            let proposal = args
-                .get(1)
-                .filter(|value| !value.is_empty())
-                .cloned()
-                .with_context(|| "usage: zephyr-improve show <proposal-id>")?;
-            Ok(Command::Show { proposal })
-        }
-        "promote" => {
-            let proposal = args
-                .get(1)
-                .filter(|value| !value.is_empty())
-                .cloned()
-                .with_context(|| "usage: zephyr-improve promote <proposal-id>")?;
-            Ok(Command::Promote { proposal })
-        }
+        "show" => Ok(Command::Show {
+            proposal: required_arg(args, 1, "zephyr-improve show <proposal-id>")?,
+        }),
+        "promote" => Ok(Command::Promote {
+            proposal: required_arg(args, 1, "zephyr-improve promote <proposal-id>")?,
+        }),
         "rollback" => {
             let agent = require_agent(args, 1, defaults, "rollback")?;
             Ok(Command::Rollback { agent })
         }
         "write-back" => {
-            let report = args
-                .get(1)
-                .filter(|value| !value.is_empty())
-                .cloned()
-                .with_context(
-                    || "usage: zephyr-improve write-back <report.json> <proposal-id> [run-id]",
-                )?;
-            let proposal = args
-                .get(2)
-                .filter(|value| !value.is_empty())
-                .cloned()
-                .with_context(
-                    || "usage: zephyr-improve write-back <report.json> <proposal-id> [run-id]",
-                )?;
+            let usage = "zephyr-improve write-back <report.json> <proposal-id> [run-id]";
+            let report = required_arg(args, 1, usage)?;
+            let proposal = required_arg(args, 2, usage)?;
             let run_id = args
                 .get(3)
                 .cloned()
@@ -151,14 +131,32 @@ pub fn parse(args: &[String], defaults: &TargetContents) -> anyhow::Result<Comma
         }
         "run" => {
             let agent = require_agent(args, 1, defaults, "run")?;
-            let rounds = args
-                .get(2)
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(crate::improve::DEFAULT_BUDGET_ROUNDS);
+            // 非法轮数必须报错，不能静默回退默认值——否则用户以为
+            // "跑 7 轮"，实际跑的是默认预算，评估结论对不上。
+            let rounds = match args.get(2).filter(|value| !value.is_empty()) {
+                Some(value) => value.parse::<usize>().with_context(|| {
+                    format!("invalid rounds '{value}': expected a positive integer")
+                })?,
+                None => crate::improve::DEFAULT_BUDGET_ROUNDS,
+            };
+            if rounds == 0 {
+                anyhow::bail!("rounds must be at least 1");
+            }
             Ok(Command::Run { agent, rounds })
         }
         other => anyhow::bail!("unknown command '{other}'. Run 'zephyr-improve help' for usage."),
     }
+}
+
+/// 取第 `index` 个必填参数。
+///
+/// 缺失与"给了空字符串"是同一种错误：用户都少给了这个参数。
+/// 用法提示只写一份，避免几个子命令各自维护一段迟早会漂移的说明。
+fn required_arg(args: &[String], index: usize, usage: &str) -> anyhow::Result<String> {
+    args.get(index)
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .with_context(|| format!("usage: {usage}"))
 }
 
 /// 取第 `index` 个参数作为 agent 名，并校验它存在。
@@ -227,7 +225,7 @@ impl ImproveCli {
             return Ok(content);
         }
 
-        let prompt_store = crate::improve::PromptStore::new(".zephyr");
+        let prompt_store = crate::improve::PromptStore::new(ZEPHYR_DIR);
         if let Some(content) = prompt_store.load(agent)? {
             return Ok(content);
         }
@@ -238,19 +236,23 @@ impl ImproveCli {
             .with_context(|| format!("no instructions found for agent '{agent}'"))
     }
 
-    /// 生成一个候选提案。
-    pub async fn propose(&self, agent: &str) -> anyhow::Result<String> {
+    /// 只取属于该 agent、且能驱动改进的证据。
+    ///
+    /// 两层筛选：
+    ///
+    /// - **agent 归因**：别的 agent 的失败与它无关；
+    /// - **tier**：`exploratory` 的失败是噪音，不该驱动提示词改动。
+    ///
+    /// `propose` 与 `run` 都必须走同一套筛选；各写一份迟早会出现
+    /// "提案用了 A 集合、回放用了 B 集合"的隐性不一致。
+    fn relevant_evidence(&self, agent: &str) -> anyhow::Result<Vec<Evidence>> {
         let evidences = crate::improve::zephyr_evidence_source().load_all()?;
-
-        // 只用**属于这个 agent** 的证据——别的 agent 的失败与它无关。
-        //
-        // 再按 tier 筛：`exploratory` 的失败**不该**驱动一次提示词改动。
-        let relevant = crate::improve::evidence::filter_by_tier(
+        let relevant = crate::improve::filter_by_tier(
             evidences
                 .into_iter()
                 .filter(|evidence| evidence.agent_name == agent)
                 .collect(),
-            crate::improve::evidence::DEFAULT_IMPROVEMENT_TIERS,
+            crate::improve::DEFAULT_IMPROVEMENT_TIERS,
         );
 
         if relevant.is_empty() {
@@ -260,6 +262,12 @@ impl ImproveCli {
             );
         }
 
+        Ok(relevant)
+    }
+
+    /// 生成一个候选提案。
+    pub async fn propose(&self, agent: &str) -> anyhow::Result<String> {
+        let relevant = self.relevant_evidence(agent)?;
         let current = self.current_instructions(agent)?;
 
         // 提案模板优先用**生效的元改进**——这就是 $P_k$ 可编辑的实际效果。
@@ -283,15 +291,22 @@ impl ImproveCli {
     /// 提升提案为生效版本。
     pub fn promote(&self, proposal_id: &str) -> anyhow::Result<()> {
         let active = self.store.promote(proposal_id)?;
+        self.announce_activation("提升", proposal_id, &active);
+        Ok(())
+    }
+
+    /// 打印一次版本切换的结果。
+    ///
+    /// `promote` 与 `rollback` 的输出格式完全一致——差异只有动词。
+    /// 收在一处，避免两个命令的提示语各写一遍后悄悄不一致。
+    fn announce_activation(&self, action: &str, proposal_id: &str, active: &ActiveVersion) {
         println!(
-            "已提升 '{}'：{} / {} → 第 {} 版",
-            proposal_id,
+            "已{action} '{proposal_id}'：{} / {} → 第 {} 版",
             active.target.kind.as_str(),
             active.target.key,
             active.version
         );
         println!("重启 zephyr 后生效（已构造的 agent 不会自动更新）。");
-        Ok(())
     }
 
     /// 回滚到上一版。
@@ -315,14 +330,7 @@ impl ImproveCli {
         };
 
         let active = self.store.rollback_to(&previous.id)?;
-        println!(
-            "已回滚 '{}'：{} / {} → 第 {} 版",
-            previous.id,
-            active.target.kind.as_str(),
-            active.target.key,
-            active.version
-        );
-        println!("重启 zephyr 后生效（已构造的 agent 不会自动更新）。");
+        self.announce_activation("回滚", &previous.id, &active);
         Ok(())
     }
 
@@ -364,19 +372,7 @@ impl ImproveCli {
     /// 门槛判定为 `accept` 也**只记录**，不提升。
     /// 提升是**独立的、人工的**动作——见模块文档。
     pub async fn run(&self, agent: &str, rounds: usize) -> anyhow::Result<()> {
-        let evidences = crate::improve::zephyr_evidence_source().load_all()?;
-        let relevant = crate::improve::evidence::filter_by_tier(
-            evidences
-                .into_iter()
-                .filter(|evidence| evidence.agent_name == agent)
-                .collect(),
-            crate::improve::evidence::DEFAULT_IMPROVEMENT_TIERS,
-        );
-
-        if relevant.is_empty() {
-            anyhow::bail!("no evidence for agent '{agent}'");
-        }
-
+        let relevant = self.relevant_evidence(agent)?;
         let current = self.current_instructions(agent)?;
         let root = build_replay_tree(agent, &current).await?;
 
@@ -410,15 +406,21 @@ impl ImproveCli {
     }
 }
 
-/// 构造一个用于回放的 agent 树。
+/// 构造一个用于回放的 agent。
 ///
 /// # 为什么不用完整的 `build_app`
 ///
-/// 回放只需要**目标 agent 及其子 agent**，不需要记忆、知识库、
-/// MCP、观测器——那些只会让回放变慢变贵，且不影响判定结果。
+/// 回放不需要记忆、知识库、MCP、观测器——那些只会让回放变慢变贵，
+/// 且不影响判定结果。但**工具箱必须是真的**：回放要看 agent 到底调了
+/// 什么工具，用空工具箱回放等于在评估"没有工具的 agent"。
 ///
-/// 但**工具箱必须是真的**：回放要看 agent 到底调了什么工具，
-/// 用空工具箱回放等于在评估"没有工具的 agent"。
+/// # 当前边界
+///
+/// 这里只构造**目标 agent 本身**，不构造它的子 agent。目标是叶子专家
+/// （`math` / `researcher` / `coder`）时与生产结构一致；若目标是编排型
+/// agent（`assistant`），转移能力在回放中不可用。扩成整树需要把
+/// `builder.rs` 里的工具分配与 agent 装配抽成可复用的树构建器——
+/// 那是一次独立的重构，不在本函数里偷偷复制一份。
 async fn build_replay_tree(agent: &str, instructions: &str) -> anyhow::Result<Arc<Agent>> {
     use crate::tool::{ToolBox, build_basic_toolbox};
 
@@ -534,6 +536,19 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    #[test]
+    fn an_invalid_round_count_is_rejected() {
+        // 静默回退默认值会让用户误以为"跑了我要求的轮数"——
+        // 评估结论因此不可复现。非法输入必须显式失败。
+        let error = parse(&args(&["run", "math", "abc"]), &defaults())
+            .expect_err("non-numeric rounds must be rejected");
+        assert!(format!("{error:#}").contains("invalid rounds 'abc'"));
+
+        let error = parse(&args(&["run", "math", "0"]), &defaults())
+            .expect_err("zero rounds must be rejected");
+        assert!(format!("{error:#}").contains("at least 1"));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use async_openai::types::chat::{
     ChatCompletionRequestUserMessageArgs, ChatCompletionTools, FunctionCall,
 };
 
-use crate::agent::event::ContentItem;
+use crate::conversation::ContentItem;
 
 pub struct LlmRequest {
     pub instructions: Vec<String>,

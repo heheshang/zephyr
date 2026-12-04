@@ -38,7 +38,10 @@ use crate::{
         prompts::defaults as default_prompts,
         render::styled,
     },
-    constant::{GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, TEXT_EMBEDDING_3_SMALL_MODEL},
+    constant::{
+        AGENT_NAME, GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, KNOWLEDGE_DB, MEMORY_DB, STRATEGY_DB,
+        TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
+    },
     improve::PromptStore,
     knowledge::knowledge_base::KnowledgeBaseManager,
     memory::{memory_manager::TaskMemoryManager, strategy_manager::StrategyRuleManager},
@@ -54,20 +57,15 @@ use crate::{
 
 use uuid::Uuid;
 
-/// 记忆库文件路径。
-const MEMORY_DB: &str = ".zephyr/memory.db";
-/// 策略规则库。与记忆库同目录、不同文件。
-const STRATEGY_DB: &str = ".zephyr/strategy.db";
-/// 默认 agent 名——策略规则按 agent 分桶时的兜底。
-const DEFAULT_AGENT_NAME: &str = "zephyr";
-/// 知识库文件路径。
-const KNOWLEDGE_DB: &str = ".zephyr/knowledge.db";
-
 /// 组装应用。
 ///
 /// `one_shot` 表示这是一次性模式（`cargo run -- "问题"`）：
 /// 此时不启动 A2A 服务端——进程马上就退出，服务端没有存在的意义。
 pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
+    // 本地状态目录只创建一次。原先三个 init 函数各建一次，
+    // 既重复又让"目录在哪"这件事实散成三份。
+    std::fs::create_dir_all(ZEPHYR_DIR)?;
+
     let model = GPT_6_LUNA_PRO_MODEL.to_owned();
 
     let (mut available_tools, mcp) = match build_toolbox().await {
@@ -158,8 +156,8 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     // agent 一旦建好就固定了。晚一步注入，agent 会带上默认的
     // `NullObserver`，span 会全部消失。
     let evaluator = match crate::app::evaluation::Evaluator::init(
-        memory.as_ref().map(|_| MEMORY_DB),
-        knowledge.as_ref().map(|_| KNOWLEDGE_DB),
+        memory.is_some().then_some(MEMORY_DB),
+        knowledge.is_some().then_some(KNOWLEDGE_DB),
     ) {
         Ok(evaluator) => std::sync::Arc::new(evaluator),
         Err(error) => {
@@ -167,9 +165,9 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
                 "{} 采集层未启用: {error:#}",
                 crate::app::render::styled("!", "1;33")
             );
-            std::sync::Arc::new(
-                crate::app::evaluation::Evaluator::init(None, None).expect("evaluator fallback"),
-            )
+            // 降级路径也不 panic：连降级初始化都失败时，把错误交给上层，
+            // 让调用方决定是否继续（这里用 `?` 传播）。
+            std::sync::Arc::new(crate::app::evaluation::Evaluator::init(None, None)?)
         }
     };
     let observer = evaluator.observer();
@@ -295,10 +293,11 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 
 /// 组装一组共享的 callback。
 ///
-/// 三个 callback 分别负责：
+/// 四个 callback 分别负责：
 ///
 /// - `ContextOptimizer`：token 超阈值时压缩上下文；
 /// - `MemoryInjectionCallback`：每轮 LLM 调用前注入相关长期记忆；
+/// - `StrategyInjectionCallback`：把该 agent 的策略规则注入 instructions；
 /// - `SearchCompressor`：工具返回结果过长时压缩。
 struct Callbacks {
     optimizer: Arc<ContextOptimizer>,
@@ -318,9 +317,8 @@ impl Callbacks {
             // 策略规则按 **agent 名**分桶注入，所以回调要知道 agent 名。
             // 这里用默认的 root agent 名——具体 agent 的规则会在
             // `decorate` 时按 agent 重挂。
-            strategy_injection: strategy.map(|manager| {
-                Arc::new(StrategyInjectionCallback::new(manager, DEFAULT_AGENT_NAME))
-            }),
+            strategy_injection: strategy
+                .map(|manager| Arc::new(StrategyInjectionCallback::new(manager, AGENT_NAME))),
             search_compressor: Arc::new(SearchCompressor),
         }
     }
@@ -361,8 +359,9 @@ impl Callbacks {
 }
 
 /// 打开长期记忆库。
+///
+/// 目录由 [`build_app`] 统一创建——这里的职责只有"打开库"。
 fn init_memory(chat_model: &str) -> anyhow::Result<TaskMemoryManager> {
-    std::fs::create_dir_all(".zephyr")?;
     TaskMemoryManager::new(MEMORY_DB, chat_model, TEXT_EMBEDDING_3_SMALL_MODEL)
 }
 
@@ -370,7 +369,6 @@ fn init_memory(chat_model: &str) -> anyhow::Result<TaskMemoryManager> {
 ///
 /// 与记忆库共用 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
 fn init_strategy(chat_model: &str) -> anyhow::Result<StrategyRuleManager> {
-    std::fs::create_dir_all(".zephyr")?;
     StrategyRuleManager::new(STRATEGY_DB, chat_model, TEXT_EMBEDDING_3_SMALL_MODEL)
 }
 
@@ -378,7 +376,6 @@ fn init_strategy(chat_model: &str) -> anyhow::Result<StrategyRuleManager> {
 ///
 /// 与记忆库共用 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
 fn init_knowledge() -> anyhow::Result<KnowledgeBaseManager> {
-    std::fs::create_dir_all(".zephyr")?;
     KnowledgeBaseManager::new(KNOWLEDGE_DB, TEXT_EMBEDDING_3_SMALL_MODEL)
 }
 
@@ -417,7 +414,7 @@ fn resolve_prompts(defaults: &std::collections::BTreeMap<String, String>) -> Res
         };
     }
 
-    let prompt_store = PromptStore::new(".zephyr");
+    let prompt_store = PromptStore::new(ZEPHYR_DIR);
     let store = improve_runner::open_store(IMPROVE_DB);
 
     match improve_runner::resolve(defaults, store.as_ref(), &prompt_store) {
@@ -453,7 +450,7 @@ fn make_agent(
     instructions: String,
     toolbox: ToolBox,
     max_steps: usize,
-    observer: crate::agent::observer::SharedObserver,
+    observer: crate::observation::SharedObserver,
 ) -> Agent {
     Agent::new(
         GPT_6_LUNA_PRO_MODEL.to_owned(),

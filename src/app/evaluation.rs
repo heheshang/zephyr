@@ -184,7 +184,7 @@ impl Evaluator {
     /// 评估集就只剩"已经做对的事"，永远长不出回归用例。
     pub fn finish_turn(
         &self,
-        context: &crate::agent::context::ExecutionContext,
+        context: &crate::execution::ExecutionContext,
         agent_name: &str,
         success: bool,
         error: Option<String>,
@@ -246,9 +246,10 @@ mod tests {
     #[test]
     fn disabled_evaluator_records_nothing() {
         let evaluator = Evaluator::init(None, None).unwrap();
-        let context = crate::agent::context::ExecutionContext::new(
-            crate::session::model::Session::new("test-session".to_owned(), None),
-        );
+        let context = crate::execution::ExecutionContext::new(crate::session::model::Session::new(
+            "test-session".to_owned(),
+            None,
+        ));
 
         // 没有开 `ZEPHYR_EVAL_TRACE_ENABLED` 时 writer 为 None，这里只验证不 panic。
         evaluator.finish_turn(&context, "assistant", true, None, "2026-01-01T00:00:00Z");

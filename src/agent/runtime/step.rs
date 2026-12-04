@@ -1,12 +1,10 @@
 use async_openai::config::OpenAIConfig;
 
 use crate::{
-    agent::{
-        context::ExecutionContext,
-        event::{AgentEvent, ContentItem, Message, ToolResultStatus},
-        model::Agent,
-    },
+    agent::model::Agent,
     constant::FINAL_ANSWER_TOOL_NAME,
+    conversation::{AgentEvent, ContentItem, Message, ToolResultStatus},
+    execution::ExecutionContext,
 };
 
 impl Agent {

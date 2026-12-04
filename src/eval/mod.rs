@@ -14,7 +14,7 @@
 //! 评判侧的智能可以随时替换而不动业务代码。
 //!
 //! 更进一步：**采集层连"怎么记录"也不决定**——它只实现
-//! [`crate::agent::observer::AgentObserver`] 契约，记录策略全部在
+//! [`crate::observation::AgentObserver`] 契约，记录策略全部在
 //! [`observer`] 模块里。`src/agent/` 编排层对 `opentelemetry`
 //! **零编译期依赖**。
 //!

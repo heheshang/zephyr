@@ -6,8 +6,7 @@
 //! 与书中的 Python 实现不同，这里的 [`Tool::execute`] 不直接修改
 //! `ExecutionContext`：`Tool::execute` 接收的是只读上下文，而 Rust 更适合把
 //! “修改执行状态”这件事集中到运行时里完成。因此真正的状态切换在
-//! `Agent::act_all` 中识别到本工具后执行，见
-//! [`crate::agent::runtime::act`]。
+//! `Agent::act_all` 中识别到本工具后执行（由编排层的运行时落实）。
 
 use std::sync::Arc;
 
@@ -267,7 +266,7 @@ mod tests {
                 .iter()
                 .filter(|event| {
                     event.content.iter().any(|item| {
-                        matches!(item, crate::agent::event::ContentItem::ToolResult(result)
+                        matches!(item, crate::conversation::ContentItem::ToolResult(result)
                         if result.name == TRANSFER_TOOL_NAME)
                     })
                 })
@@ -290,9 +289,9 @@ mod tests {
         assert!(context.transfer_to.is_none());
         let has_error = context.session.events.iter().any(|event| {
             event.content.iter().any(|item| {
-                matches!(item, crate::agent::event::ContentItem::ToolResult(result)
+                matches!(item, crate::conversation::ContentItem::ToolResult(result)
                     if result.name == TRANSFER_TOOL_NAME
-                        && matches!(result.status, crate::agent::event::ToolResultStatus::Error))
+                        && matches!(result.status, crate::conversation::ToolResultStatus::Error))
             })
         });
         assert!(has_error);

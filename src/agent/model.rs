@@ -7,18 +7,18 @@ use std::{
 use async_openai::types::chat::ChatCompletionTools;
 
 use crate::{
-    agent::{
-        callback::{
-            after_tool_callback::AfterToolCallback, before_llm_callback::BeforeLlmCallback,
-        },
-        context::ExecutionContext,
-        event::{AgentEvent, ContentItem, ToolResult, ToolResultStatus},
-        observer::{NullObserver, SharedObserver},
-        tool_confirmation::{self, ToolConfirmation},
+    agent::callback::{
+        after_tool_callback::AfterToolCallback, before_llm_callback::BeforeLlmCallback,
     },
     constant::{AGENT_NAME, FINAL_ANSWER_TOOL_NAME},
+    conversation::{AgentEvent, ContentItem, ToolResult, ToolResultStatus},
+    execution::ExecutionContext,
     llm::llm_request::{LlmRequest, ToolChoice},
-    session::session_manager::{InMemorySessionManager, SessionManager},
+    observation::{NullObserver, SharedObserver},
+    session::{
+        session_manager::{InMemorySessionManager, SessionManager},
+        tool_confirmation::{self, ToolConfirmation},
+    },
     tool::{Tool, ToolBox, transfer::TransferTool},
 };
 
@@ -303,14 +303,14 @@ impl Agent {
         let mut results = Vec::with_capacity(pending_calls.len());
 
         for pending_call in pending_calls {
-            let tool_call_id = pending_call.tool_call.id.clone();
-            let name = pending_call.tool_call.function.name.clone();
+            let tool_call_id = pending_call.tool_call_id.clone();
+            let name = pending_call.name.clone();
             let confirmation = confirmation_map.get(&tool_call_id);
 
             let (status, content) = match confirmation {
                 Some(c) if c.approved => {
                     let mut arguments: serde_json::Map<String, serde_json::Value> =
-                        serde_json::from_str(&pending_call.tool_call.function.arguments)?;
+                        serde_json::from_str(&pending_call.arguments)?;
                     if let Some(overrides) = &c.modified_arguments {
                         arguments.extend(overrides.clone());
                     }
@@ -435,9 +435,5 @@ impl<T: fmt::Display> fmt::Display for AgentResult<T> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentStatus {
-    Complete,
-    PendingConfirmation,
-    Error,
-}
+/// 执行终态定义在 [`crate::execution`]——观测契约与采集层都要读它。
+pub use crate::execution::AgentStatus;

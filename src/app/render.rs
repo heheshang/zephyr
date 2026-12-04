@@ -150,10 +150,10 @@ pub fn tools_markdown(app: &App) -> String {
         };
         out.push_str(&format!("## {name}\n\n"));
 
-        let mut tools = agent.toolbox().names();
-        tools.sort();
+        // `names()` 已按字典序返回，不必再排序；工具箱只取一次，
+        // 避免重复克隆 `Arc`。
         let toolbox = agent.toolbox();
-        for tool_name in tools {
+        for tool_name in toolbox.names() {
             let description = toolbox
                 .get(&tool_name)
                 .map(|tool| tool.description())
@@ -181,16 +181,16 @@ pub fn print_history(app: &App, limit: usize) {
         println!("\n[{}]", event.author);
         for item in &event.content {
             match item {
-                crate::agent::event::ContentItem::Message(message) => {
+                crate::conversation::ContentItem::Message(message) => {
                     println!("{}: {}", message.role, preview(&message.content, 500));
                 }
-                crate::agent::event::ContentItem::ToolCall(call) => {
+                crate::conversation::ContentItem::ToolCall(call) => {
                     println!("tool_call {} {}", call.name, call.arguments);
                 }
-                crate::agent::event::ContentItem::ToolResult(result) => {
+                crate::conversation::ContentItem::ToolResult(result) => {
                     let status = match result.status {
-                        crate::agent::event::ToolResultStatus::Success => "ok",
-                        crate::agent::event::ToolResultStatus::Error => "error",
+                        crate::conversation::ToolResultStatus::Success => "ok",
+                        crate::conversation::ToolResultStatus::Error => "error",
                     };
                     println!(
                         "tool_result {} ({status}): {}",

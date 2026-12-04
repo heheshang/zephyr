@@ -54,6 +54,39 @@ use serde::Deserialize;
 
 use crate::improve::store::{EvaluationRecord, ImprovementStore, Verdict};
 
+/// 落库时使用的指标名。
+///
+/// 这些字符串是**历史对账的契约**：`zephyr-improve show` 与 CI 回写
+/// 靠它们对齐"哪一条是确定性门禁、哪一条是 pass^k、哪一条是豁免"。
+/// 改成局部字面量会让三处记录的结构在演进中悄悄分叉。
+const METRIC_DETERMINISTIC: &str = "deterministic";
+const METRIC_PASS_K: &str = "pass_k";
+const METRIC_WAIVED: &str = "waived";
+
+/// 构造一条评估记录。
+///
+/// 三种指标共用同样的 8 个字段与同一个时间戳来源；集中构造避免
+/// `proposal_id` / `run_id` / `evaluated_at` 在三个字面量里各写一遍。
+fn evaluation_record(
+    proposal_id: &str,
+    run_id: &str,
+    metric_name: &str,
+    metric_value: f64,
+    verdict: Verdict,
+    evidence_ref: Option<String>,
+) -> EvaluationRecord {
+    EvaluationRecord {
+        proposal_id: proposal_id.to_owned(),
+        run_id: run_id.to_owned(),
+        metric_name: metric_name.to_owned(),
+        metric_value,
+        baseline_value: None,
+        verdict,
+        evidence_ref,
+        evaluated_at: crate::improve::store::now_iso8601(),
+    }
+}
+
 /// CI 门禁的 JSON 输出。
 ///
 /// # 字段为什么都用 `default`
@@ -203,20 +236,18 @@ pub fn to_evaluations(
         passed_count as f64 / case_count as f64
     };
 
-    records.push(EvaluationRecord {
-        proposal_id: proposal_id.to_owned(),
-        run_id: run_id.to_owned(),
-        metric_name: "deterministic".to_owned(),
-        metric_value: rate,
-        baseline_value: None,
-        verdict: if report.deterministic_passed {
+    records.push(evaluation_record(
+        proposal_id,
+        run_id,
+        METRIC_DETERMINISTIC,
+        rate,
+        if report.deterministic_passed {
             Verdict::Accept
         } else {
             Verdict::Reject
         },
-        evidence_ref: report.cases.first().map(|case| case.trace_id.clone()),
-        evaluated_at: crate::improve::store::now_iso8601(),
-    });
+        report.cases.first().map(|case| case.trace_id.clone()),
+    ));
 
     // ---- 被 tier 豁免的失败 ----
     //
@@ -227,28 +258,23 @@ pub fn to_evaluations(
     // 0.8 到底是"80% 通过"还是"80% 通过且另有 3 条被豁免"？
     // 分开记，回写层读出来的每个数字都有唯一含义。
     if !report.waived_failures.is_empty() {
-        records.push(EvaluationRecord {
-            proposal_id: proposal_id.to_owned(),
-            run_id: run_id.to_owned(),
-            metric_name: "waived".to_owned(),
-            metric_value: report.waived_failures.len() as f64,
-            baseline_value: None,
+        let first = report.waived_failures.first();
+        let evidence_ref = first.and_then(|failure| {
+            (!failure.case_id.is_empty())
+                .then(|| failure.case_id.clone())
+                .or_else(|| (!failure.trace_id.is_empty()).then(|| failure.trace_id.clone()))
+        });
+
+        records.push(evaluation_record(
+            proposal_id,
+            run_id,
+            METRIC_WAIVED,
+            report.waived_failures.len() as f64,
             // 豁免**不是**通过，也不是失败——它表示"这一档当前不阻塞"。
             // 记成 `NeedsMoreEvidence`：这些用例还需要被观察。
-            verdict: Verdict::NeedsMoreEvidence,
-            evidence_ref: report
-                .waived_failures
-                .first()
-                .map(|failure| failure.case_id.clone())
-                .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    report
-                        .waived_failures
-                        .first()
-                        .map(|failure| failure.trace_id.clone())
-                }),
-            evaluated_at: crate::improve::store::now_iso8601(),
-        });
+            Verdict::NeedsMoreEvidence,
+            evidence_ref,
+        ));
     }
 
     // ---- pass^k ----
@@ -257,11 +283,7 @@ pub fn to_evaluations(
     // 写一条"通过率 0"的记录会误导人。
     if !report.pass_k.is_empty() {
         let blocked = report.pass_k.iter().filter(|item| item.blocked).count();
-        let rate = if report.pass_k.is_empty() {
-            0.0
-        } else {
-            1.0 - blocked as f64 / report.pass_k.len() as f64
-        };
+        let rate = 1.0 - blocked as f64 / report.pass_k.len() as f64;
 
         // 样本量不足 → 证据不足，不下结论。
         //
@@ -280,16 +302,14 @@ pub fn to_evaluations(
             Verdict::NeedsMoreEvidence
         };
 
-        records.push(EvaluationRecord {
-            proposal_id: proposal_id.to_owned(),
-            run_id: run_id.to_owned(),
-            metric_name: "pass_k".to_owned(),
-            metric_value: rate,
-            baseline_value: None,
+        records.push(evaluation_record(
+            proposal_id,
+            run_id,
+            METRIC_PASS_K,
+            rate,
             verdict,
-            evidence_ref: report.pass_k.first().map(|item| item.case_id.clone()),
-            evaluated_at: crate::improve::store::now_iso8601(),
-        });
+            report.pass_k.first().map(|item| item.case_id.clone()),
+        ));
     }
 
     records

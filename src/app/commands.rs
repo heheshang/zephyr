@@ -37,7 +37,7 @@ pub async fn handle_command(app: &mut App, input: &str) -> anyhow::Result<bool> 
                 .session_manager()
                 .get_or_create(&session_id, None)
                 .await?;
-            app.context = crate::agent::context::ExecutionContext::new(session);
+            app.context = crate::execution::ExecutionContext::new(session);
             app.session_id = session_id;
             println!("new session: {}", app.session_id);
         }

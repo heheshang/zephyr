@@ -49,10 +49,8 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     println!("\n{}", styled(&format!("you> {input}"), "1;36"));
 
     push_user_message(&mut app.context, &input);
-    // 每个用户回合都是新的一次执行：步数、转移次数和转移路径重新计数。
-    app.context.current_step = 0;
-    app.context.transfer_count = 0;
-    app.context.transfer_history.clear();
+    // 每个用户回合都是新的一次执行：预算与路径统一在上下文里复位。
+    app.context.begin_turn();
 
     let started_at = chrono::Utc::now().to_rfc3339();
 
@@ -78,16 +76,7 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
                 let speaker = current_speaker(&result.context, &app.root);
 
                 if let Some(output) = result.output {
-                    let text = match output {
-                        serde_json::Value::String(text) => text,
-                        other => format!(
-                            "```json\n{}\n```",
-                            serde_json::to_string_pretty(&other).unwrap_or_default()
-                        ),
-                    };
-                    println!();
-                    println!("{}", styled(&format!("{speaker}>"), "1;32"));
-                    crate::app::render::render_markdown(&text);
+                    render_answer(&speaker, output);
                 }
 
                 app.context = result.context;
@@ -120,18 +109,35 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     }
 }
 
+/// 打印最终答案。
+///
+/// 字符串原样渲染；结构化输出用 JSON 代码块包一层，
+/// 避免模型给出的对象被终端压成一行看不清。
+fn render_answer(speaker: &str, output: serde_json::Value) {
+    let text = match output {
+        serde_json::Value::String(text) => text,
+        other => format!(
+            "```json\n{}\n```",
+            serde_json::to_string_pretty(&other).unwrap_or_default()
+        ),
+    };
+    println!();
+    println!("{}", styled(&format!("{speaker}>"), "1;32"));
+    crate::app::render::render_markdown(&text);
+}
+
 /// 找出当前实际在跑的 agent。
 ///
 /// 转移发生后，最后一条转移路径的终点就是当前执行者。
+/// 路径的解析统一交给 [`ExecutionContext::last_transfer_target`]，
+/// 这里不再重复拆字符串。
 fn active_agent(
     context: &ExecutionContext,
     root: &Arc<Agent>,
     agents: &HashMap<String, Arc<Agent>>,
 ) -> Arc<Agent> {
     context
-        .transfer_history
-        .last()
-        .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
+        .last_transfer_target()
         .and_then(|name| agents.get(name))
         .cloned()
         .unwrap_or_else(|| root.clone())
@@ -143,9 +149,7 @@ fn active_agent(
 /// 否则用户看到"assistant>"却不知道实际是谁在答。
 fn current_speaker(context: &ExecutionContext, root: &Agent) -> String {
     context
-        .transfer_history
-        .last()
-        .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
+        .last_transfer_target()
         .unwrap_or_else(|| root.name())
         .to_owned()
 }
@@ -187,7 +191,7 @@ fn prompt_confirmations(context: &ExecutionContext) -> anyhow::Result<Vec<ToolCo
         };
 
         confirmations.push(ToolConfirmation {
-            tool_call_id: call.tool_call.id.clone(),
+            tool_call_id: call.tool_call_id.clone(),
             reason: Some(if approved {
                 "approved in terminal".to_owned()
             } else {

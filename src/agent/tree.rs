@@ -310,7 +310,7 @@ mod tests {
             .set_sub_agents(vec![math.clone(), search.clone()])
             .unwrap();
 
-        let mut context = crate::agent::context::ExecutionContext::default();
+        let mut context = crate::execution::ExecutionContext::default();
         let request = router.prepare_llm_request(&mut context).await.unwrap();
         let tools = serde_json::to_string(&request.tools).unwrap();
         assert!(tools.contains("transfer_to_agent"));

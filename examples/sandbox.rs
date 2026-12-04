@@ -79,7 +79,7 @@ async fn main() -> anyhow::Result<()> {
                 .pending_tool_calls
                 .iter()
                 .map(|pc| ToolConfirmation {
-                    tool_call_id: pc.tool_call.id.clone(),
+                    tool_call_id: pc.tool_call_id.clone(),
                     reason: None,
                     approved: true,
                     modified_arguments: None,

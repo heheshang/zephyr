@@ -152,6 +152,21 @@ pub const LANGFUSE_ENV_OTLP_HEADERS: &str = "OTEL_EXPORTER_OTLP_HEADERS";
 /// 真的开得了，而不是每次都要手工 export 一串变量。
 pub const LANGFUSE_LOCAL_ENV_FILE: &str = "docker/langfuse/.env";
 
+/// 本项目的本地状态目录。
+///
+/// 记忆库、知识库、策略规则、改进状态与轨迹都放在这里。
+/// 需要创建目录的代码统一引用它，避免 ".zephyr" 散落各处。
+pub const ZEPHYR_DIR: &str = ".zephyr";
+
+/// 长期记忆库文件。
+pub const MEMORY_DB: &str = ".zephyr/memory.db";
+
+/// 策略规则库文件。与记忆库同目录、不同文件。
+pub const STRATEGY_DB: &str = ".zephyr/strategy.db";
+
+/// 文档知识库文件。与记忆库同目录、不同文件。
+pub const KNOWLEDGE_DB: &str = ".zephyr/knowledge.db";
+
 /// JSONL 轨迹文件的输出目录。
 ///
 /// 相对工作目录，进程退出后仍可被 CI 门禁读取。

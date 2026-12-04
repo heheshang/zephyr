@@ -244,7 +244,7 @@ pub async fn build_toolbox() -> anyhow::Result<ToolBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::context::ExecutionContext;
+    use crate::execution::ExecutionContext;
     use crate::tool::calculator::CalculatorTool;
     use crate::tool::failing_tools::AlwaysFailingWikipediaTool;
 

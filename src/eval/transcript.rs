@@ -30,7 +30,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::event::{ContentItem, Message, ToolCall, ToolResult, ToolResultStatus};
+use crate::conversation::{ContentItem, Message, ToolCall, ToolResult, ToolResultStatus};
 
 /// Transcript 中的一条消息。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -193,7 +193,7 @@ impl TranscriptBuilder {
     }
 
     /// 从一批会话事件构造 Transcript。
-    pub fn from_events(events: &[crate::agent::event::AgentEvent]) -> Transcript {
+    pub fn from_events(events: &[crate::conversation::AgentEvent]) -> Transcript {
         let mut builder = TranscriptBuilder::new();
         for event in events {
             for item in &event.content {
@@ -233,7 +233,7 @@ impl TranscriptBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::event::AgentEvent;
+    use crate::conversation::AgentEvent;
 
     fn sample_events() -> Vec<AgentEvent> {
         vec![

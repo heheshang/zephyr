@@ -246,7 +246,7 @@ impl JsonlTraceWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::event::{
+    use crate::conversation::{
         AgentEvent, ContentItem, Message, ToolCall, ToolResult, ToolResultStatus,
     };
     use crate::eval::transcript::{TranscriptBuilder, TranscriptPart};

@@ -148,7 +148,7 @@ impl TaskMemoryManager {
 
 #[cfg(test)]
 mod memory_manager_tests {
-    use crate::agent::event::{Message, ToolCall, ToolResult, ToolResultStatus};
+    use crate::conversation::{Message, ToolCall, ToolResult, ToolResultStatus};
 
     use super::*;
 

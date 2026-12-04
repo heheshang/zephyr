@@ -45,7 +45,7 @@ impl Tool for NoopTool {
     async fn execute(
         &self,
         _args_json: &str,
-        _context: &zephyr::agent::context::ExecutionContext,
+        _context: &zephyr::execution::ExecutionContext,
     ) -> anyhow::Result<String> {
         Ok("ok".to_owned())
     }

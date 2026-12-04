@@ -1,12 +1,14 @@
 use serde::de::DeserializeOwned;
 
-use crate::agent::{
-    context::ExecutionContext,
-    event::{AgentEvent, ContentItem, Message},
-    model::{Agent, AgentResult, AgentStatus},
-    observer::AgentOutcome,
-    runtime::step::StepResult,
-    tool_confirmation::{self, ToolConfirmation},
+use crate::{
+    agent::{
+        model::{Agent, AgentResult, AgentStatus},
+        runtime::step::StepResult,
+    },
+    conversation::{AgentEvent, ContentItem, Message},
+    execution::ExecutionContext,
+    observation::AgentOutcome,
+    session::tool_confirmation::{self, ToolConfirmation},
 };
 
 pub mod act;
@@ -32,7 +34,7 @@ impl Agent {
     ///
     /// # 编排层只负责"发生了什么"
     ///
-    /// 这里不碰任何遥测 API：作用域由 [`crate::agent::observer::AgentObserver`]
+    /// 这里不碰任何遥测 API：作用域由 [`crate::observation::AgentObserver`]
     /// 的实现创建，编排层只负责把结果交给它。
     pub async fn run_in_context(
         &self,
@@ -143,19 +145,14 @@ impl Agent {
                             })?;
 
                         // 每个 agent 有自己的步数预算；会话/事件则完全共享。
-                        context.current_step = 0;
-                        context.transfer_count += 1;
-                        context.transfer_history.push(format!(
-                            "{} -> {}",
-                            self.name(),
-                            next_agent.name()
-                        ));
+                        // 步数复位与路径记录都收在 `record_transfer` 里，
+                        // 避免调用点各写一份（漏掉复位会让新 agent 直接超步）。
+                        let handoff = context.record_transfer(self.name(), next_agent.name());
 
                         tracing::info!(
-                            "Transferring control: {} -> {} (handoff #{})",
+                            "Transferring control: {} -> {} (handoff #{handoff})",
                             self.name(),
-                            next_agent.name(),
-                            context.transfer_count
+                            next_agent.name()
                         );
 
                         // 交接前保存一次，避免接手的 agent 中途失败时丢失会话。
