@@ -29,11 +29,25 @@ impl Decision {
     }
 }
 
-/// 判定候选是否优于基线。
+/// 判定候选是否优于基线（不要求特定用例改善）。
 pub fn decide(
     baseline: &AggregateMetrics,
     candidate: &AggregateMetrics,
     min_trials: usize,
+) -> Decision {
+    decide_with_targets(baseline, candidate, min_trials, &[])
+}
+
+/// 判定候选是否优于基线，并要求指定目标用例至少有改善。
+///
+/// `required_cases` 通常来自本轮触发的 capability 失败用例。候选必须让
+/// 这些用例的 **通过率** 高于基线（不要求一次就达到 pass^k=1），否则拒绝。
+/// 这防止“靠其他用例的提升通过门槛，但目标问题没修”的假进化。
+pub fn decide_with_targets(
+    baseline: &AggregateMetrics,
+    candidate: &AggregateMetrics,
+    min_trials: usize,
+    required_cases: &[String],
 ) -> Decision {
     if candidate.case_count < 2 || candidate.trials < min_trials {
         return Decision::NeedsMoreEvidence {
@@ -42,6 +56,30 @@ pub fn decide(
                 candidate.case_count, candidate.trials
             ),
         };
+    }
+
+    for case_id in required_cases {
+        let baseline_case = baseline
+            .per_case
+            .iter()
+            .find(|case| &case.case_id == case_id);
+        let candidate_case = candidate
+            .per_case
+            .iter()
+            .find(|case| &case.case_id == case_id);
+        let (Some(baseline_case), Some(candidate_case)) = (baseline_case, candidate_case) else {
+            return Decision::Reject {
+                reason: format!("目标用例 '{case_id}' 缺少评估数据"),
+            };
+        };
+        if candidate_case.pass_at_1 <= baseline_case.pass_at_1 {
+            return Decision::Reject {
+                reason: format!(
+                    "目标用例 '{case_id}' 未改善：通过率 {:.3} -> {:.3}",
+                    baseline_case.pass_at_1, candidate_case.pass_at_1
+                ),
+            };
+        }
     }
 
     if candidate.regression_pass_k + 0.01 < baseline.regression_pass_k {
@@ -255,6 +293,42 @@ mod tests {
     #[test]
     fn six_improved_and_zero_regressed_is_significant() {
         assert!(mcnemar_exact(0, 6) < 0.05);
+    }
+
+    #[test]
+    fn a_target_case_must_improve_even_if_overall_metrics_do() {
+        let baseline = metrics("base", 0.0);
+        let mut candidate = metrics("cand", 0.0);
+        // 只改善 c2，c1（目标）保持失败。
+        let case = &mut candidate.per_case[1];
+        case.passes = 3;
+        case.pass_at_1 = 1.0;
+        case.pass_k = 1.0;
+        case.answer_accuracy = 1.0;
+        case.tool_accuracy = 1.0;
+        case.chain_score = 1.0;
+        candidate.answer_accuracy = 0.5;
+        candidate.tool_accuracy = 0.5;
+        candidate.chain_score = 0.5;
+
+        let decision = decide_with_targets(&baseline, &candidate, 3, &["c1".to_owned()]);
+        assert!(
+            decision.reason().contains("目标用例"),
+            "目标用例未改善时必须拒绝：{}",
+            decision.reason()
+        );
+    }
+
+    #[test]
+    fn an_improved_target_is_not_rejected_by_the_target_guard() {
+        let baseline = metrics("base", 0.0);
+        let candidate = metrics("cand", 1.0);
+        let decision = decide_with_targets(&baseline, &candidate, 3, &["c1".to_owned()]);
+        assert!(
+            !decision.reason().contains("目标用例"),
+            "目标用例已改善，不应被目标守卫拒绝：{}",
+            decision.reason()
+        );
     }
 
     #[test]

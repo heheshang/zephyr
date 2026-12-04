@@ -14,7 +14,7 @@ use super::{
     candidate::{Candidate, Dimension, generate_candidates},
     case::EvolutionCase,
     experiment::{ExperimentConfig, evaluate_genome},
-    gate::{Decision, decide},
+    gate::{Decision, decide_with_targets},
     genome::Genome,
     live::LiveTree,
     metrics::AggregateMetrics,
@@ -79,6 +79,13 @@ impl EvolutionCycle {
         )
         .await?;
 
+        let required_cases: Vec<String> = baseline_metrics
+            .per_case
+            .iter()
+            .filter(|case| case.tier == "capability" && case.pass_at_1 < 1.0)
+            .map(|case| case.case_id.clone())
+            .collect();
+
         let candidates = generate_candidates(
             &base_genome,
             &baseline_metrics,
@@ -112,7 +119,12 @@ impl EvolutionCycle {
                     continue;
                 }
             };
-            let decision = decide(&baseline_metrics, &metrics, self.config.trials);
+            let decision = decide_with_targets(
+                &baseline_metrics,
+                &metrics,
+                self.config.trials,
+                &required_cases,
+            );
             outcomes.push(CandidateOutcome {
                 dimension: candidate.dimension,
                 genome_id: candidate.genome.id.clone(),
