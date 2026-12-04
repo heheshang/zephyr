@@ -38,6 +38,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Rust 工程质量门禁：格式、lint、单元/集成测试。
+  #
+  # 这个 job 不跑 agent，也不需要任何 API Key——它只保证代码本身
+  # 能编译、无 clippy 警告、既有测试全绿。跳过 3 个会访问外部
+  # embedding API 的用例（CI 没有对应凭据）。
+  rust-checks:
+    name: Rust fmt / clippy / test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --all-targets -- --skip search::embedding --skip search::vector_search
+
   # 第一道门禁：回归用例 + 确定性断言。
   #
   # 它只需要 Python 标准库——刻意不装 deepeval。理由：

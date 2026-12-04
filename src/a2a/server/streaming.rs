@@ -36,7 +36,7 @@ use crate::a2a::{
     error::A2AError,
     jsonrpc::{JsonRpcRequest, JsonRpcResponse, ServiceParams, method, validate_request},
     server::{A2AServerState, dispatch, executor, task},
-    task_store::{TaskLifecycle, truncate_history},
+    task_store::TaskLifecycle,
     types::{SendMessageRequest, StreamResponse, TaskArtifactUpdateEvent, TaskStatusUpdateEvent},
 };
 
@@ -133,67 +133,43 @@ pub fn streaming_response(
             ))
             .await;
 
-        match executor::run_agent(&state, &task, &message).await {
-            Ok(outcome) => {
-                task.artifacts = outcome.artifacts;
-                task.status = outcome.status;
-                if let Some(history_length) = history_length {
-                    truncate_history(&mut task, Some(history_length));
-                }
+        // 与阻塞/后台路径一致：注册取消信号，执行结束后统一落状态。
+        state.register_cancellation(&task.id);
+        let outcome = executor::run_agent(&state, &task, &message).await;
+        let _ = executor::finalize_task(&state, &mut task, outcome, history_length).await;
+        state.clear_cancellation(&task.id);
 
-                for artifact in task.artifacts.clone() {
-                    let event = StreamResponse::ArtifactUpdate {
-                        artifact_update: TaskArtifactUpdateEvent {
-                            task_id: task.id.clone(),
-                            context_id: task.context_id.clone().unwrap_or_default(),
-                            artifact,
-                            metadata: None,
-                        },
-                    };
-                    let _ = tx
-                        .send(JsonRpcResponse::success(
-                            id.clone(),
-                            serde_json::to_value(&event).unwrap_or_default(),
-                        ))
-                        .await;
-                }
-
-                let final_event = StreamResponse::StatusUpdate {
-                    status_update: TaskStatusUpdateEvent {
-                        task_id: task.id.clone(),
-                        context_id: task.context_id.clone().unwrap_or_default(),
-                        status: task.status.clone(),
-                        metadata: None,
-                    },
-                };
-                let _ = tx
-                    .send(JsonRpcResponse::success(
-                        id.clone(),
-                        serde_json::to_value(&final_event).unwrap_or_default(),
-                    ))
-                    .await;
-
-                let _ = state.task_store.save(task).await;
-            }
-            Err(error) => {
-                task.status = TaskLifecycle::failed(error.to_string());
-                let event = StreamResponse::StatusUpdate {
-                    status_update: TaskStatusUpdateEvent {
-                        task_id: task.id.clone(),
-                        context_id: task.context_id.clone().unwrap_or_default(),
-                        status: task.status.clone(),
-                        metadata: None,
-                    },
-                };
-                let _ = tx
-                    .send(JsonRpcResponse::success(
-                        id.clone(),
-                        serde_json::to_value(&event).unwrap_or_default(),
-                    ))
-                    .await;
-                let _ = state.task_store.save(task).await;
-            }
+        for artifact in task.artifacts.clone() {
+            let event = StreamResponse::ArtifactUpdate {
+                artifact_update: TaskArtifactUpdateEvent {
+                    task_id: task.id.clone(),
+                    context_id: task.context_id.clone().unwrap_or_default(),
+                    artifact,
+                    metadata: None,
+                },
+            };
+            let _ = tx
+                .send(JsonRpcResponse::success(
+                    id.clone(),
+                    serde_json::to_value(&event).unwrap_or_default(),
+                ))
+                .await;
         }
+
+        let final_event = StreamResponse::StatusUpdate {
+            status_update: TaskStatusUpdateEvent {
+                task_id: task.id.clone(),
+                context_id: task.context_id.clone().unwrap_or_default(),
+                status: task.status.clone(),
+                metadata: None,
+            },
+        };
+        let _ = tx
+            .send(JsonRpcResponse::success(
+                id.clone(),
+                serde_json::to_value(&final_event).unwrap_or_default(),
+            ))
+            .await;
     });
 
     let stream = async_stream::stream! {

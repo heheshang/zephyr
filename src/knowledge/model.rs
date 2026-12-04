@@ -87,7 +87,10 @@ impl SearchHit {
 /// 一次检索的完整结果。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SearchResult {
-    /// 命中的切片，按相似度从高到低。
+    /// 命中的切片，按最终排序结果排列。
+    ///
+    /// 混合检索会先做 RRF 融合、再过重排器，因此顺序不一定严格等于
+    /// `similarity` 降序；`similarity` 仍是片段自身与查询的余弦相似度。
     pub hits: Vec<SearchHit>,
     /// 参与本次检索的候选切片总数（被 top_k 截断前的数量）。
     pub candidates: usize,

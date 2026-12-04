@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::agent::context::ExecutionContext;
+use crate::execution::ExecutionContext;
 use crate::sandbox::CodeExecutor;
 use crate::tool::Tool;
 
@@ -59,7 +59,7 @@ impl Tool for ExecutePythonTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::context::ExecutionContext;
+    use crate::execution::ExecutionContext;
     use crate::sandbox::{ExecutionError, ExecutionResult};
     use crate::tool::code::test_support::FakeExecutor;
 

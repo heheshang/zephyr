@@ -56,6 +56,27 @@ pub struct TraceRecord {
     pub conversation_id: String,
     /// 执行中的 agent 名。
     pub agent_name: String,
+    /// 本次运行使用的模型名（模型路由后取最后执行的 agent）。
+    #[serde(default)]
+    pub model: String,
+    /// 本回合累计输入 token。
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// 本回合累计输出 token。
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// 输入 + 输出 token。成本由消费方按模型单价换算。
+    #[serde(default)]
+    pub total_tokens: u64,
+    /// 估算成本（美元）。只有显式配置了单价时才有值。
+    #[serde(default)]
+    pub estimated_cost_usd: Option<f64>,
+    /// 本回合实际执行的步骤数（跨 agent 转移累计）。
+    #[serde(default)]
+    pub steps: usize,
+    /// 转移路径，例如 `assistant -> math`。
+    #[serde(default)]
+    pub transfer_history: Vec<String>,
     /// 用户输入。
     pub input: String,
     /// 最终输出。
@@ -143,6 +164,13 @@ impl TraceRecord {
             trace_id: trace_id.into(),
             conversation_id: conversation_id.into(),
             agent_name: agent_name.into(),
+            model: String::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            estimated_cost_usd: None,
+            steps: 0,
+            transfer_history: Vec::new(),
             input,
             actual_output,
             tools_called,
@@ -246,7 +274,7 @@ impl JsonlTraceWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::event::{
+    use crate::conversation::{
         AgentEvent, ContentItem, Message, ToolCall, ToolResult, ToolResultStatus,
     };
     use crate::eval::transcript::{TranscriptBuilder, TranscriptPart};

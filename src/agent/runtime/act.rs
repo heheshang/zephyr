@@ -1,13 +1,11 @@
 use async_openai::types::chat::{ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls};
 
 use crate::{
-    agent::{
-        context::ExecutionContext,
-        event::{AgentEvent, ContentItem, ToolCall, ToolResult, ToolResultStatus},
-        model::Agent,
-        tool_confirmation::PendingToolCall,
-    },
+    agent::model::Agent,
     constant::{REFLECTION_TOOL_NAME, TRANSFER_TOOL_NAME},
+    conversation::{AgentEvent, ContentItem, ToolCall, ToolResult, ToolResultStatus},
+    execution::ExecutionContext,
+    session::tool_confirmation::PendingToolCall,
     tool::{TransferTool, reflection::ReflectionArgs},
 };
 
@@ -42,37 +40,36 @@ impl Agent {
                     if let Some(tool) = self.toolbox().get(&tool_call.function.name)
                         && tool.requires_confirmation()
                     {
-                        let arguments = serde_json::from_str(&tool_call.function.arguments)
-                            .unwrap_or(serde_json::Value::Null);
-                        context.session.add_event(AgentEvent::new(
-                            context.execution_id.clone(),
-                            self.name().to_owned(),
+                        let arguments = parse_arguments(&tool_call.function.arguments);
+                        self.record_event(
+                            context,
                             vec![ContentItem::ToolCall(ToolCall::new(
                                 tool_call.id.clone(),
                                 tool_call.function.name.clone(),
                                 arguments.clone(),
                             ))],
-                        ));
-                        context.session.add_pending_tool_call(PendingToolCall::new(
-                            tool_call.clone(),
-                            tool.get_confirmation_message(&arguments),
-                        ));
+                        );
+                        context.session.add_pending_tool_call(PendingToolCall {
+                            tool_call_id: tool_call.id.clone(),
+                            name: tool_call.function.name.clone(),
+                            arguments: tool_call.function.arguments.clone(),
+                            confirmation_message: tool.get_confirmation_message(&arguments),
+                        });
                         continue;
                     }
                     self.act(tool_call, context).await?;
                 }
                 ChatCompletionMessageToolCalls::Custom(custom_tool_call) => {
                     tracing::info!("Custom tool call not implemented");
-                    context.session.add_event(AgentEvent::new(
-                        context.execution_id.clone(),
-                        self.name().to_owned(),
+                    self.record_event(
+                        context,
                         vec![ContentItem::ToolResult(ToolResult::new(
                             custom_tool_call.id.clone(),
                             custom_tool_call.custom_tool.name.clone(),
                             ToolResultStatus::Error,
                             "Custom tool call not implemented".to_owned(),
                         ))],
-                    ));
+                    );
                 }
             }
         }
@@ -92,17 +89,16 @@ impl Agent {
     ) -> anyhow::Result<()> {
         let tool_call_id = tool_call.id.clone();
         let args_json = tool_call.function.arguments.clone();
-        let arguments = serde_json::from_str(&args_json).unwrap_or(serde_json::Value::Null);
+        let arguments = parse_arguments(&args_json);
 
-        context.session.add_event(AgentEvent::new(
-            context.execution_id.clone(),
-            self.name().to_owned(),
+        self.record_event(
+            context,
             vec![ContentItem::ToolCall(ToolCall::new(
                 tool_call_id.clone(),
                 TRANSFER_TOOL_NAME.to_owned(),
                 arguments,
             ))],
-        ));
+        );
 
         tracing::info!(
             "Transfer request ({tool_call_id}) from {}: {args_json}",
@@ -133,16 +129,15 @@ impl Agent {
             Err(err) => (format!("Transfer failed: {err}"), ToolResultStatus::Error),
         };
 
-        context.session.add_event(AgentEvent::new(
-            context.execution_id.clone(),
-            self.name().to_owned(),
+        self.record_event(
+            context,
             vec![ContentItem::ToolResult(ToolResult::new(
                 tool_call_id,
                 TRANSFER_TOOL_NAME.to_owned(),
                 status,
                 content,
             ))],
-        ));
+        );
 
         Ok(())
     }
@@ -177,17 +172,16 @@ impl Agent {
     ) -> anyhow::Result<()> {
         let tool_call_id = tool_call.id.clone();
         let args_json = tool_call.function.arguments.clone();
-        let arguments = serde_json::from_str(&args_json).unwrap_or(serde_json::Value::Null);
+        let arguments = parse_arguments(&args_json);
 
-        context.session.add_event(AgentEvent::new(
-            context.execution_id.clone(),
-            self.name().to_owned(),
+        self.record_event(
+            context,
             vec![ContentItem::ToolCall(ToolCall::new(
                 tool_call_id.clone(),
                 REFLECTION_TOOL_NAME.to_owned(),
-                arguments.clone(),
+                arguments,
             ))],
-        ));
+        );
 
         // 解析 `need_replan`——用工具自己的解析规则，保证只有一份。
         let need_replan = ReflectionArgs::needs_replan(&args_json);
@@ -217,16 +211,15 @@ impl Agent {
             format!("Reflection recorded: {analysis}")
         };
 
-        context.session.add_event(AgentEvent::new(
-            context.execution_id.clone(),
-            self.name().to_owned(),
+        self.record_event(
+            context,
             vec![ContentItem::ToolResult(ToolResult::new(
                 tool_call_id,
                 REFLECTION_TOOL_NAME.to_owned(),
                 ToolResultStatus::Success,
                 content,
             ))],
-        ));
+        );
 
         Ok(())
     }
@@ -247,17 +240,16 @@ impl Agent {
         let args_json = tool_call.function.arguments.clone();
 
         // 工具执行 span 的入参。解析失败时退化成 `null`，不阻断执行。
-        let arguments = serde_json::from_str(&args_json).unwrap_or(serde_json::Value::Null);
+        let arguments = parse_arguments(&args_json);
 
-        context.session.add_event(AgentEvent::new(
-            context.execution_id.clone(),
-            self.name().to_owned(),
+        self.record_event(
+            context,
             vec![ContentItem::ToolCall(ToolCall::new(
                 tool_call_id.clone(),
                 tool_name.clone(),
                 arguments.clone(),
             ))],
-        ));
+        );
 
         tracing::info!("Tool call request ({tool_call_id}): {tool_name} with args: {args_json}");
 
@@ -278,7 +270,22 @@ impl Agent {
 
         // 工具执行：与"审批后执行"共用同一份逻辑，
         // 保证两条路径给模型看到的错误措辞一致。
-        let (status, content) = self.execute_tool(&tool_name, &args_json, context).await;
+        //
+        // 取消信号在这里也生效：等待中的工具 future 会被直接丢弃。
+        // 注意：宿主侧已 spawn 的子进程（例如 podman exec）不保证被一并
+        // 终止；需要强一致的路径应把 token 继续传给沙箱执行器。
+        let cancellation = context.cancellation.clone();
+        let (status, content) = match cancellation {
+            Some(cancellation) => tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    scope.finish("tool execution cancelled", true);
+                    anyhow::bail!(crate::execution::CANCELLED_MESSAGE)
+                }
+                result = self.execute_tool(&tool_name, &args_json, context) => result,
+            },
+            None => self.execute_tool(&tool_name, &args_json, context).await,
+        };
 
         tracing::info!("Tool call result ({tool_call_id}): {content}");
         let mut after_callback_result = None;
@@ -294,19 +301,39 @@ impl Agent {
         // 工具失败时 span 标记为 ERROR，让外部框架能识别异常路径。
         let failed = matches!(status, ToolResultStatus::Error);
 
-        context.session.add_event(AgentEvent::new(
-            context.execution_id.clone(),
-            self.name().to_owned(),
+        self.record_event(
+            context,
             vec![ContentItem::ToolResult(ToolResult::new(
                 tool_call_id.clone(),
                 tool_name.clone(),
                 status,
                 result.clone(),
             ))],
-        ));
+        );
 
         scope.finish(&result, failed);
 
         Ok(())
     }
+
+    /// 把一组内容写进当前会话的事件流。
+    ///
+    /// 事件的三元组（`execution_id`、agent 名、内容）在转移、反思、普通工具
+    /// 调用与审批路径里重复出现。集中构造保证这几处的事件形状始终一致——
+    /// 任何一处漏填 agent 名，轨迹与 span 的说法就会分叉。
+    fn record_event(&self, context: &mut ExecutionContext, content: Vec<ContentItem>) {
+        context.session.add_event(AgentEvent::new(
+            context.execution_id.clone(),
+            self.name().to_owned(),
+            content,
+        ));
+    }
+}
+
+/// 解析工具参数。
+///
+/// 坏参数退化成 `null` 而不是报错：模型偶尔会给出格式不合法的 JSON，
+/// 把它当作"空参数"交给工具，比中断整轮执行更接近用户意图。
+fn parse_arguments(args_json: &str) -> serde_json::Value {
+    serde_json::from_str(args_json).unwrap_or(serde_json::Value::Null)
 }

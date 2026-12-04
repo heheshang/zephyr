@@ -23,7 +23,15 @@
 //!     └── Error ─────────────────▶ 中断
 //! ```
 
-use std::{collections::HashMap, io, io::Write, sync::Arc};
+use std::{
+    collections::HashMap,
+    io,
+    io::Write,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     agent::{
@@ -33,6 +41,7 @@ use crate::{
         tool_confirmation::{ToolConfirmation, set_tool_confirmations},
     },
     app::{App, render::styled},
+    execution::{SharedTokenSink, TokenSink},
 };
 
 /// 审批轮次上限。
@@ -49,10 +58,16 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     println!("\n{}", styled(&format!("you> {input}"), "1;36"));
 
     push_user_message(&mut app.context, &input);
-    // 每个用户回合都是新的一次执行：步数、转移次数和转移路径重新计数。
-    app.context.current_step = 0;
-    app.context.transfer_count = 0;
-    app.context.transfer_history.clear();
+    // 每个用户回合都是新的一次执行：预算与路径统一在上下文里复位。
+    app.context.begin_turn();
+
+    // 终端回合默认启用流式输出：模型吐 token 的过程直接可见。
+    // 需要完整 Markdown 渲染时可设 `ZEPHYR_STREAMING=0`。
+    let streaming = crate::env::env_flag(crate::constant::ZEPHYR_STREAMING_ENABLED_ENV, true);
+    let token_sink = streaming.then(|| Arc::new(TerminalTokenSink::new()));
+    if let Some(sink) = &token_sink {
+        app.context.token_sink = Some(SharedTokenSink::new(sink.clone()));
+    }
 
     let started_at = chrono::Utc::now().to_rfc3339();
 
@@ -78,16 +93,20 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
                 let speaker = current_speaker(&result.context, &app.root);
 
                 if let Some(output) = result.output {
-                    let text = match output {
-                        serde_json::Value::String(text) => text,
-                        other => format!(
-                            "```json\n{}\n```",
-                            serde_json::to_string_pretty(&other).unwrap_or_default()
-                        ),
-                    };
-                    println!();
-                    println!("{}", styled(&format!("{speaker}>"), "1;32"));
-                    crate::app::render::render_markdown(&text);
+                    let text = output_text(&output);
+                    let streamed = token_sink
+                        .as_ref()
+                        .map(|sink| sink.streamed_text())
+                        .unwrap_or_default();
+                    let already_rendered =
+                        !streamed.trim().is_empty() && streamed.trim() == text.trim();
+
+                    if already_rendered {
+                        // 流式已经把同一段文字打出来了，别再重复渲染一遍。
+                        println!();
+                    } else {
+                        render_answer(&speaker, &text);
+                    }
                 }
 
                 app.context = result.context;
@@ -120,18 +139,98 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
     }
 }
 
+/// 把最终输出转成终端文本。
+///
+/// 字符串原样返回；结构化输出用 JSON 代码块包一层，
+/// 避免模型给出的对象被终端压成一行看不清。
+fn output_text(output: &serde_json::Value) -> String {
+    match output {
+        serde_json::Value::String(text) => text.clone(),
+        other => format!(
+            "```json\n{}\n```",
+            serde_json::to_string_pretty(other).unwrap_or_default()
+        ),
+    }
+}
+
+/// 打印最终答案。
+fn render_answer(speaker: &str, text: &str) {
+    println!();
+    println!("{}", styled(&format!("{speaker}>"), "1;32"));
+    crate::app::render::render_markdown(text);
+}
+
+/// 终端流式接收端。
+///
+/// 只在**第一次拿到 token** 时打印 `agent>` 前缀，避免工具调用步骤
+/// 也吐一个空前缀。`on_agent_start` 会切换当前 agent 并清空本轮文本，
+/// 这样回合结束时可以判断"最终答案是否已经流式打印过"。
+#[derive(Debug, Default)]
+struct TerminalTokenSink {
+    agent: Mutex<String>,
+    started: AtomicBool,
+    streamed: Mutex<String>,
+}
+
+impl TerminalTokenSink {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn streamed_text(&self) -> String {
+        self.streamed
+            .lock()
+            .map(|text| text.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl TokenSink for TerminalTokenSink {
+    fn on_agent_start(&self, agent_name: &str) {
+        if let Ok(mut agent) = self.agent.lock() {
+            *agent = agent_name.to_owned();
+        }
+        if let Ok(mut text) = self.streamed.lock() {
+            text.clear();
+        }
+        self.started.store(false, Ordering::SeqCst);
+    }
+
+    fn has_emitted(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    fn on_token(&self, delta: &str) {
+        if !self.started.swap(true, Ordering::SeqCst) {
+            let agent = self
+                .agent
+                .lock()
+                .map(|agent| agent.clone())
+                .unwrap_or_default();
+            print!("\n{}> ", styled(&agent, "1;32"));
+        }
+
+        print!("{delta}");
+        let _ = io::stdout().flush();
+
+        if let Ok(mut text) = self.streamed.lock() {
+            text.push_str(delta);
+        }
+    }
+}
+
 /// 找出当前实际在跑的 agent。
 ///
 /// 转移发生后，最后一条转移路径的终点就是当前执行者。
+/// 路径的解析统一交给 [`ExecutionContext::last_transfer_target`]，
+/// 这里不再重复拆字符串。
 fn active_agent(
     context: &ExecutionContext,
     root: &Arc<Agent>,
     agents: &HashMap<String, Arc<Agent>>,
 ) -> Arc<Agent> {
     context
-        .transfer_history
-        .last()
-        .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
+        .last_transfer_target()
         .and_then(|name| agents.get(name))
         .cloned()
         .unwrap_or_else(|| root.clone())
@@ -143,9 +242,7 @@ fn active_agent(
 /// 否则用户看到"assistant>"却不知道实际是谁在答。
 fn current_speaker(context: &ExecutionContext, root: &Agent) -> String {
     context
-        .transfer_history
-        .last()
-        .and_then(|hop| hop.rsplit_once(" -> ").map(|(_, to)| to))
+        .last_transfer_target()
         .unwrap_or_else(|| root.name())
         .to_owned()
 }
@@ -187,7 +284,7 @@ fn prompt_confirmations(context: &ExecutionContext) -> anyhow::Result<Vec<ToolCo
         };
 
         confirmations.push(ToolConfirmation {
-            tool_call_id: call.tool_call.id.clone(),
+            tool_call_id: call.tool_call_id.clone(),
             reason: Some(if approved {
                 "approved in terminal".to_owned()
             } else {

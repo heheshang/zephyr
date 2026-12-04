@@ -7,10 +7,8 @@ use async_openai::types::chat::{
 use serde_json::Value;
 
 use crate::{
-    agent::{
-        callback::before_llm_callback::context_optimizer::{ContextOptimizer, count_token},
-        event::ContentItem,
-    },
+    agent::callback::before_llm_callback::context_optimizer::{ContextOptimizer, count_token},
+    conversation::ContentItem,
     llm::llm_request::LlmRequest,
     session::model::Session,
 };

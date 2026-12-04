@@ -46,6 +46,7 @@ pub mod help;
 pub mod improve_cli;
 pub mod improve_runner;
 pub mod input;
+pub mod profiles;
 pub mod prompts;
 pub mod render;
 pub mod runner;

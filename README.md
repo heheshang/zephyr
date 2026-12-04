@@ -45,18 +45,29 @@ AI Agent framework in Rust.
 | ------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | ReAct 运行时 | `think → act → observe` 循环，最多 `max_steps` 步                         | `src/agent/runtime/`                                                 |
 | 工具系统     | 统一 `Tool` trait，schema 由 `schemars` 自动生成                          | `src/tool.rs`、`src/tool/`                                           |
-| 工具人工确认 | 危险工具挂起为 `PendingToolCall`，等待外部批准后恢复                      | `src/agent/tool_confirmation.rs`                                     |
-| 会话管理     | `SessionManager` 抽象，当前**只有内存实现**（进程重启即丢）               | `src/session/`                                                       |
-| 事件溯源     | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                     | `src/agent/event.rs`                                                 |
+| 工具人工确认 | 危险工具挂起为 `PendingToolCall`，等待外部批准后恢复                      | `src/session/tool_confirmation.rs`                                     |
+| 会话管理     | `SessionManager` 抽象；默认 SQLite 持久化，打开失败回退内存实现            | `src/session/sqlite_manager.rs`                                      |
+| 事件溯源     | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                     | `src/conversation.rs`                                                 |
 | 长期记忆     | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                    | `src/memory/`                                                        |
-| 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）** | `src/knowledge/`                                                     |
+| 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排** | `src/knowledge/`                                                     |
+| 检索评估     | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                    | `src/knowledge/rerank.rs`                                            |
 | 知识库工具   | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                | `src/tool/knowledge_tool.rs`                                         |
 | 上下文优化   | token 计数、结果压缩、滑动窗口、增量摘要                                  | `src/agent/callback/before_llm_callback/context_optimizer/`          |
 | 结构化输出   | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                     | `src/llm/ask.rs`                                                     |
+| LLM 可靠性   | 统一超时 + 429/5xx 指数退避；流式失败且未吐字时自动回退到一次性请求       | `src/llm/retry.rs`、`src/agent/runtime/think.rs`                     |
+| 流式输出     | SSE content delta 实时输出；工具参数内部聚合；`ZEPHYR_STREAMING=0` 可退回完整 Markdown 渲染 | `src/agent/runtime/think.rs`、`src/app/turn.rs`                      |
 | MCP 客户端   | 通过子进程 stdio 接入外部 MCP Server，动态注册工具                        | `src/tool/mcp/`                                                      |
+| 文件工具边界 | 读/列/删/解压受 `ZEPHYR_WORKSPACE_ROOT` 约束，拒绝 `..`、绝对路径与 symlink 逃逸 | `src/tool/file/policy.rs`                                            |
+| 工具输出安全 | 外部工具结果包进 `<tool_output>` 并声明为不可信数据，防止 prompt injection | `src/conversation.rs`、`src/agent/model.rs`                           |
+| 遥测脱敏     | OTel 内容属性导出前脱敏 `sk-*` / Bearer / JSON/env 里的 key、token        | `src/eval/redact.rs`                                                 |
 | A2A 协议     | Agent Card + JSON-RPC over HTTP：既能当服务端被调用，也能当客户端调远端   | `src/a2a/`                                                           |
+| A2A 异步/取消 | `returnImmediately` 真正后台执行；`CancelTask` 通过取消信号中止 LLM/工具 | `src/a2a/server/dispatch.rs`、`src/a2a/server/executor.rs`           |
+| A2A 任务持久化 | 任务 JSON 落 SQLite，重启后仍可按 `taskId` / `contextId` 查询与续接      | `src/a2a/task_store/sqlite.rs`                                       |
+| CI Rust 门禁 | PR/push 自动跑 `fmt` + `clippy -D warnings` + 全量测试（跳过网络用例）    | `.github/workflows/eval-gate.yml`                                    |
 | A2A 鉴权     | HTTP Bearer Token（常量时间比较），Agent Card 公开、`/rpc` 受保护         | `src/a2a/auth.rs`                                                    |
 | Agent 树     | `set_sub_agents` 组装父子关系，转移目标 = 子 + 父 + 兄弟                  | `src/agent/tree.rs`                                                  |
+| Agent 装配   | `AgentProfile` 声明名字/描述/步数/模型/工具归属；模型可用环境变量覆盖      | `src/app/profiles.rs`                                                |
+| 轨迹与成本   | `TraceRecord` 记录 model / token / steps / transfer_history / 估算成本    | `src/eval/jsonl.rs`、`src/eval/cost.rs`                              |
 | 终端组装层   | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                 | `src/app/`                                                           |
 | 规划工具     | `create_tasks` 任务清单，供复杂多步任务使用                               | `src/tool/planning.rs`、`src/planning/`                              |
 | 反思工具     | `reflection` 显式暴露"是否需要重新规划"的决策点                           | `src/tool/reflection.rs`                                             |
@@ -624,7 +635,7 @@ pub struct Session {
 }
 ```
 
-`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，当前**只有内存实现**（`InMemorySessionManager`），持久化后端（SQLite / Redis）尚未实现——trait 的存在正是为了让后端可替换。
+`state: HashMap<String, Value>` 是刻意设计的**弱类型扩展槽**：框架不认识的键（`tool_confirmations`、`context_summary`、`last_summary_idx`）都放这里，避免为了加一个状态就给 `Session` 加字段。`SessionManager` 是 trait，默认实现是 **SQLite**（`SqliteSessionManager`，`.zephyr/sessions.db`），打开失败时回退 `InMemorySessionManager`；trait 的存在让后端可替换（Redis 等）。
 
 **两阶段审批协议** —— 这是本项目"人工介入"的核心机制，跨越两次 `run()` 调用：
 
@@ -651,7 +662,7 @@ sequenceDiagram
 
 两个设计细节值得强调：
 
-1. **审批结果放在 `session.state` 里跨调用传递**，而不是靠内存传递——因此"挂起 → 外部批准 → 恢复"这三步可以发生在**不同的 `run()` 调用**之间。> 注意：当前 `SessionManager` 只有内存实现，所以"进程重启后仍可恢复"是 trait 预留的能力，尚未落地。
+1. **审批结果放在 `session.state` 里跨调用传递**，而不是靠内存传递——因此"挂起 → 外部批准 → 恢复"这三步可以发生在**不同的 `run()` 调用**之间。默认的 SQLite 会话存储让这个协议在**进程重启后**仍然成立。
 2. **`ToolConfirmation.modified_arguments`** 允许审批者在批准的同时**改写工具参数**。例如批准 `delete_file` 但把路径换成别的目录，这比简单的 yes/no 实用得多。
 
 同时，这个阶段把 `runtime.rs` 按职责拆开（`refactor-after-ep10`），工具执行逻辑独立到 `src/agent/runtime/act.rs`（当时叫 `tool_exec.rs`，后随运行时拆分一并改名）。
@@ -1112,7 +1123,7 @@ pub struct SkillInfo {
 | `src/a2a/server/`             | 服务端：Agent Card + `POST /rpc` + 方法分派 + SSE             |
 | `src/a2a/client/`             | 客户端：发现 + 发消息 + 查任务                                |
 | `src/a2a/client_tool.rs`      | 把远端 A2A agent 包装成本地 `Tool`                            |
-| `src/a2a/task_store/`         | 任务存储（内存实现 + Session 桥接）+ 任务状态机               |
+| `src/a2a/task_store/`         | 任务存储（SQLite / 内存 / Session 桥接）+ 任务状态机          |
 | `src/a2a/sse.rs`              | SSE 流解析（服务端与客户端共用同一套规则）                    |
 
 关键设计：
@@ -1436,9 +1447,9 @@ flowchart LR
 
 | 顺序 | 文件                   | 读它是为了知道                                                   |
 | ---- | ---------------------- | ---------------------------------------------------------------- |
-| 6    | `src/agent/event.rs`   | `AgentEvent` / `ContentItem` 三种内容如何组织历史                |
+| 6    | `src/conversation.rs`   | `AgentEvent` / `ContentItem` 三种内容如何组织历史                |
 | 7    | `src/session/model.rs` | `Session` 三块数据（events / state / pending_tool_calls）        |
-| 8    | `src/agent/context.rs` | `ExecutionContext` 与 `Session` 的区别（前者是单次执行的临时态） |
+| 8    | `src/execution.rs` | `ExecutionContext` 与 `Session` 的区别（前者是单次执行的临时态） |
 
 ### 阶段 ③ 单步流程：把工具与确认机制吃透
 
@@ -1446,7 +1457,7 @@ flowchart LR
 | ---- | -------------------------------- | --------------------------------------------- |
 | 9    | `src/agent/runtime/act.rs`       | 工具怎么执行、回调怎么短路、确认怎么挂起      |
 | 10   | `src/tool.rs`                    | `Tool` trait 契约、`build_toolbox()` 装配逻辑 |
-| 11   | `src/agent/tool_confirmation.rs` | 审批数据结构和两阶段恢复协议                  |
+| 11   | `src/session/tool_confirmation.rs` | 审批数据结构和两阶段恢复协议                  |
 | 12   | `src/llm/llm_request.rs`         | 事件如何翻译成 OpenAI 的 `messages`           |
 
 ### 阶段 ④ 扩展点：理解框架的"可插拔"设计
@@ -1504,7 +1515,7 @@ flowchart TD
 补充说明：
 
 - **①** `ContextOptimizer` 的压缩规则表以**工具名**为键。历史上表里写的是 `tavily_search` / `search_web` / `create_file`——都不是真实工具名（真实的是 `web_search`），于是**压缩从未真正发生过**，而且没有任何报错。现在由 `compaction_rule_keys_match_real_tool_names` 测试锁住这条不变量。
-- **②** `prepare_llm_request` 检测的是 `session.pending_tool_calls` + `session.state["tool_confirmations"]` 的组合。通过 `Agent::run(prompt, id, Some(confirmations))` 走标准入口，或像 `src/app/turn.rs` 那样用 `set_tool_confirmations()` 写入状态再调 `run_in_context` 都可以。**不要写裸字符串** `"tool_confirmations"`——键名与读写封装集中在 `src/agent/tool_confirmation.rs`。
+- **②** `prepare_llm_request` 检测的是 `session.pending_tool_calls` + `session.state["tool_confirmations"]` 的组合。通过 `Agent::run(prompt, id, Some(confirmations))` 走标准入口，或像 `src/app/turn.rs` 那样用 `set_tool_confirmations()` 写入状态再调 `run_in_context` 都可以。**不要写裸字符串** `"tool_confirmations"`——键名与读写封装集中在 `src/session/tool_confirmation.rs`。
 - **③** `think()` 必须用 `llm_request.tools` 而不是 `self.tool_definitions()`，否则动态生成的 `transfer_to_agent` 会被丢掉。
 
 ---
@@ -2387,15 +2398,15 @@ pub trait AgentObserver: Send + Sync {
 
 1. **作用域而非回调**。span 需要"开始"与"结束"两个时刻配对，而 callback 是"事件发生后的一个点"——承载不了。三个 scope 类型都是 RAII：`Drop` 时自动结束 span，早退路径（`?` 提前返回、before-callback 短路）**不会漏掉 `end()`**。
 2. **显式传递父子关系**。OTel 的父子关系默认走线程局部的"当前 span"，而 agent 循环是 `async` 的——线程在 await 点被调度走后，"当前 span"就不再可靠（症状是 trace 树碎成平铺的一堆 span，且**没有任何报错**）。所以 `ExecutionContext` 显式携带 `ObserverContext`，每次建 span 时从它取父上下文。
-3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`——`src/agent/` 只认识 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
+3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`（定义在 `src/execution.rs`，因为它是执行上下文的一个字段）——`src/agent/` 只认识 `src/observation.rs` 里的 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
 
-依赖方向是「后端 → agent」：
+依赖方向是「后端 → observation 契约」：
 
 ```text
-  src/agent/observer.rs        ← 契约（trait + scope + ObserverContext + NullObserver）
-         ▲
-         │ 实现
-  src/eval/observer/otel.rs    ← 后端（唯一知道 opentelemetry 的地方）
+  src/observation.rs           ← 契约（trait + scope + AgentOutcome + NullObserver）
+         ▲              ▲
+         │ 使用          │ 实现
+  src/agent/      src/eval/observer/otel.rs    ← 后端（唯一知道 opentelemetry 的地方）
 ```
 
 ### `src/multi_agent/` — 多智能体

@@ -184,7 +184,7 @@ impl Evaluator {
     /// 评估集就只剩"已经做对的事"，永远长不出回归用例。
     pub fn finish_turn(
         &self,
-        context: &crate::agent::context::ExecutionContext,
+        context: &crate::execution::ExecutionContext,
         agent_name: &str,
         success: bool,
         error: Option<String>,
@@ -219,6 +219,17 @@ impl Evaluator {
         );
         record.link_tool_results();
 
+        // 执行轨迹与用量：让"跑了多少步 / 换了几个 agent / 花了多少 token"
+        // 在 JSONL 里可查。成本由消费方按 model 单价换算。
+        record.model = context.model.clone();
+        record.input_tokens = context.input_tokens;
+        record.output_tokens = context.output_tokens;
+        record.total_tokens = context.total_tokens();
+        record.estimated_cost_usd =
+            crate::eval::cost::estimate_from_env(context.input_tokens, context.output_tokens);
+        record.steps = context.total_steps;
+        record.transfer_history = context.transfer_history.clone();
+
         if let Err(write_error) = writer.write(&record) {
             tracing::warn!("failed to write JSONL trace: {write_error:#}");
         }
@@ -246,9 +257,10 @@ mod tests {
     #[test]
     fn disabled_evaluator_records_nothing() {
         let evaluator = Evaluator::init(None, None).unwrap();
-        let context = crate::agent::context::ExecutionContext::new(
-            crate::session::model::Session::new("test-session".to_owned(), None),
-        );
+        let context = crate::execution::ExecutionContext::new(crate::session::model::Session::new(
+            "test-session".to_owned(),
+            None,
+        ));
 
         // 没有开 `ZEPHYR_EVAL_TRACE_ENABLED` 时 writer 为 None，这里只验证不 panic。
         evaluator.finish_turn(&context, "assistant", true, None, "2026-01-01T00:00:00Z");

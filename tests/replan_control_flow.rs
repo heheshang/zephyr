@@ -51,7 +51,7 @@ fn replans_are_capped_to_prevent_an_endless_loop() -> anyhow::Result<()> {
 
     assert_eq!(
         accepted,
-        zephyr::agent::context::MAX_REPLANS,
+        zephyr::execution::MAX_REPLANS,
         "重规划次数必须被上限约束"
     );
     Ok(())
@@ -61,7 +61,7 @@ fn replans_are_capped_to_prevent_an_endless_loop() -> anyhow::Result<()> {
 fn a_refused_replan_clears_the_flag() -> anyhow::Result<()> {
     // 请求被拒绝时标志必须清掉——否则会带着过期的请求进入下一步。
     let mut context = ExecutionContext::new(Session::new("s1".to_owned(), None));
-    for _ in 0..zephyr::agent::context::MAX_REPLANS {
+    for _ in 0..zephyr::execution::MAX_REPLANS {
         context.request_replan();
         context.replan_requested = false;
     }

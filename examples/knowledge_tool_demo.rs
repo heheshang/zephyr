@@ -107,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
         .any(|item| {
             matches!(
                 item,
-                zephyr::agent::event::ContentItem::ToolCall(call) if call.name == "search_knowledge"
+                zephyr::conversation::ContentItem::ToolCall(call) if call.name == "search_knowledge"
             )
         });
     println!("Agent 调用了 search_knowledge: {used_search}");
@@ -117,7 +117,7 @@ async fn main() -> anyhow::Result<()> {
     let output = add_tool
         .execute(
             r#"{"title": "DNS", "source": "https://example.com/dns", "content": "DNS 把域名解析成 IP 地址。"}"#,
-            &zephyr::agent::context::ExecutionContext::default(),
+            &zephyr::execution::ExecutionContext::default(),
         )
         .await?;
     println!("add_knowledge 输出：{output}");

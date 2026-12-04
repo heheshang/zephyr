@@ -127,7 +127,7 @@ impl AgentTool {
                         .pending_tool_calls
                         .iter()
                         .map(|pending| ToolConfirmation {
-                            tool_call_id: pending.tool_call.id.clone(),
+                            tool_call_id: pending.tool_call_id.clone(),
                             reason: Some("auto-approved by AgentTool".to_owned()),
                             approved: true,
                             modified_arguments: None,

@@ -14,7 +14,7 @@
 //! 评判侧的智能可以随时替换而不动业务代码。
 //!
 //! 更进一步：**采集层连"怎么记录"也不决定**——它只实现
-//! [`crate::agent::observer::AgentObserver`] 契约，记录策略全部在
+//! [`crate::observation::AgentObserver`] 契约，记录策略全部在
 //! [`observer`] 模块里。`src/agent/` 编排层对 `opentelemetry`
 //! **零编译期依赖**。
 //!
@@ -25,6 +25,7 @@
 //!   ├── mod.rs         ── 模块入口与总览
 //!   ├── telemetry.rs   ── OTel Tracer 生命周期与导出器装配
 //!   ├── genai.rs       ── GenAI 语义约定的 span 构造
+//!   ├── redact.rs      ── 遥测内容脱敏（不碰本地 JSONL）
 //!   ├── transcript.rs  ── Transcript 模型：把会话事件翻译成规范格式
 //!   ├── jsonl.rs       ── JSONL 轨迹落盘（DeepEval 的输入契约）
 //!   ├── outcome.rs     ── Outcome（环境终态）快照采集
@@ -58,10 +59,12 @@
 //! 属性的**字符串常量**统一放在 [`crate::constant`]，避免在业务代码里硬编码
 //! 易漂移的字符串。
 
+pub mod cost;
 pub mod genai;
 pub mod jsonl;
 pub mod observer;
 pub mod outcome;
+pub mod redact;
 pub mod telemetry;
 pub mod transcript;
 

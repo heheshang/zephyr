@@ -28,7 +28,7 @@ use std::sync::Arc;
 use crate::{
     a2a::{
         server::A2AServerState,
-        task_store::TaskLifecycle,
+        task_store::{TaskLifecycle, truncate_history},
         types::{Artifact, Message, Task, TaskStatus},
     },
     agent::{
@@ -43,6 +43,69 @@ pub struct AgentOutcome {
     pub artifacts: Vec<Artifact>,
     /// 映射后的任务状态。
     pub status: TaskStatus,
+}
+
+/// 一次任务执行的最终归类。
+///
+/// 阻塞、后台、流式三条路径共用它，避免"取消"与"失败"在不同路径上
+/// 被映射成不同的任务状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskFinalization {
+    /// 正常拿到了 agent 结果（可能完成，也可能进入 `input_required`）。
+    Applied,
+    /// 执行被取消。
+    Canceled,
+    /// 执行失败，附带错误文本。
+    Failed(String),
+}
+
+/// 把一次 `run_agent` 的结果落到任务存储里。
+///
+/// # 取消优先于结果
+///
+/// 取消与完成可能同时发生：`CancelTask` 已经触发信号，而 agent 恰好
+/// 在同一时刻返回了结果。此时**取消优先**——否则取消请求会被一次
+/// 迟到的成功覆盖，客户端看到的状态与自己的操作不一致。
+pub async fn finalize_task(
+    state: &Arc<A2AServerState>,
+    task: &mut Task,
+    outcome: anyhow::Result<AgentOutcome>,
+    history_length: Option<usize>,
+) -> TaskFinalization {
+    let canceled = state
+        .cancellation(&task.id)
+        .is_some_and(|cancellation| cancellation.is_cancelled());
+
+    let finalization = match outcome {
+        Ok(result) if !canceled => {
+            task.artifacts = result.artifacts;
+            task.status = result.status;
+            TaskFinalization::Applied
+        }
+        Ok(_) => {
+            task.status = TaskLifecycle::canceled();
+            TaskFinalization::Canceled
+        }
+        Err(_) if canceled => {
+            task.status = TaskLifecycle::canceled();
+            TaskFinalization::Canceled
+        }
+        Err(error) => {
+            let message = error.to_string();
+            task.status = TaskLifecycle::failed(message.clone());
+            TaskFinalization::Failed(message)
+        }
+    };
+
+    if let Some(history_length) = history_length {
+        truncate_history(task, Some(history_length));
+    }
+
+    if let Err(error) = state.task_store.save(task.clone()).await {
+        tracing::warn!("failed to persist A2A task {}: {error}", task.id);
+    }
+
+    finalization
 }
 
 /// 确保任务带有 `contextId`，并把它回填到最后一条历史消息上。
@@ -113,6 +176,12 @@ pub async fn run_agent(
         .await?;
     let mut context = ExecutionContext::new(session);
 
+    // 把任务级取消信号带进运行时：`CancelTask` 触发的取消会在这里
+    // 变成 `run_in_context` 的 `select!` 分支。
+    if let Some(cancellation) = state.cancellation(&task.id) {
+        context = context.with_cancellation(cancellation);
+    }
+
     // 把 A2A 消息的文本部分作为用户消息推进 agent。
     let text = message.text();
     push_user_message(&mut context, &text);
@@ -169,5 +238,134 @@ pub async fn run_agent(
             })
         }
         AgentStatus::Error => Err(anyhow::anyhow!("agent execution failed")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        a2a::{
+            card::AgentCard,
+            task_store::InMemoryTaskStore,
+            types::{Artifact, TaskState},
+        },
+        agent::model::Agent,
+        session::session_manager::InMemorySessionManager,
+        tool::ToolBox,
+    };
+
+    fn state() -> Arc<A2AServerState> {
+        let agent = Arc::new(Agent::new(
+            "test-model".to_owned(),
+            vec!["test".to_owned()],
+            Arc::new(ToolBox::new()),
+        ));
+        let card = AgentCard::from_agent(&agent, "http://127.0.0.1/rpc", "1.0");
+        Arc::new(A2AServerState::new(
+            agent,
+            card,
+            Arc::new(InMemoryTaskStore::new()),
+            Arc::new(InMemorySessionManager::new()),
+        ))
+    }
+
+    fn task() -> Task {
+        let mut task = Task::new_submitted(Some("ctx".to_owned()));
+        task.status = TaskLifecycle::working();
+        task
+    }
+
+    #[tokio::test]
+    async fn a_successful_outcome_is_applied() {
+        let state = state();
+        let mut task = task();
+        state.register_cancellation(&task.id);
+
+        let outcome = Ok(AgentOutcome {
+            artifacts: vec![Artifact::new_text("result", "done")],
+            status: TaskLifecycle::completed(),
+        });
+        let result = finalize_task(&state, &mut task, outcome, None).await;
+
+        assert_eq!(result, TaskFinalization::Applied);
+        assert_eq!(task.status.state, TaskState::Completed);
+        assert_eq!(task.artifacts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancellation_wins_over_a_late_success() {
+        let state = state();
+        let mut task = task();
+        let cancellation = state.register_cancellation(&task.id);
+        cancellation.cancel();
+
+        let outcome = Ok(AgentOutcome {
+            artifacts: vec![Artifact::new_text("result", "late")],
+            status: TaskLifecycle::completed(),
+        });
+        let result = finalize_task(&state, &mut task, outcome, None).await;
+
+        assert_eq!(result, TaskFinalization::Canceled);
+        assert_eq!(task.status.state, TaskState::Canceled);
+    }
+
+    #[tokio::test]
+    async fn an_error_is_mapped_to_failed() {
+        let state = state();
+        let mut task = task();
+        state.register_cancellation(&task.id);
+
+        let outcome = Err(anyhow::anyhow!("boom"));
+        let result = finalize_task(&state, &mut task, outcome, None).await;
+
+        assert_eq!(result, TaskFinalization::Failed("boom".to_owned()));
+        assert_eq!(task.status.state, TaskState::Failed);
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use crate::{
+        a2a::{
+            card::AgentCard,
+            task_store::InMemoryTaskStore,
+            types::{Message, Role},
+        },
+        agent::model::Agent,
+        session::session_manager::InMemorySessionManager,
+        tool::ToolBox,
+    };
+
+    fn state() -> Arc<A2AServerState> {
+        let agent = Arc::new(Agent::new(
+            "test-model".to_owned(),
+            vec!["test".to_owned()],
+            Arc::new(ToolBox::new()),
+        ));
+        let card = AgentCard::from_agent(&agent, "http://127.0.0.1/rpc", "1.0");
+        Arc::new(A2AServerState::new(
+            agent,
+            card,
+            Arc::new(InMemoryTaskStore::new()),
+            Arc::new(InMemorySessionManager::new()),
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_pre_cancelled_task_never_reaches_the_model() {
+        let state = state();
+        let mut task = Task::new_submitted(Some("ctx".to_owned()));
+        task.status = TaskLifecycle::working();
+        let cancellation = state.register_cancellation(&task.id);
+        cancellation.cancel();
+
+        let message = Message::new_text(Role::User, "hello", None, None);
+        let error = match run_agent(&state, &task, &message).await {
+            Ok(_) => panic!("a cancelled task must not call the model"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("cancelled"));
     }
 }

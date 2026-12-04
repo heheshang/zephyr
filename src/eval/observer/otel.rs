@@ -38,15 +38,10 @@ use opentelemetry::trace::{Span as _, Status, TraceContextExt, Tracer};
 use opentelemetry::{Context as OtelContext, KeyValue};
 
 use crate::{
-    agent::{
-        model::AgentStatus,
-        observer::{
-            AgentObserver, AgentOutcome, AgentScope, ChatScope, ObserverContext, ScopeSink,
-            ToolScope,
-        },
-    },
     constant::ZEPHYR_TRACER_NAME,
     eval::genai,
+    execution::{AgentStatus, ObserverContext},
+    observation::{AgentObserver, AgentOutcome, AgentScope, ChatScope, ScopeSink, ToolScope},
 };
 
 /// OTel 观测器：把运行时事件翻译成 OTel span。
@@ -134,7 +129,7 @@ impl AgentObserver for OtelObserver {
         // trace id 为空说明后端是 no-op（未启用 OTel 导出），
         // 退回本地派生 id。
         let trace_id = if trace_id.is_empty() {
-            crate::agent::observer::local_trace_id(session_id)
+            crate::observation::local_trace_id(session_id)
         } else {
             trace_id
         };
@@ -305,7 +300,7 @@ impl ScopeSink for OtelSpanSink {
 /// 失败 trace 是 Badcase 回流的入口。如果失败时不记录已发生的
 /// 对话，Badcase 里就只剩一个错误消息，**没有任何可供归因的证据**。
 fn root_span_content_attributes(
-    context: &crate::agent::context::ExecutionContext,
+    context: &crate::execution::ExecutionContext,
     output: Option<&serde_json::Value>,
     failed: bool,
 ) -> Vec<KeyValue> {
@@ -364,7 +359,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::agent::observer::ObserverContext;
+    use crate::observation::ObserverContext;
 
     /// 串行化 OTel 测试的锁。
     ///
@@ -423,7 +418,7 @@ mod tests {
         tool.finish("2", false);
 
         agent_scope.finish(&AgentOutcome {
-            context: &crate::agent::context::ExecutionContext::default(),
+            context: &crate::execution::ExecutionContext::default(),
             output: Some(&serde_json::json!("done")),
             error: None,
             status: AgentStatus::Complete,
@@ -478,7 +473,7 @@ mod tests {
         let mut chat = observer.start_chat(&ctx, "qwen-plus", "[{\"role\":\"user\"}]");
         chat.finish(Some("[]"), Some((10, 5)), None);
         agent_scope.finish(&AgentOutcome {
-            context: &crate::agent::context::ExecutionContext::default(),
+            context: &crate::execution::ExecutionContext::default(),
             output: Some(&serde_json::json!("done")),
             error: None,
             status: AgentStatus::Complete,
@@ -552,13 +547,13 @@ mod tests {
         chat.finish(Some("[]"), None, None);
 
         child_scope.finish(&AgentOutcome {
-            context: &crate::agent::context::ExecutionContext::default(),
+            context: &crate::execution::ExecutionContext::default(),
             output: Some(&serde_json::json!("2")),
             error: None,
             status: AgentStatus::Complete,
         });
         root_scope.finish(&AgentOutcome {
-            context: &crate::agent::context::ExecutionContext::default(),
+            context: &crate::execution::ExecutionContext::default(),
             output: Some(&serde_json::json!("2")),
             error: None,
             status: AgentStatus::Complete,
@@ -635,7 +630,7 @@ mod tests {
         let mut chat = observer.start_chat(&ctx, "qwen-plus", "[]");
         chat.finish(Some("[]"), None, None);
         agent_scope.finish(&AgentOutcome {
-            context: &crate::agent::context::ExecutionContext::default(),
+            context: &crate::execution::ExecutionContext::default(),
             output: None,
             error: None,
             status: AgentStatus::Complete,

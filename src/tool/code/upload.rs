@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::agent::context::ExecutionContext;
+use crate::execution::ExecutionContext;
 use crate::sandbox::{CodeExecutor, WorkspacePath};
 use crate::tool::Tool;
 
@@ -114,7 +114,7 @@ impl Tool for UploadFileTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::context::ExecutionContext;
+    use crate::execution::ExecutionContext;
     use crate::tool::code::test_support::FakeExecutor;
 
     fn tool_for(root: &std::path::Path, fake: Arc<FakeExecutor>) -> UploadFileTool {

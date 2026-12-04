@@ -1,12 +1,14 @@
 use serde::de::DeserializeOwned;
 
-use crate::agent::{
-    context::ExecutionContext,
-    event::{AgentEvent, ContentItem, Message},
-    model::{Agent, AgentResult, AgentStatus},
-    observer::AgentOutcome,
-    runtime::step::StepResult,
-    tool_confirmation::{self, ToolConfirmation},
+use crate::{
+    agent::{
+        model::{Agent, AgentResult, AgentStatus},
+        runtime::step::StepResult,
+    },
+    conversation::{AgentEvent, ContentItem, Message},
+    execution::ExecutionContext,
+    observation::AgentOutcome,
+    session::tool_confirmation::{self, ToolConfirmation},
 };
 
 pub mod act;
@@ -32,12 +34,17 @@ impl Agent {
     ///
     /// # 编排层只负责"发生了什么"
     ///
-    /// 这里不碰任何遥测 API：作用域由 [`crate::agent::observer::AgentObserver`]
+    /// 这里不碰任何遥测 API：作用域由 [`crate::observation::AgentObserver`]
     /// 的实现创建，编排层只负责把结果交给它。
     pub async fn run_in_context(
         &self,
         mut context: ExecutionContext,
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
+        // 已经被取消的运行不再建立 span，也不发起任何模型调用。
+        if context.is_cancelled() {
+            anyhow::bail!(crate::execution::CANCELLED_MESSAGE);
+        }
+
         // 建立 agent 作用域：实现方会把新 span 的父上下文写回
         // `context.observer`，后续 chat / tool 就挂在它下面。
         let mut scope = self.observer().start_agent(
@@ -77,8 +84,19 @@ impl Agent {
         &self,
         context: &mut ExecutionContext,
     ) -> anyhow::Result<AgentResult<serde_json::Value>> {
+        // 流式输出按 agent 分段：转移后终端能显示新的发言者。
+        if let Some(sink) = &context.token_sink {
+            sink.on_agent_start(self.name());
+        }
+        // 轨迹里记录"最后实际执行的是哪个模型"；模型路由后各 agent 可能不同。
+        context.model = self.model().to_owned();
+
         let client = async_openai::Client::new();
         loop {
+            if context.is_cancelled() {
+                anyhow::bail!(crate::execution::CANCELLED_MESSAGE);
+            }
+
             if context.current_step >= self.max_steps() {
                 anyhow::bail!(
                     "Agent exceeded the maximum of {} steps without a final answer",
@@ -86,7 +104,21 @@ impl Agent {
                 );
             }
 
-            match self.step(&client, context).await? {
+            // 取消要在**步与步之间**也能生效：`select!` 让等待中的
+            // `step`（可能正卡在 LLM 或 embedding 请求上）被直接丢弃。
+            let cancellation = context.cancellation.clone();
+            let step = match cancellation {
+                Some(cancellation) => tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => {
+                        anyhow::bail!(crate::execution::CANCELLED_MESSAGE)
+                    }
+                    result = self.step(&client, context) => result?,
+                },
+                None => self.step(&client, context).await?,
+            };
+
+            match step {
                 StepResult::Continue => {
                     context.increment_step();
 
@@ -143,19 +175,14 @@ impl Agent {
                             })?;
 
                         // 每个 agent 有自己的步数预算；会话/事件则完全共享。
-                        context.current_step = 0;
-                        context.transfer_count += 1;
-                        context.transfer_history.push(format!(
-                            "{} -> {}",
-                            self.name(),
-                            next_agent.name()
-                        ));
+                        // 步数复位与路径记录都收在 `record_transfer` 里，
+                        // 避免调用点各写一份（漏掉复位会让新 agent 直接超步）。
+                        let handoff = context.record_transfer(self.name(), next_agent.name());
 
                         tracing::info!(
-                            "Transferring control: {} -> {} (handoff #{})",
+                            "Transferring control: {} -> {} (handoff #{handoff})",
                             self.name(),
-                            next_agent.name(),
-                            context.transfer_count
+                            next_agent.name()
                         );
 
                         // 交接前保存一次，避免接手的 agent 中途失败时丢失会话。

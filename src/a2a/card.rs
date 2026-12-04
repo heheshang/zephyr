@@ -270,7 +270,7 @@ mod tests {
         async fn execute(
             &self,
             _args: &str,
-            _ctx: &crate::agent::context::ExecutionContext,
+            _ctx: &crate::execution::ExecutionContext,
         ) -> anyhow::Result<String> {
             Ok(String::new())
         }

@@ -1,8 +1,6 @@
 use crate::{
-    agent::{
-        callback::before_llm_callback::BeforeLlmCallback,
-        event::{ContentItem, ToolCall},
-    },
+    agent::callback::before_llm_callback::BeforeLlmCallback,
+    conversation::{ContentItem, ToolCall},
     llm::llm_request::LlmRequest,
     session::model::Session,
 };

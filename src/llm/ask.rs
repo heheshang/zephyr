@@ -1,13 +1,12 @@
 use anyhow::Context;
-use async_openai::{
-    error::OpenAIError,
-    types::chat::{
-        ChatCompletionRequestMessage, ChatCompletionRequestUserMessageArgs,
-        CreateChatCompletionRequestArgs, ResponseFormat, ResponseFormatJsonSchema,
-    },
+use async_openai::types::chat::{
+    ChatCompletionRequestMessage, ChatCompletionRequestUserMessageArgs,
+    CreateChatCompletionRequestArgs, ResponseFormat, ResponseFormatJsonSchema,
 };
 use backon::{ExponentialBuilder, Retryable};
 use serde::de::DeserializeOwned;
+
+use crate::llm::retry::is_retryable;
 
 pub async fn ask<T>(model: &str, prompt: &str) -> anyhow::Result<T>
 where
@@ -38,11 +37,18 @@ where
         })
         .build()?;
 
-    let response = (|| async { client.chat().create(request.clone()).await })
-        .retry(ExponentialBuilder::default().with_max_times(3))
-        .when(is_retryable)
-        .await
-        .context("LLM request failed")?;
+    // 超时覆盖整个重试序列：辅助调用（记忆提取、改进提案）同样不能
+    // 无限期挂住一个回合。
+    let timeout = crate::llm::retry::request_timeout();
+    let response = tokio::time::timeout(
+        timeout,
+        (|| async { client.chat().create(request.clone()).await })
+            .retry(ExponentialBuilder::default().with_max_times(3))
+            .when(is_retryable),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("LLM request timed out after {timeout:?}"))?
+    .context("LLM request failed")?;
 
     let message = response
         .choices
@@ -84,16 +90,5 @@ fn enforce_strict_schema(schema: &mut serde_json::Value) {
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(enforce_strict_schema),
         _ => {}
-    }
-}
-
-fn is_retryable(e: &OpenAIError) -> bool {
-    match e {
-        OpenAIError::Reqwest(_) => true,
-        OpenAIError::ApiError(api) => matches!(
-            api.api_error.r#type.as_deref(),
-            Some("rate_limit_exceeded" | "server_error")
-        ),
-        _ => false,
     }
 }

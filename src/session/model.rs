@@ -1,10 +1,36 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
-use crate::agent::{event::AgentEvent, tool_confirmation::PendingToolCall};
+use crate::conversation::AgentEvent;
 
-#[derive(Clone, Debug, Default)]
+/// 一个等待用户批准的工具调用。
+///
+/// # 为什么定义在会话层
+///
+/// 审批要跨"agent 挂起 → 用户回答 → agent 恢复"两次**独立的** agent 调用，
+/// 只有 `Session` 是共同的载体。把挂起项定义在 `agent` 里，会让
+/// `session` 反向依赖编排层；定义在这里，`agent` 只是它的使用者。
+///
+/// # 为什么不用 SDK 的 `ChatCompletionMessageToolCall`
+///
+/// 会话是领域层，不应持有厂商 DTO。把 OpenAI 的类型搬到这里，会让
+/// `session` 对 `async-openai` 有编译期依赖，换供应商就要改领域模型。
+/// 只保留审批真正需要的四个字段：id、名字、原始参数（JSON 文本）、确认提示。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingToolCall {
+    /// 对应的工具调用 id。
+    pub tool_call_id: String,
+    /// 工具名。
+    pub name: String,
+    /// 模型生成的原始参数（JSON 文本），审批通过后原样交给工具。
+    pub arguments: String,
+    /// 展示给用户的确认提示。
+    pub confirmation_message: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Session {
     pub session_id: String,
     pub user_id: Option<String>,

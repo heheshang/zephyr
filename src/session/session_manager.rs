@@ -114,7 +114,7 @@ mod tests {
 
         // 再取一次应当拿到同一份会话（事件被保留）。
         let mut second = manager.get_or_create("s1", None).await?;
-        second.add_event(crate::agent::event::AgentEvent::new(
+        second.add_event(crate::conversation::AgentEvent::new(
             "e1".to_owned(),
             "assistant".to_owned(),
             vec![],

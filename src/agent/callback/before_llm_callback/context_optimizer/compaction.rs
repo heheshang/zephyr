@@ -2,10 +2,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::{
-    agent::{
-        callback::before_llm_callback::context_optimizer::{ContextOptimizer, count_token},
-        event::{ContentItem, ToolCall, ToolResult},
-    },
+    agent::callback::before_llm_callback::context_optimizer::{ContextOptimizer, count_token},
+    conversation::{ContentItem, ToolCall, ToolResult},
     llm::llm_request::LlmRequest,
     session::model::Session,
 };
@@ -105,7 +103,7 @@ impl ContextOptimizer {
                         let tool_result = ContentItem::ToolResult(ToolResult::new(
                             tool_call_id.clone(),
                             tr.name.clone(),
-                            tr.status.clone(),
+                            tr.status,
                             compressed_content,
                         ));
                         compacted.push(tool_result);
@@ -132,7 +130,7 @@ impl ContextOptimizer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::event::{ToolCall, ToolResult, ToolResultStatus};
+    use crate::conversation::{ToolCall, ToolResult, ToolResultStatus};
 
     /// 构造一条"工具调用 + 工具结果"的内容序列。
     fn call_and_result(name: &str, args: serde_json::Value, result: &str) -> Vec<ContentItem> {

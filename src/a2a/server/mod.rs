@@ -54,7 +54,11 @@
 //! 阻塞与流式两条路径共享 [`task::prepare_task`] 的"定位/合并/进入工作状态"
 //! 逻辑，避免两边对 `taskId` / `contextId` 的选择规则各写一套。
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Router,
@@ -67,6 +71,7 @@ use crate::{
         types::WELL_KNOWN_AGENT_CARD_PATH,
     },
     agent::model::Agent,
+    execution::Cancellation,
     session::session_manager::SessionManager,
 };
 
@@ -91,6 +96,12 @@ pub struct A2AServerState {
     /// 鉴权只保护 `/rpc`；Agent Card 端点保持公开，
     /// 否则客户端拿不到卡片就不知道该用什么凭据。
     pub authenticator: Option<Arc<dyn Authenticator>>,
+    /// 每个正在执行的任务对应一个取消信号。
+    ///
+    /// 键是 A2A `taskId`。没有正在执行的任务时，取消请求只改任务状态；
+    /// 有执行时，`CancelTask` 会同时触发这个信号，让运行时中止
+    /// LLM / 工具 future。
+    cancellations: Mutex<HashMap<String, Arc<Cancellation>>>,
 }
 
 impl A2AServerState {
@@ -107,7 +118,52 @@ impl A2AServerState {
             task_store,
             session_manager,
             authenticator: None,
+            cancellations: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 为任务注册（或取回）一个取消信号。
+    ///
+    /// 同一任务的阻塞请求与后台执行共享同一个信号；重复注册不会
+    /// 重置已取消状态——否则一次迟到的 `register` 会把取消信号"洗掉"。
+    pub fn register_cancellation(&self, task_id: &str) -> Arc<Cancellation> {
+        let mut guard = self
+            .cancellations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entry(task_id.to_owned())
+            .or_insert_with(|| Arc::new(Cancellation::new()))
+            .clone()
+    }
+
+    /// 取任务当前的取消信号（没有执行中的任务时为 `None`）。
+    pub fn cancellation(&self, task_id: &str) -> Option<Arc<Cancellation>> {
+        let guard = self
+            .cancellations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.get(task_id).cloned()
+    }
+
+    /// 触发任务取消。返回 `true` 表示确实存在执行中的任务。
+    pub fn cancel_execution(&self, task_id: &str) -> bool {
+        match self.cancellation(task_id) {
+            Some(cancellation) => {
+                cancellation.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 执行结束后清理取消信号。
+    pub fn clear_cancellation(&self, task_id: &str) {
+        let mut guard = self
+            .cancellations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(task_id);
     }
 
     /// 启用鉴权。

@@ -8,7 +8,10 @@ use crate::{
     constant,
     tool::{
         Tool,
-        file::read_media::{audio::analyze_audio, image::analyze_image, pdf::analyze_pdf},
+        file::{
+            policy::Workspace,
+            read_media::{audio::analyze_audio, image::analyze_image, pdf::analyze_pdf},
+        },
     },
 };
 
@@ -55,10 +58,14 @@ const PDF_EXTENSIONS: &[&str] = &["pdf"];
 
 pub async fn read_media_file(file_path: &str, query: &str) -> anyhow::Result<String> {
     let model = constant::GPT_6_LUNA_PRO_MODEL;
+
+    // 媒体文件同样受工作区边界约束。
+    let workspace = Workspace::from_env()?;
+    let resolved = workspace.resolve_existing(file_path)?;
+    let file_path = resolved
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", resolved.display()))?;
     let path = Path::new(file_path);
-    if !path.exists() {
-        anyhow::bail!("Path does not exist: {}", path.display());
-    }
 
     let ext = path
         .extension()

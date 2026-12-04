@@ -4,6 +4,7 @@ use crate::{
     knowledge::{
         embedder::Embedder,
         model::{Chunk, Document, SearchHit, SearchResult, chunk_embedding_text},
+        rerank::{Reranker, TermOverlapReranker},
         store::KnowledgeStore,
     },
     search::chunking::chunking_with_offsets,
@@ -53,6 +54,7 @@ pub struct KnowledgeBaseManager {
     chunk_overlap: usize,
     top_k: usize,
     min_similarity: f32,
+    reranker: Box<dyn Reranker>,
 }
 
 impl KnowledgeBaseManager {
@@ -79,7 +81,17 @@ impl KnowledgeBaseManager {
             chunk_overlap: DEFAULT_CHUNK_OVERLAP,
             top_k: DEFAULT_TOP_K,
             min_similarity: MIN_SIMILARITY,
+            reranker: Box::new(TermOverlapReranker),
         })
+    }
+
+    /// 替换重排器。
+    ///
+    /// 默认是零额外调用的 `TermOverlapReranker`；需要语义级重排时
+    /// 可以注入自己的实现。
+    pub fn with_reranker(mut self, reranker: Box<dyn Reranker>) -> Self {
+        self.reranker = reranker;
+        self
     }
 
     /// 设置切片长度与重叠。
@@ -204,10 +216,21 @@ impl KnowledgeBaseManager {
             .pop()
             .ok_or_else(|| anyhow::anyhow!("embedder returned no vector for the query"))?;
 
-        let hits = self.store.hybrid_search(&embedding, query, top_k)?;
+        // 多取一倍候选给重排留空间，否则重排只能在已经截断的
+        // top_k 内部换顺序，救不回被 RRF 挤掉的相关片段。
+        let candidate_k = top_k.saturating_mul(2).max(top_k);
+        let candidates = self.store.hybrid_search(&embedding, query, candidate_k)?;
+        let candidates_count = candidates.len();
+
+        let hits = self
+            .reranker
+            .rerank(query, candidates)
+            .into_iter()
+            .take(top_k)
+            .collect();
 
         Ok(SearchResult {
-            candidates: hits.len(),
+            candidates: candidates_count,
             hits,
         })
     }
@@ -300,8 +323,10 @@ impl KnowledgeBaseManager {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
-    use crate::knowledge::embedder::FakeEmbedder;
+    use crate::knowledge::{embedder::FakeEmbedder, rerank::evaluate_ranking};
 
     /// 用假的 embedding 构造管理器，测试不依赖网络。
     fn test_manager() -> KnowledgeBaseManager {
@@ -523,6 +548,34 @@ mod tests {
         let result = manager.search_vector_only("TCP", 3).await?;
         assert!(result.candidates <= 3);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retrieval_metrics_can_be_measured_on_a_small_corpus() -> anyhow::Result<()> {
+        let manager = test_manager().with_min_similarity(0.0);
+
+        manager
+            .add_document_with_id(document(
+                "doc-net",
+                "网络协议",
+                "TCP 是面向连接的可靠传输协议，提供重传与流量控制。",
+            ))
+            .await?;
+        manager
+            .add_document_with_id(document(
+                "doc-rust",
+                "所有权",
+                "Rust 的所有权机制与借用规则用于保证内存安全。",
+            ))
+            .await?;
+
+        let result = manager.search("TCP 可靠传输", 3).await?;
+        let expected: HashSet<String> = ["doc-net".to_owned()].into_iter().collect();
+        let metrics = evaluate_ranking(&expected, &result.hits, 3);
+
+        assert_eq!(metrics.recall_at_k, 1.0, "相关文档必须出现在 top-k");
+        assert!(metrics.mrr > 0.0, "相关文档的排名倒数必须为正");
         Ok(())
     }
 
