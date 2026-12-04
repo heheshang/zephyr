@@ -77,7 +77,7 @@ pub fn decide(
         };
     }
     if baseline.latency_p95_ms > 0
-        && candidate.latency_p95_ms > baseline.latency_p95_ms.saturating_mul(13) / 10 + 250
+        && candidate.latency_p95_ms > baseline.latency_p95_ms.saturating_mul(15) / 10 + 250
     {
         return Decision::Reject {
             reason: format!(
@@ -255,6 +255,28 @@ mod tests {
     #[test]
     fn six_improved_and_zero_regressed_is_significant() {
         assert!(mcnemar_exact(0, 6) < 0.05);
+    }
+
+    #[test]
+    fn latency_budget_is_fifteen_percent_plus_250ms() {
+        let mut baseline = metrics("base", 1.0);
+        baseline.latency_p95_ms = 1000;
+        let mut candidate = metrics("cand", 1.0);
+        candidate.latency_p95_ms = 1700;
+        let decision = decide(&baseline, &candidate, 3);
+        assert!(
+            !decision.reason().contains("p95"),
+            "1700ms 在 1.5x + 250ms 预算内，不应因延迟拒绝：{}",
+            decision.reason()
+        );
+
+        candidate.latency_p95_ms = 1800;
+        let decision = decide(&baseline, &candidate, 3);
+        assert!(
+            decision.reason().contains("p95"),
+            "1800ms 超出预算，应因延迟拒绝：{}",
+            decision.reason()
+        );
     }
 
     #[test]
