@@ -240,6 +240,7 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         max_candidates: crate::app::evolution_max_candidates(),
         max_generations: crate::app::evolution_max_generations(),
         auto_rollback: crate::app::evolution_auto_rollback(),
+        llm_proposals: crate::app::evolution_llm_proposals(),
     };
 
     println!("== 进化循环开始 ==");

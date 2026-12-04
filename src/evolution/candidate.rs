@@ -501,7 +501,7 @@ fn tool_owner<'a>(base: &'a Genome, current: &str, tool: &str) -> Option<&'a str
         .next()
 }
 
-fn finish(
+pub(super) fn finish(
     mut genome: Genome,
     base: &Genome,
     dimension: Dimension,

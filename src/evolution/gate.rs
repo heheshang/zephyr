@@ -114,14 +114,20 @@ pub fn decide_with_targets(
             ),
         };
     }
-    if baseline.latency_p95_ms > 0
-        && candidate.latency_p95_ms > baseline.latency_p95_ms.saturating_mul(15) / 10 + 250
+    if baseline.latency_p50_ms > 0
+        && candidate.latency_p50_ms > baseline.latency_p50_ms.saturating_mul(15) / 10 + 250
     {
         return Decision::Reject {
             reason: format!(
-                "p95 延迟超出预算：{}ms -> {}ms",
-                baseline.latency_p95_ms, candidate.latency_p95_ms
+                "中位延迟超出预算：{}ms -> {}ms",
+                baseline.latency_p50_ms, candidate.latency_p50_ms
             ),
+        };
+    }
+    // p95 只保留一个绝对异常上限，避免一次网络卡死拖垮整个候选。
+    if candidate.latency_p95_ms > 60_000 {
+        return Decision::Reject {
+            reason: format!("p95 延迟超过 60s：{}ms", candidate.latency_p95_ms),
         };
     }
     if baseline.mean_total_tokens > 0
@@ -388,23 +394,25 @@ mod tests {
     }
 
     #[test]
-    fn latency_budget_is_fifteen_percent_plus_250ms() {
+    fn median_latency_budget_is_fifteen_percent_plus_250ms() {
         let mut baseline = metrics("base", 1.0);
-        baseline.latency_p95_ms = 1000;
+        baseline.latency_p50_ms = 1000;
+        baseline.latency_p95_ms = 2000;
         let mut candidate = metrics("cand", 1.0);
-        candidate.latency_p95_ms = 1700;
+        candidate.latency_p50_ms = 1700;
+        candidate.latency_p95_ms = 2000;
         let decision = decide(&baseline, &candidate, 3);
         assert!(
-            !decision.reason().contains("p95"),
+            !decision.reason().contains("延迟"),
             "1700ms 在 1.5x + 250ms 预算内，不应因延迟拒绝：{}",
             decision.reason()
         );
 
-        candidate.latency_p95_ms = 1800;
+        candidate.latency_p50_ms = 1800;
         let decision = decide(&baseline, &candidate, 3);
         assert!(
-            decision.reason().contains("p95"),
-            "1800ms 超出预算，应因延迟拒绝：{}",
+            decision.reason().contains("中位延迟"),
+            "1800ms 超出预算，应因中位延迟拒绝：{}",
             decision.reason()
         );
     }

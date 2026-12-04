@@ -210,6 +210,11 @@ pub fn evolution_auto_rollback() -> bool {
     crate::env::env_flag(crate::constant::EVOLUTION_AUTO_ROLLBACK_ENV, true)
 }
 
+/// 是否让 LLM 基于失败证据生成额外提示词候选。
+pub fn evolution_llm_proposals() -> bool {
+    crate::env::env_flag(crate::constant::EVOLUTION_LLM_PROPOSALS_ENV, true)
+}
+
 impl App {
     /// 回合结束后按节奏触发一次后台进化。
     pub fn schedule_evolution_if_due(&mut self) {
@@ -239,6 +244,7 @@ impl App {
             max_candidates: evolution_max_candidates(),
             max_generations: evolution_max_generations(),
             auto_rollback: evolution_auto_rollback(),
+            llm_proposals: evolution_llm_proposals(),
         };
 
         self.evolution_running.store(true, Ordering::SeqCst);

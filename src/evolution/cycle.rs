@@ -18,6 +18,7 @@ use super::{
     genome::Genome,
     live::LiveTree,
     metrics::{AggregateMetrics, pareto_best},
+    proposal::propose_prompt_candidate,
     registry::ModelSpec,
     store::EvolutionStore,
 };
@@ -59,6 +60,8 @@ pub struct EvolutionCycle {
     pub max_generations: usize,
     /// 生效版本明显退化时自动回滚到父版本。
     pub auto_rollback: bool,
+    /// 是否让 LLM 基于失败证据生成额外提示词候选。
+    pub llm_proposals: bool,
 }
 
 impl EvolutionCycle {
@@ -126,7 +129,7 @@ impl EvolutionCycle {
                 Some(store) => store.current_generation()?.max(current_genome.generation) + 1,
                 None => current_genome.generation + 1,
             };
-            let candidates = generate_candidates(
+            let mut candidates = generate_candidates(
                 &current_genome,
                 &current_metrics,
                 &self.cases,
@@ -134,6 +137,38 @@ impl EvolutionCycle {
                 self.max_candidates,
                 next_generation,
             );
+
+            // LLM 提案：只在有失败证据时调用，失败/校验不通过不阻塞循环。
+            if self.llm_proposals
+                && let Some(store) = &self.store
+            {
+                let runs = store.load_runs(&current_genome.id)?;
+                let model = self
+                    .config
+                    .judge_model
+                    .as_deref()
+                    .or_else(|| {
+                        current_genome
+                            .agents
+                            .values()
+                            .next()
+                            .map(|gene| gene.model.as_str())
+                    })
+                    .unwrap_or("qwen-plus");
+                if let Some(candidate) = propose_prompt_candidate(
+                    model,
+                    &current_genome,
+                    &current_metrics,
+                    &self.cases,
+                    &runs,
+                    next_generation,
+                )
+                .await
+                {
+                    candidates.push(candidate);
+                }
+            }
+
             if candidates.is_empty() {
                 break;
             }

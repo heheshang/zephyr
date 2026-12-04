@@ -43,6 +43,7 @@ pub mod genome;
 pub mod judge;
 pub mod live;
 pub mod metrics;
+pub mod proposal;
 pub mod registry;
 pub mod store;
 

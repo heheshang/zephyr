@@ -294,6 +294,9 @@ pub const EVOLUTION_GENERATIONS_ENV: &str = "ZEPHYR_EVOLUTION_GENERATIONS";
 /// 生效版本明显退化时是否自动回滚。
 pub const EVOLUTION_AUTO_ROLLBACK_ENV: &str = "ZEPHYR_EVOLUTION_AUTO_ROLLBACK";
 
+/// 是否让 LLM 基于失败证据生成额外提示词候选。
+pub const EVOLUTION_LLM_PROPOSALS_ENV: &str = "ZEPHYR_EVOLUTION_LLM_PROPOSALS";
+
 /// 回归用例文件（改进循环的证据来源之一）。
 ///
 /// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁
