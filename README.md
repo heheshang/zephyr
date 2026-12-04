@@ -8,6 +8,7 @@ AI Agent framework in Rust.
 - LLM 网关：百炼 DashScope 的 OpenAI 兼容接口（`async-openai`）
 - 技术演进路线：[技术演进流程](#技术演进流程)（ep04 → ep19 + 2 个重构里程碑，共 24 个 tag，全部指向本项目自己的提交；2026-12 在 PR #1 中完成生产级加固）
 - 当前生产级能力：分层共享内核、LLM 超时/重试、SSE 流式输出、SQLite 会话与 A2A 任务持久化、文件工作区边界、工具输出不可信标记、OTel 脱敏、RAG 重排与 `recall@k` / `MRR` 评估、轨迹 token/成本记录、CI Rust 门禁
+- 下一步（设计草案）：Tauri 2.0 综合 Agent 控制台——把已有的库层能力接成「可观察 / 可编辑 / 可度量 / 可自我迭代」的产品，见 [`docs/design/web3-agent-tauri.md`](docs/design/web3-agent-tauri.md)
 
 ---
 
@@ -32,6 +33,7 @@ AI Agent framework in Rust.
 - [会话与事件模型](#会话与事件模型)
 - [GAIA 基准评测](#gaia-基准评测)
 - [评估与可观测性架构](#评估与可观测性架构)
+- [控制台与平台化（设计草案）](#控制台与平台化设计草案)
 - [重构记录：简洁代码之道](#重构记录简洁代码之道)
 - [配置项](#配置项)
 - [目录结构](#目录结构)
@@ -220,7 +222,7 @@ assistant（根，24 步）
 
 ```mermaid
 timeline
-    title Zephyr 技术演进（2026-11-16 → 2026-11-29）
+    title Zephyr 技术演进（2026-11-16 → 2026-12-04）
     section 接入层
         ep04 LLM 接入 : stream / complete / 结构化输出
         ep05 工具抽象 : Tool trait + calculator
@@ -256,6 +258,9 @@ timeline
         迭代 A 正确性与安全 : A2A 取消 / 文件边界 / 不可信输出
         迭代 B 可靠性与持久化 : 超时重试 / 流式 / SQLite
         迭代 C 装配与可观测 : AgentProfile / 轨迹成本 / RAG 重排
+        pass^k 口径修正 : 无偏 pass^k + pass@1
+    section 平台化（设计草案）
+        控制台设计 : Tauri 2.0 / 可观察·可编辑·可度量
 ```
 
 ### 阶段总览
@@ -4826,6 +4831,13 @@ Agent 是非确定性系统，单次 CI 通过不足以证明可发布。Anthrop
 | `pass@k` | k 次中**至少**成功一次 | 能力**上限**         |
 | `pass^k` | k 次**全部**成功       | 面向用户的**一致性** |
 
+> **报告口径（2026-12 修正）**：`eval/pass_k.py` 的 `pass_k(c, n)` 因历史命名返回的是
+> 单次通过率 `c / n`，即 **pass@1**，并不是真正的 pass^k。真正的 pass^k 用无偏估计量
+> `pass_k_unbiased(c, n, k) = C(c,k) / C(n,k)`；当 `k == n` 时它退化为「全对 = 1，
+> 否则 = 0」，与门禁实际使用的 `all(runs)` 判定完全一致。
+> `eval/promotion_gate.py` 现在**同时报告** `*_pass_k` 与 `*_pass_at_1`——前者是可靠性，
+> 后者是能力，两者不可混用。判定逻辑未改，只修正了报告的数字与命名。
+
 生产门禁应约束 `pass^k`——用户不会接受"重试几次总有一次对"。
 
 但直接比较点估计容易受抽样噪声影响：k=3 时 3/3 到 2/3 的变化可能只是随机波动。
@@ -5118,7 +5130,79 @@ docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
 ├── docker-compose.yml       6 个服务：web/worker/clickhouse/minio/redis/postgres
 ├── generate-env.sh          生成随机密钥的 .env（不入库）
 └── .env                     实际凭据（.gitignore 已排除）
+
+docs/design/                 设计决策（先说清取舍，再实施代码）
+├── rsi-self-improvement.md  RSI 自我改进主线
+├── eval-decoupling.md       采集层与评判层解耦
+├── core-refactor.md         核心封装重构
+└── web3-agent-tauri.md      Tauri 2.0 控制台（设计草案，未实施）
 ```
+
+---
+
+## 控制台与平台化（设计草案）
+
+> 状态：**设计已定稿，代码未实施**。完整设计、取舍与一手资料见
+> [`docs/design/web3-agent-tauri.md`](docs/design/web3-agent-tauri.md)。
+
+终端 REPL 已经能驱动完整的 agent 树，但它只解决「能跑」。当需要回答
+「这次为什么慢了」「提示词改完到底有没有用」「哪个工具该关掉」时，
+终端只能给出滚动日志。控制台的目标，是把库层已经完备的能力接成
+**可观察 / 可编辑 / 可度量 / 可自我迭代**的产品。
+
+### 已有资产与真正的缺口
+
+提示词版本化、RAG 全链路、RSI 三阶段循环、回放评估、promotion 门槛
+都已经在库层实现，缺的只是「控制面」与「度量面」的贯通：
+
+| 缺口         | 现状                                                     | 控制台要补的                                 |
+| ------------ | -------------------------------------------------------- | -------------------------------------------- |
+| 提示词编辑   | 只能改 `.zephyr/prompts/<agent>.md` 或跑 CLI             | 编辑 / diff / 版本历史 / 回滚 / 试跑         |
+| 工具启用     | `src/app/builder.rs` 硬编码，进程启动后不可改            | 工具注册表 + JSON 策略 + 重启生效            |
+| RAG 语料     | 只能靠 agent 调 `add_knowledge`                          | 上传 / 切片预览 / 向量重建 / 检索试跑        |
+| 调用流程     | Langfuse 有 span 树但需离开本地；本地只有 JSONL 文本     | 本地内嵌 trace 树（agent → LLM → 工具结果）  |
+| 准确率口径   | `evaluations` 表只有 `metric_value` / `baseline_value` 两个裸数字 | 多维指标 + 分项对比 + 统计显著性     |
+| 改进循环     | 只有 `zephyr-improve` CLI                                | GUI 跑循环 / 审阅证据 / 人工提升 / 回滚      |
+
+> `TraceRecord` 的 `transfer_history` / `steps` / token / 成本字段已在阶段 ㉕ 落地，
+> 阶段 A 只需补**本地 trace 索引**、**逐步事件步号**与**实时推送**。
+
+### 目标架构
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Tauri 2.0 前端（Vue 3 + TS）                                  │
+│  Chat │ Prompts │ Tools │ RAG │ Traces │ Improve              │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ invoke_command / event
+┌──────────────────────────────▼───────────────────────────────┐
+│ src-tauri：命令路由 + 事件广播 + 状态快照（不碰业务逻辑）      │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ 复用现有库层
+┌──────────────────────────────▼───────────────────────────────┐
+│ agent │ tool │ knowledge │ memory │ improve │ eval │ a2a       │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 分期实施
+
+按「先让已有的东西可见，再让它可编辑，最后让它自我迭代」推进：
+
+| 阶段        | 目标         | 关键任务                                                                 |
+| ----------- | ------------ | ------------------------------------------------------------------------ |
+| A 可见      | 不改业务逻辑 | `LocalTraceStore`、`step_markers` 步号、`LiveObserver` 实时推送、Tauri 骨架 |
+| B 可编辑    | 装配变成配置 | `PromptSource`、`ToolRegistry` + `ToolPolicy`、RAG 配置与语料管理        |
+| C 自我迭代  | 指标与闭环   | `metric_snapshots` 落库、分项对比、改进面板、成本视图                     |
+| D 综合 Agent| 能力与拓扑   | 能力矩阵、自定义 agent、拓扑编辑                                          |
+
+### 不可妥协的约束
+
+- **判定逻辑只有一份**：GUI 只调用 `eval/*.py` 并解析 JSON，**不重写任何判定**——否则会出现「GUI 说通过、CI 说失败」。
+- **提升是人的决定**：`auto_promote` 默认 `false`，元改进 `allows_auto_promote()` 全为 `false`；GUI 不提供一键自动提升。
+- **改配置一律「重启生效」**：与提示词提升的既有语义一致，不给 `Agent` 加可变接口——那会破坏 `derive_tree` 的变量隔离。
+- **手改提示词写磁盘层**（`.zephyr/prompts/`），不直写 `active_versions`。后者是「评估通过后生效」的，带证据链；直写会绕过评估。
+- **指标不混量纲**：工具正确性 / 终态达成 / `pass^k` / 成本 / Judge 分组呈现；成本不进门禁，Judge 标注为参考，禁止把不同量纲求平均。
+- **RAG 阈值如实呈现**：Hybrid 模式**不套用** `min_similarity`，只有 VectorOnly 套用；GUI 必须显示当前模式下阈值是否生效。
 
 ---
 
@@ -5646,6 +5730,10 @@ cargo run --bin gaia               # GAIA 评测
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭          | 按场景开启                                                        |
 | 危险工具确认是阻塞式终端 `stdin` 读取                                  | 抽象为异步确认接口，适配 GUI / Web                                |
+| 控制面只有终端：提示词 / 工具 / RAG 只能改文件并重启                   | Tauri 控制台（设计见 `docs/design/web3-agent-tauri.md`）          |
+| 工具启用写死在 `src/app/builder.rs`，运行时不可决策                    | `ToolRegistry` + `ToolPolicy`（JSON 持久化，重启生效）            |
+| 本地只有 JSONL 文本，没有 trace 索引与逐步事件步号                     | `LocalTraceStore` + `LiveObserver` + `step_markers`               |
+| 准确率只有 `evaluations` 表的两个裸数字，缺少逐轮逐用例的指标快照      | `metric_snapshots` 表 + 分项对比（只落库，不重算判定）            |
 | 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
 | `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
 | 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                         | 引入可持久化工作区卷                                              |
