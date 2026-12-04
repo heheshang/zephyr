@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::eval::outcome::OutcomeSnapshot;
+use crate::{eval::outcome::OutcomeSnapshot, execution::TokenBreakdown};
 
 use super::case::EvolutionCase;
 
@@ -38,6 +38,8 @@ pub struct RunOutcome {
     pub outcome: OutcomeSnapshot,
     pub judged: Option<bool>,
     pub judge_reason: Option<String>,
+    /// 本次运行的 token 结构（估算）。
+    pub token_breakdown: TokenBreakdown,
 }
 
 /// 一条用例的一次运行指标。
@@ -66,6 +68,9 @@ pub struct RunMetrics {
     /// Judge 给出的判定理由。
     #[serde(default)]
     pub judge_reason: Option<String>,
+    /// token 结构（估算）。
+    #[serde(default)]
+    pub token_breakdown: TokenBreakdown,
 }
 
 /// 一条用例的聚合（k 次运行）。
@@ -107,6 +112,9 @@ pub struct AggregateMetrics {
     pub latency_p95_ms: u64,
     pub mean_total_tokens: u64,
     pub mean_cost_usd: Option<f64>,
+    /// 平均每次运行的 token 结构（估算）。
+    #[serde(default)]
+    pub token_breakdown: TokenBreakdown,
     pub per_case: Vec<CaseAggregate>,
 }
 
@@ -204,6 +212,7 @@ pub fn evaluate_case(
         error: run.error.clone(),
         actual_output: run.output.clone(),
         judge_reason: run.judge_reason.clone(),
+        token_breakdown: run.token_breakdown.clone(),
     }
 }
 
@@ -284,6 +293,12 @@ pub fn aggregate(genome_id: &str, runs: &[RunMetrics]) -> AggregateMetrics {
         .filter_map(|run| run.cost_usd)
         .collect::<Vec<_>>();
 
+    let mut breakdown = TokenBreakdown::default();
+    for run in runs {
+        breakdown.merge(&run.token_breakdown);
+    }
+    let breakdown = breakdown.mean(runs.len() as u64);
+
     AggregateMetrics {
         genome_id: genome_id.to_owned(),
         trials: runs.len().checked_div(per_case.len().max(1)).unwrap_or(0),
@@ -302,6 +317,7 @@ pub fn aggregate(genome_id: &str, runs: &[RunMetrics]) -> AggregateMetrics {
         } else {
             Some(mean(costs))
         },
+        token_breakdown: breakdown,
         per_case,
     }
 }
@@ -476,6 +492,7 @@ mod tests {
             latency_p95_ms: latency,
             mean_total_tokens: tokens,
             mean_cost_usd: None,
+            token_breakdown: Default::default(),
             per_case: Vec::new(),
         }
     }
@@ -532,6 +549,7 @@ mod tests {
             outcome: OutcomeSnapshot::empty(),
             judged: Some(true),
             judge_reason: None,
+            token_breakdown: Default::default(),
         };
         let run2 = RunOutcome {
             tools_called: Vec::new(),
@@ -568,6 +586,7 @@ mod tests {
                 outcome: OutcomeSnapshot::empty(),
                 judged: Some(trial != 2),
                 judge_reason: None,
+                token_breakdown: Default::default(),
             };
             runs.push(evaluate_case("g", &case, trial, &run));
         }

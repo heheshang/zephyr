@@ -266,6 +266,10 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         outcome.baseline.latency_p95_ms,
         outcome.baseline.mean_total_tokens,
     );
+    println!(
+        "token 明细：{}",
+        breakdown_text(&outcome.baseline.token_breakdown)
+    );
     for candidate in &outcome.candidates {
         println!(
             "  [{}] g{} {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {}",
@@ -323,6 +327,20 @@ fn rollback_evolution(app: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn breakdown_text(breakdown: &crate::execution::TokenBreakdown) -> String {
+    format!(
+        "instructions {} / memory {} / strategy {} / history {} / tool_calls {} / tool_results {} / tool_schema {} (total {})",
+        breakdown.instructions,
+        breakdown.memory,
+        breakdown.strategy,
+        breakdown.history,
+        breakdown.tool_calls,
+        breakdown.tool_results,
+        breakdown.tool_schema,
+        breakdown.total,
+    )
+}
+
 fn print_evolution_status(app: &App) -> anyhow::Result<()> {
     let snapshot = app.live.current();
     println!("== 进化引擎 ==");
@@ -355,6 +373,7 @@ fn print_evolution_status(app: &App) -> anyhow::Result<()> {
             metrics.latency_p95_ms,
             metrics.mean_total_tokens,
         );
+        println!("  token 明细：{}", breakdown_text(&metrics.token_breakdown));
     }
 
     println!("  用 `/evolve run` 跑一轮：证据 → 候选 → 回放 → 门槛 → 自动生效。");

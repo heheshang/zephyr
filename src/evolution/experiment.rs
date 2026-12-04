@@ -153,6 +153,7 @@ pub async fn evaluate_genome(
                         outcome,
                         judged: judged.as_ref().map(|(passed, _)| *passed),
                         judge_reason: judged.map(|(_, reason)| reason),
+                        token_breakdown: result.context.token_breakdown.clone(),
                     }
                 }
                 Err(error) => {
@@ -173,6 +174,7 @@ pub async fn evaluate_genome(
                         outcome,
                         judged: None,
                         judge_reason: None,
+                        token_breakdown: Default::default(),
                     }
                 }
             };

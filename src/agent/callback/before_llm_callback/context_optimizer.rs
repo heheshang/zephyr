@@ -1,6 +1,7 @@
 use crate::{
     agent::callback::before_llm_callback::BeforeLlmCallback,
     conversation::{ContentItem, ToolCall},
+    execution::TokenBreakdown,
     llm::llm_request::LlmRequest,
     session::model::Session,
 };
@@ -116,4 +117,63 @@ pub fn count_token(llm_request: &LlmRequest) -> usize {
     }
 
     total
+}
+
+/// 估算一次请求的 token 结构，用于成本归因。
+///
+/// 这是**估算**：按指令前缀/标签区分记忆与策略；API 返回的 usage 仍是
+/// 权威总量。分类规则只依赖注入文本的固定头部，所以回调顺序变化时仍能识别。
+pub fn token_breakdown(llm_request: &LlmRequest) -> TokenBreakdown {
+    let bpe = match tiktoken_rs::o200k_base() {
+        Ok(bpe) => bpe,
+        Err(err) => {
+            tracing::warn!("Failed to initialize tokenizer: {err}");
+            return TokenBreakdown::default();
+        }
+    };
+    let mut breakdown = TokenBreakdown::default();
+
+    for instruction in &llm_request.instructions {
+        let tokens = 4 + bpe.encode_ordinary(instruction).len() as u64;
+        if instruction.contains("<PAST_EXPERIENCES>")
+            || instruction.starts_with("以下是过去解决类似问题的记录")
+        {
+            breakdown.memory += tokens;
+        } else if instruction.contains("以下是从过往任务中总结的通用策略") {
+            breakdown.strategy += tokens;
+        } else {
+            breakdown.instructions += tokens;
+        }
+    }
+
+    for item in &llm_request.contents {
+        let tokens = 4 + match item {
+            ContentItem::Message(msg) => bpe.encode_ordinary(&msg.content).len() as u64,
+            ContentItem::ToolCall(ToolCall {
+                name, arguments, ..
+            }) => {
+                (bpe.encode_ordinary(name).len()
+                    + bpe.encode_ordinary(&arguments.to_string()).len()) as u64
+            }
+            ContentItem::ToolResult(tool_result) => {
+                bpe.encode_ordinary(&tool_result.content).len() as u64
+            }
+        };
+        match item {
+            ContentItem::Message(_) => breakdown.history += tokens,
+            ContentItem::ToolCall(_) => breakdown.tool_calls += tokens,
+            ContentItem::ToolResult(_) => breakdown.tool_results += tokens,
+        }
+    }
+
+    let schema = serde_json::to_string(&llm_request.tools).unwrap_or_default();
+    breakdown.tool_schema = bpe.encode_ordinary(&schema).len() as u64;
+    breakdown.total = breakdown.instructions
+        + breakdown.memory
+        + breakdown.strategy
+        + breakdown.history
+        + breakdown.tool_calls
+        + breakdown.tool_results
+        + breakdown.tool_schema;
+    breakdown
 }

@@ -55,6 +55,13 @@ impl Agent {
         context: &mut ExecutionContext,
     ) -> anyhow::Result<CreateChatCompletionResponse> {
         let messages = llm_request.build_message()?;
+
+        // 成本归因：记录这次请求的 token 结构（估算）。
+        let breakdown =
+            crate::agent::callback::before_llm_callback::context_optimizer::token_breakdown(
+                &llm_request,
+            );
+        context.record_token_breakdown(&breakdown);
         // 用请求里的工具列表，而不是 self.tool_definitions()：
         // prepare_llm_request 里会额外把 transfer_to_agent 追加进
         // llm_request.tools，直接用 tool_definitions() 会丢掉转移工具。

@@ -231,6 +231,7 @@ impl Evaluator {
         record.transfer_history = context.transfer_history.clone();
         record.genome_id = context.genome_id.clone();
         record.generation = context.generation;
+        record.token_breakdown = context.token_breakdown.clone();
         record.latency_ms = chrono::DateTime::parse_from_rfc3339(started_at)
             .map(|started| {
                 (chrono::Utc::now() - started.with_timezone(&chrono::Utc))

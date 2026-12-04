@@ -620,6 +620,7 @@ mod tests {
             latency_p95_ms: 200,
             mean_total_tokens: 1000,
             mean_cost_usd: None,
+            token_breakdown: Default::default(),
             per_case,
         }
     }

@@ -39,7 +39,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::eval::{outcome::OutcomeSnapshot, transcript::Transcript};
+use crate::{
+    eval::{outcome::OutcomeSnapshot, transcript::Transcript},
+    execution::TokenBreakdown,
+};
 
 /// 一次运行的 JSONL 记录。
 ///
@@ -112,6 +115,9 @@ pub struct TraceRecord {
     /// 基因代数。
     #[serde(default)]
     pub generation: u64,
+    /// token 结构（估算）：指令/记忆/策略/历史/工具调用/结果/schema。
+    #[serde(default)]
+    pub token_breakdown: TokenBreakdown,
 }
 
 /// 一次工具调用的记录。
@@ -193,6 +199,7 @@ impl TraceRecord {
             latency_ms: 0,
             genome_id: String::new(),
             generation: 0,
+            token_breakdown: TokenBreakdown::default(),
         }
     }
 

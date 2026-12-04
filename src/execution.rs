@@ -24,6 +24,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -225,6 +226,59 @@ impl std::fmt::Debug for ObserverContext {
     }
 }
 
+/// 一次 agent 运行的 token 结构。
+///
+/// `total` 是各项之和；API 返回的 usage 仍是权威总量，这里用于回答
+/// “token 到底花在哪”：系统指令、记忆、策略、历史、工具调用/结果/schema。
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TokenBreakdown {
+    /// 基础 instructions（含安全线与链路提示）。
+    pub instructions: u64,
+    /// 记忆注入。
+    pub memory: u64,
+    /// 策略规则注入。
+    pub strategy: u64,
+    /// 历史消息。
+    pub history: u64,
+    /// 工具调用参数。
+    pub tool_calls: u64,
+    /// 工具结果。
+    pub tool_results: u64,
+    /// 工具 schema。
+    pub tool_schema: u64,
+    /// 合计。
+    pub total: u64,
+}
+
+impl TokenBreakdown {
+    pub fn merge(&mut self, other: &Self) {
+        self.instructions += other.instructions;
+        self.memory += other.memory;
+        self.strategy += other.strategy;
+        self.history += other.history;
+        self.tool_calls += other.tool_calls;
+        self.tool_results += other.tool_results;
+        self.tool_schema += other.tool_schema;
+        self.total += other.total;
+    }
+
+    pub fn mean(&self, divisor: u64) -> Self {
+        if divisor == 0 {
+            return Self::default();
+        }
+        Self {
+            instructions: self.instructions / divisor,
+            memory: self.memory / divisor,
+            strategy: self.strategy / divisor,
+            history: self.history / divisor,
+            tool_calls: self.tool_calls / divisor,
+            tool_results: self.tool_results / divisor,
+            tool_schema: self.tool_schema / divisor,
+            total: self.total / divisor,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ExecutionContext {
     pub execution_id: String,
@@ -308,6 +362,9 @@ pub struct ExecutionContext {
     /// 基因对应的代数。回滚会生成新代数，历史只增不减。
     pub generation: u64,
 
+    /// 本题回合累计的 token 结构（估算值，用于成本归因）。
+    pub token_breakdown: TokenBreakdown,
+
     /// 本次回合累计的输入 token。
     pub input_tokens: u64,
     /// 本次回合累计的输出 token。
@@ -355,6 +412,7 @@ impl ExecutionContext {
             trace_id: String::new(),
             genome_id: "baseline".to_owned(),
             generation: 0,
+            token_breakdown: TokenBreakdown::default(),
             input_tokens: 0,
             output_tokens: 0,
             total_steps: 0,
@@ -368,6 +426,11 @@ impl ExecutionContext {
     pub fn record_usage(&mut self, input_tokens: u32, output_tokens: u32) {
         self.input_tokens += u64::from(input_tokens);
         self.output_tokens += u64::from(output_tokens);
+    }
+
+    /// 累加一次请求的 token 结构。
+    pub fn record_token_breakdown(&mut self, breakdown: &TokenBreakdown) {
+        self.token_breakdown.merge(breakdown);
     }
 
     /// 本次回合累计 token。

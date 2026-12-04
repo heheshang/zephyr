@@ -61,6 +61,7 @@ impl EvolutionStore {
                 error           TEXT,
                 actual_output   TEXT,
                 judge_reason    TEXT,
+                token_breakdown TEXT,
                 created_at      TEXT NOT NULL,
                 PRIMARY KEY (genome_id, case_id, trial)
             );
@@ -78,7 +79,7 @@ impl EvolutionStore {
         )?;
 
         // 旧库迁移：诊断字段是后加的。
-        for column in ["actual_output", "judge_reason"] {
+        for column in ["actual_output", "judge_reason", "token_breakdown"] {
             let mut stmt = conn.prepare("PRAGMA table_info(evaluations)")?;
             let existing: Vec<String> = stmt
                 .query_map([], |row| row.get::<_, String>(1))?
@@ -205,9 +206,9 @@ impl EvolutionStore {
                 (genome_id, case_id, trial, tier, pass, success,
                  answer_accuracy, tool_accuracy, chain_score, latency_ms,
                  input_tokens, output_tokens, total_tokens, cost_usd, steps,
-                 tools_called, error, actual_output, judge_reason, created_at)
+                 tools_called, error, actual_output, judge_reason, token_breakdown, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                     ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                     ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 run.genome_id,
                 run.case_id,
@@ -228,6 +229,7 @@ impl EvolutionStore {
                 run.error,
                 run.actual_output,
                 run.judge_reason,
+                serde_json::to_string(&run.token_breakdown)?,
                 now_iso8601(),
             ],
         )?;
@@ -243,7 +245,7 @@ impl EvolutionStore {
             "SELECT case_id, trial, tier, pass, success, answer_accuracy,
                     tool_accuracy, chain_score, latency_ms, input_tokens,
                     output_tokens, total_tokens, cost_usd, steps,
-                    tools_called, error, actual_output, judge_reason
+                    tools_called, error, actual_output, judge_reason, token_breakdown
              FROM evaluations WHERE genome_id = ?1
              ORDER BY case_id, trial",
         )?;
@@ -269,6 +271,10 @@ impl EvolutionStore {
                 error: row.get(15)?,
                 actual_output: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
                 judge_reason: row.get(17)?,
+                token_breakdown: row
+                    .get::<_, Option<String>>(18)?
+                    .and_then(|value| serde_json::from_str(&value).ok())
+                    .unwrap_or_default(),
             })
         })?;
         let mut runs = Vec::new();
@@ -363,6 +369,7 @@ mod tests {
             error: None,
             actual_output: "4".to_owned(),
             judge_reason: Some("answer contains 4".to_owned()),
+            token_breakdown: Default::default(),
         }
     }
 

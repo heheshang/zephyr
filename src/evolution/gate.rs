@@ -181,8 +181,10 @@ pub fn decide_with_targets(
         };
     }
 
+    // 延迟收益用中位数判定：p95 在小样本下几乎等于最大值，一次网络抖动
+    // 就能让“无效果”的候选看起来快了 70%。p95 只作为上限守卫。
     let latency_gain =
-        1.0 - candidate.latency_p95_ms as f64 / baseline.latency_p95_ms.max(1) as f64;
+        1.0 - candidate.latency_p50_ms as f64 / baseline.latency_p50_ms.max(1) as f64;
     let token_gain =
         1.0 - candidate.mean_total_tokens as f64 / baseline.mean_total_tokens.max(1) as f64;
     let cost_gain = match (baseline.mean_cost_usd, candidate.mean_cost_usd) {
@@ -192,7 +194,7 @@ pub fn decide_with_targets(
     if latency_gain > 0.20 || token_gain > 0.20 || cost_gain > 0.20 {
         return Decision::Accept {
             reason: format!(
-                "成本指标改善且无硬指标退化：延迟改善 {:.0}%，token 改善 {:.0}%，成本改善 {:.0}%",
+                "成本指标改善且无硬指标退化：中位延迟改善 {:.0}%，token 改善 {:.0}%，成本改善 {:.0}%",
                 latency_gain * 100.0,
                 token_gain * 100.0,
                 cost_gain * 100.0
@@ -269,6 +271,7 @@ mod tests {
             latency_p95_ms: 200,
             mean_total_tokens: 1000,
             mean_cost_usd: None,
+            token_breakdown: Default::default(),
             per_case: vec![
                 CaseAggregate {
                     case_id: "c1".to_owned(),
@@ -346,6 +349,40 @@ mod tests {
         assert!(
             !decision.reason().contains("目标用例"),
             "目标用例已改善，不应被目标守卫拒绝：{}",
+            decision.reason()
+        );
+    }
+
+    #[test]
+    fn a_p95_outlier_without_median_gain_is_not_accepted() {
+        let mut baseline = metrics("base", 1.0);
+        baseline.latency_p50_ms = 1_000;
+        baseline.latency_p95_ms = 40_000;
+        let mut candidate = metrics("cand", 1.0);
+        candidate.latency_p50_ms = 900;
+        candidate.latency_p95_ms = 9_000;
+
+        let decision = decide(&baseline, &candidate, 3);
+        assert!(
+            matches!(decision, Decision::Reject { .. }),
+            "p95 异常不能掩盖中位数没有改善：{}",
+            decision.reason()
+        );
+    }
+
+    #[test]
+    fn a_median_latency_gain_is_accepted() {
+        let mut baseline = metrics("base", 1.0);
+        baseline.latency_p50_ms = 1_000;
+        baseline.latency_p95_ms = 2_000;
+        let mut candidate = metrics("cand", 1.0);
+        candidate.latency_p50_ms = 700;
+        candidate.latency_p95_ms = 1_800;
+
+        let decision = decide(&baseline, &candidate, 3);
+        assert!(
+            decision.is_accept(),
+            "中位延迟改善 30% 应接受：{}",
             decision.reason()
         );
     }
