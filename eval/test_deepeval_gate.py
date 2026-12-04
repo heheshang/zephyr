@@ -128,14 +128,23 @@ def print_trace_summary(cases: list[TraceCase]) -> None:
             print(f"         criteria: {case.success_criteria}")
 
 
+# 候选用例文件名——badcase 回流的产出，**不参与**默认门禁。
+#
+# 理由见 `load_regression_cases` 里的说明。
+CANDIDATES_FILE_NAME = "candidates.jsonl"
+
+
 def load_regression_cases(
     explicit_paths: list[str],
     disabled: bool,
+    cases_dir: Path | None = None,
 ) -> list[TraceCase]:
     """加载回归用例。
 
     :param explicit_paths: 命令行显式指定的用例文件。
     :param disabled: 是否跳过 ``eval/cases/`` 下的默认回归用例。
+    :param cases_dir: 默认回归用例目录。默认是 ``eval/cases/``；
+        显式传入便于测试。
 
     # 为什么回归用例和实时轨迹放在一起判定
 
@@ -149,9 +158,28 @@ def load_regression_cases(
 
     paths: list[Path] = [Path(item) for item in explicit_paths]
     if not disabled:
-        cases_dir = Path(__file__).resolve().parent / "cases"
+        if cases_dir is None:
+            cases_dir = Path(__file__).resolve().parent / "cases"
         if cases_dir.exists():
-            paths.extend(sorted(cases_dir.glob("*.jsonl")))
+            # 只加载**正式**回归用例。
+            #
+            # 刻意排除 ``candidates.jsonl``——那是 badcase 回流的
+            # **候选**文件：里面的用例多半没有 ``success_criteria``
+            # （终态验收条件必须来自业务判断，不能自动生成），
+            # 也没有 ``expected_tools``。
+            #
+            # 两者都缺时，工具正确性断言会被**跳过**，用例直接显示 PASS。
+            # 让候选文件进默认门禁，等于往门禁里掺"永远绿"的用例——
+            # 门禁看起来在跑，实际断言的东西越来越少。
+            #
+            # 候选用例要进回归集，得先经人工补齐断言，再移入正式文件。
+            paths.extend(
+                sorted(
+                    path
+                    for path in cases_dir.glob("*.jsonl")
+                    if path.name != CANDIDATES_FILE_NAME
+                )
+            )
 
     cases: list[TraceCase] = []
     for path in paths:

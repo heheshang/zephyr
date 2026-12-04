@@ -11,6 +11,13 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # 定时跑：把线上判负的 badcase 自动固化成回归用例。
+  #
+  # 频率是每 6 小时一次——不能更密（Langfuse 的 judge 有摄入延迟，
+  # 刚判负的 trace 此刻可能还没可查），也不能更疏
+  # （一天的 badcase 攒太多才回流，复核的人会崩溃）。
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       pass_k:
@@ -81,6 +88,82 @@ jobs:
           name: eval-gate-result
           path: gate-result.json
           if-no-files-found: ignore
+
+  # Badcase 回流：把线上的失败固化成回归用例。
+  #
+  # # 为什么这一步值得单独一个 job
+  #
+  # 它是"评测数据系统"闭环的入口：线上跑 → 判负 → 固化成用例 →
+  # 下次 PR 门禁就会验它。没有这一步，回归集只能靠人手写，
+  # 线上修好的 bug 会在下一次重构里悄悄回来。
+  #
+  # # 为什么用 workflow_dispatch 而不是纯定时
+  #
+  # 定时跑只**生成**用例文件（追加），真正的合并要人看。
+  # 理由：自动生成的用例没有 `success_criteria`（终态验收条件）——
+  # 那个必须来自业务判断，自动生成会产出没法用的断言。
+  #
+  # 所以这里只做两件事：把用例追加进候选文件、产出 diff 供人复核。
+  badcase-refill:
+    name: Badcase 回流（生成候选用例）
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 从本地轨迹挑出失败用例
+        run: |
+          python3 eval/badcase_to_regression.py \
+            --from-traces .zephyr/traces \
+            --output eval/cases/candidates.jsonl \
+            --tier regression
+
+      - name: 校验候选用例能被门禁读懂
+        # 契约测试保护"采集层 ↔ 评判层"的数据契约。
+        # 新生成的用例必须过这一关，否则它们进不了回归集——
+        # 一堆读不懂的用例会让门禁静悄悄失效。
+        run: python3 eval/test_contracts.py
+
+      - name: 产出候选用例摘要
+        run: |
+          {
+            echo "### Badcase 回流摘要"
+            echo ""
+            if [ -f eval/cases/candidates.jsonl ]; then
+              echo "新增候选用例 $(wc -l < eval/cases/candidates.jsonl) 条："
+              echo ""
+              echo '```json'
+              head -c 2000 eval/cases/candidates.jsonl
+              echo '```'
+            else
+              echo "本次没有新的失败用例。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 提交候选用例（开 PR 让人复核）
+        # 用 PR 而不是直接推——候选用例缺 success_criteria，
+        # 直接进回归集会让门禁断言不到位。
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: badcase-refill
+          title: "chore(eval): Badcase 回流——N 条候选回归用例"
+          body: |
+            自动回流了新的失败用例。
+
+            **需要人工复核**：候选用例的 `success_criteria`（终态验收条件）
+            多半是空的，需要补齐后才能进 `eval/cases/regression.jsonl`——
+            没有它，门禁只能验工具调用，验不了终态。
+
+            用例 tier 默认为 `regression`（"曾经真的坏过"，任何时候都必须通过）。
+          commit-message: "chore(eval): Badcase 回流"
+          add-paths: eval/cases/candidates.jsonl
 
   # 第二道门禁：pass^k 稳定性。
   #

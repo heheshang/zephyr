@@ -208,10 +208,16 @@ def order_curriculum(
         key=lambda entry: (
             # 阻塞的在前：先跑必须通过的，快速拿到反馈。
             0 if blocks(entry.tier, normalized_mode) else 1,
+            # tier 顺序：回归 > 能力 > 探索。
+            #
+            # 为什么在失败率**之前**：tier 表达的是"这条用例有多重要"，
+            # 失败率表达的是"它有多容易挂"。重要性是**定性**的，
+            # 容易挂是**定量**的——定量不该压过定性。
+            #
+            # 换句话说：回归用例哪怕从没挂过，也该先于能力用例跑。
+            _tier_rank(entry.tier),
             # 失败率高的在前：最容易挂的最先跑。
             -entry.failure_rate,
-            # tier 顺序：回归 > 能力 > 探索。
-            _tier_rank(entry.tier),
             # 稳定兜底，保证可复现。
             entry.case_id,
         ),

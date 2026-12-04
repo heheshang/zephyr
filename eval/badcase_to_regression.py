@@ -62,14 +62,28 @@ from trace_case import DEFAULT_TRACE_DIR, TraceCase, load_trace_cases
 DEFAULT_CASES_DIR = Path("eval/cases")
 
 
-def case_to_regression(case: TraceCase, criteria: str | None = None) -> dict[str, Any]:
+def case_to_regression(
+    case: TraceCase,
+    criteria: str | None = None,
+    tier: str = "regression",
+) -> dict[str, Any]:
     """把一条轨迹转成回归用例。
 
     :param case: 轨迹。
     :param criteria: 终态验收条件。为空时用轨迹里已有的。
+    :param tier: 难度分层。默认 ``regression``——坏例是"曾经真的坏过"。
     """
     return {
-        "case_id": f"{case.conversation_id}:{case.trace_id[:8]}",
+        # case_id 用 **trace_id** 而不是 conversation_id。
+        #
+        # 为什么：conversation_id 是**会话**标识，同一个会话里可能有多次
+        # 运行；trace_id 才是**这一次运行**的标识。用会话标识会让
+        # 同一会话里的多条坏例撞成同一个 case_id——去重时后一条会
+        # 悄悄覆盖前一条，那条失败就消失了。
+        #
+        # 前缀 ``badcase:`` 让它一眼可辨：这不是手写夹具，
+        # 是从线上失败自动固化的。
+        "case_id": f"badcase:{case.trace_id[:12]}",
         "input": case.input,
         "actual_output": case.actual_output,
         "tools_called": [
@@ -85,6 +99,12 @@ def case_to_regression(case: TraceCase, criteria: str | None = None) -> dict[str
         "outcome_snapshot": case.outcome_snapshot,
         # 终态验收条件——这是回归用例的核心断言。
         "success_criteria": criteria or case.success_criteria,
+        # 难度分层——坏例默认是 regression：它记录的是"曾经真的坏过"，
+        # 任何时候都必须通过。
+        "tier": tier,
+        # 归属的 agent——提示词是按 agent 分的，
+        # 改进循环要靠它把失败归因到具体 agent 上。
+        "agent_name": case.agent_name,
         "transcript": case.transcript,
         "source_trace_id": case.trace_id,
         "source_conversation_id": case.conversation_id,
@@ -109,8 +129,85 @@ def collect_badcases(cases: list[TraceCase]) -> list[TraceCase]:
     return badcases
 
 
-def from_traces(trace_dir: Path, output: Path) -> int:
-    """从本地轨迹生成回归用例。"""
+def read_existing_ids(output: Path) -> set[str]:
+    """读出已有用例的 id。
+
+    :param output: 用例文件。
+    :return: 已有 case_id 的集合。文件不存在时是空集。
+    """
+    if not output.exists():
+        return set()
+
+    ids: set[str] = set()
+    with output.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    f"{output}:{line_number}: invalid JSON line: {error}"
+                ) from error
+            case_id = raw.get("case_id")
+            if case_id:
+                ids.add(case_id)
+    return ids
+
+
+def append_cases(cases: list[TraceCase], output: Path, tier: str = "regression") -> int:
+    """把坏例**追加**进用例文件，已存在的跳过。
+
+    # 为什么是追加而不是覆盖
+
+    原来的实现用 ``output.open("w")``——**直接覆盖整个文件**。
+    那意味着每跑一次 badcase 回流，手写夹具（calculator-basic 等）
+    全部消失，只剩最新那批自动生成的用例。
+
+    这是个会让门禁**静悄悄变弱**的故障：夹具没了，门禁还在跑，
+    只是断言的东西少了。回归集应当**只增不减**。
+
+    # 去重
+
+    按 ``case_id`` 去重。同一条失败 trace 被回流多次
+    （比如 CI 重跑）不应该产生重复用例——重复的用例会让门禁
+    ���同一个缺陷计��多次，掩盖真实失败率。
+
+    :param cases: 轨迹列表。
+    :param output: 输出文件。
+    :param tier: 难度分层。
+    :return: 新增的用例数。
+    """
+    existing_ids = read_existing_ids(output)
+
+    new_cases: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for case in cases:
+        regression = case_to_regression(case, tier=tier)
+        case_id = regression["case_id"]
+        if case_id in existing_ids or case_id in seen:
+            continue
+        seen.add(case_id)
+        new_cases.append(regression)
+
+    if not new_cases:
+        print(f"没有新的失败用例（{len(existing_ids)} 条已存在）。")
+        return 0
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("a", encoding="utf-8") as handle:
+        for regression in new_cases:
+            handle.write(json.dumps(regression, ensure_ascii=False) + "\n")
+
+    print(f"已追加 {len(new_cases)} 条回归用例 → {output}（原有 {len(existing_ids)} 条保留）")
+    print("提示：给每条用例补上 success_criteria（终态验收条件），")
+    print("      否则 CI 门禁只能验工具调用，验不了终态。")
+    return len(new_cases)
+
+
+def from_traces(trace_dir: Path, output: Path, tier: str = "regression") -> int:
+    """从本地轨迹生成回归用例（追加，不覆盖）。"""
     cases = load_trace_cases(trace_dir)
     badcases = collect_badcases(cases)
 
@@ -118,16 +215,7 @@ def from_traces(trace_dir: Path, output: Path) -> int:
         print(f"{trace_dir} 里没有失败轨迹。")
         return 0
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8") as handle:
-        for case in badcases:
-            regression = case_to_regression(case)
-            handle.write(json.dumps(regression, ensure_ascii=False) + "\n")
-
-    print(f"已生成 {len(badcases)} 条回归用例 → {output}")
-    print("提示：给每条用例补上 success_criteria（终态验收条件），")
-    print("      否则 CI 门禁只能验工具调用，验不了终态。")
-    return len(badcases)
+    return append_cases(badcases, output, tier=tier)
 
 
 def from_langfuse(trace_id: str, output: Path) -> int:
@@ -166,6 +254,12 @@ def from_langfuse(trace_id: str, output: Path) -> int:
 
     trace = payload.get("data") or payload
     regression = build_from_langfuse_trace(trace)
+
+    # 去重——同一条 trace 被回流多次不该产生重复用例。
+    existing_ids = read_existing_ids(output)
+    if regression["case_id"] in existing_ids:
+        print(f"回归用例已存在，跳过：{regression['case_id']}")
+        return 0
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("a", encoding="utf-8") as handle:
@@ -212,7 +306,9 @@ def build_from_langfuse_trace(trace: dict[str, Any]) -> dict[str, Any]:
         )
 
     return {
-        "case_id": f"langfuse:{trace_id[:8]}",
+        # 前缀与本地轨迹路径统一成 ``badcase:``——
+        # 两��来源产出的是同一类东西，用例 id 也该长得一样。
+        "case_id": f"badcase:{trace_id[:12]}",
         "input": as_text(raw_input),
         "actual_output": as_text(raw_output),
         "tools_called": tools_called,
@@ -220,6 +316,13 @@ def build_from_langfuse_trace(trace: dict[str, Any]) -> dict[str, Any]:
         "outcome_snapshot": {},
         # 留空由人补：终态验收条件必须来自业务判断，不能自动生成。
         "success_criteria": None,
+        # 坏例默认是 regression——"曾经真的坏过"，任何时候都必须通过。
+        "tier": "regression",
+        # 归属 agent：提示词按 agent 分，改进循环靠它归因。
+        # Langfuse 的 trace 里没有这个字段，留空由人补。
+        "agent_name": trace.get("metadata", {}).get("agent_name", "")
+        if isinstance(trace.get("metadata"), dict)
+        else "",
         "transcript": trace.get("observations") or [],
         "source_trace_id": trace_id,
         "source_conversation_id": conversation_id,
@@ -243,12 +346,21 @@ def main() -> int:
         default=str(DEFAULT_CASES_DIR / "regression.jsonl"),
         help="回归用例输出路径",
     )
+    parser.add_argument(
+        "--tier",
+        default="regression",
+        choices=["regression", "capability", "exploratory"],
+        help=(
+            "新用例的难度分层。默认 regression——坏例是"
+            "「曾经真的坏过」，任何时候都必须通过。"
+        ),
+    )
     args = parser.parse_args()
 
     output = Path(args.output)
 
     if args.from_traces:
-        count = from_traces(Path(args.from_traces), output)
+        count = from_traces(Path(args.from_traces), output, tier=args.tier)
     else:
         count = from_langfuse(args.from_langfuse, output)
 

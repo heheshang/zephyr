@@ -96,6 +96,13 @@
   - **课程排序** `--curriculum`：阻塞优先 → 失败率高的优先 → `case_id` 兜底保证**可复现**（否则 CI 的失败不可复现）。
   - 分层贯通到改进循环：`filter_by_tier` + `DEFAULT_IMPROVEMENT_TIERS = ["regression", "capability"]`——`exploratory` 的失败**不驱动**提示词改动（那是噪音）。
   - 回写层把被豁免的失败单独记成 `metric_name = "waived"`——**不混进 deterministic 通过率**，否则那个数字语义不明。
+  - **课程排序的 tier 必须排在失败率之前**（`order_curriculum` 的 key 顺序）：tier 是**定性**的重要性，失败率是**定量**的容易挂——定量不该压过定性。回归用例哪怕从没挂过，也该先于能力用例跑。这条最初写反了，是 `test_the_curriculum_puts_blocking_cases_first` 抓出来的。
+- **Badcase 回流**（`eval/badcase_to_regression.py`）：
+  - **只增不减**——原来用 `output.open("w")` 会**覆盖整个回归集**，手写夹具全部消失。那是让门禁**静悄悄变弱**的故障：夹具没了门禁还在跑，只是断言的东西少了。现在是 `append_cases()`：追加 + 按 `case_id` 去重（重复用例会���同一个缺陷计多次，掩盖真实失败率）。
+  - **`case_id` 用 `trace_id`（这一次运行）而不是 `conversation_id`（会话）**——同一会话里多次运行会让多条坏例撞成同一 id，去重时后一条悄悄覆盖前一条。格式 `badcase:<trace_id[:12]>`。
+  - 生成物必须带 `tier`（默认 `regression`）与 `agent_name`（提示词按 agent 分，改进循环靠它归因）。
+  - **候选用例写 `eval/cases/candidates.jsonl`，刻意排除在默认门禁外**（`CANDIDATES_FILE_NAME`）——它们缺 `success_criteria` 与 `expected_tools`，断言会被**跳过**、直接显示 PASS。进默认门禁 = 掺"永远绿"的用例。显式 `--cases` 指定时仍可加载。
+  - CI 新增 `badcase-refill` job：`schedule`（每 6 小时）+ 手动，只追加候选并**开 PR 让人复核**（不自动合并——候选缺验收条件，自动合会让断言不到位）。本地 `make badcase-refill`。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。

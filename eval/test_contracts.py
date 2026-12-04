@@ -454,8 +454,6 @@ def _main() -> int:
     return 1 if failed else 0
 
 
-if __name__ == "__main__":
-    sys.exit(_main())
 
 
 # ---------------------------------------------------------------------------
@@ -556,3 +554,166 @@ def test_a_tier_is_round_tripped_through_the_case_dict():
         }
     )
     assert case.tier == TIER_CAPABILITY
+
+
+# ---------------------------------------------------------------------------
+# Badcase 回流：追加而非覆盖
+# ---------------------------------------------------------------------------
+
+from badcase_to_regression import (  # noqa: E402
+    append_cases,
+    case_to_regression,
+    read_existing_ids,
+)
+
+
+def _failing_trace(trace_id: str = "trace-abc-1234567890") -> TraceCase:
+    """造一条失败轨迹。"""
+    return TraceCase.from_dict(
+        {
+            "trace_id": trace_id,
+            "conversation_id": "chat-1",
+            "agent_name": "math",
+            "input": "计算 127 * 89",
+            "actual_output": "216",
+            "tools_called": [
+                {
+                    "name": "calculator",
+                    "arguments": {"operator": "+"},
+                    "tool_call_id": "c1",
+                    "success": True,
+                }
+            ],
+            "expected_tools": ["calculator"],
+            "success_criteria": "operator 必须是 '*'",
+            "success": False,
+            "error": None,
+        }
+    )
+
+
+def test_badcases_are_appended_not_written_over():
+    # 关键回归：原来用 ``output.open("w")``——直接覆盖整个文件。
+    #
+    # 那意味着每跑一次 badcase 回流，手写夹具全部消失，
+    # 只剩最新那批自动生成的用例。回归集应当**只增不减**。
+    #
+    # 这是个会让门禁**静悄悄变弱**的故障：夹具没了，门禁还在跑，
+    # 只是断言的东西少了。
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "regression.jsonl"
+
+        # 先写两条手写夹具。
+        output.write_text(
+            '{"case_id": "regression:calculator-basic", "input": "a"}\n'
+            '{"case_id": "regression:knowledge-search", "input": "b"}\n',
+            encoding="utf-8",
+        )
+
+        append_cases([_failing_trace()], output)
+
+        lines = output.read_text(encoding="utf-8").strip().split("\n")
+        assert len(lines) == 3, "手写夹具必须保留，坏例追加在后面"
+
+        ids = {json.loads(line)["case_id"] for line in lines}
+        assert "regression:calculator-basic" in ids
+        assert "regression:knowledge-search" in ids
+        assert len(ids) == 3
+
+
+def test_badcases_are_deduplicated_by_case_id():
+    # 同一条失败 trace 被回流多次（CI 重跑）不该产生重复用例。
+    #
+    # 重复的用例会让门禁把同一个缺陷**计多次**，
+    # 掩盖真实失败率。
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "regression.jsonl"
+
+        append_cases([_failing_trace()], output)
+        append_cases([_failing_trace()], output)
+
+        lines = output.read_text(encoding="utf-8").strip().split("\n")
+        assert len(lines) == 1
+
+
+def test_a_generated_badcase_carries_tier_and_agent():
+    # tier 与 agent_name 必须带上：
+    #
+    # - tier 决定它能不能阻塞门禁（坏例是 regression，必须通过）；
+    # - agent_name 让改进循环能把失败**归因**到具体 agent 上——
+    #   提示词是按 agent 分的，改 A 的提示词修不了 B 的错。
+    regression = case_to_regression(_failing_trace())
+
+    assert regression["tier"] == "regression"
+    assert regression["agent_name"] == "math"
+
+
+def test_a_badcase_id_is_stable_and_unique_per_trace():
+    # case_id 用 trace_id 而不是 conversation_id。
+    #
+    # 原因：conversation_id 是**会话**标识，同一会话里可能有多次运行；
+    # trace_id 才是**这一次运行**的标识。用会话标识会让同一会话里的
+    # 多条坏例撞成同一个 id——去重时后一条悄悄覆盖前一条。
+    first = case_to_regression(_failing_trace("trace-aaa-1111111111"))
+    second = case_to_regression(_failing_trace("trace-bbb-2222222222"))
+
+    assert first["case_id"] != second["case_id"]
+    assert first["case_id"].startswith("badcase:")
+
+
+def test_existing_ids_are_read_back():
+    # 去重依赖它——读不出来就等于没有去重。
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "regression.jsonl"
+        output.write_text(
+            '{"case_id": "a"}\n{"case_id": "b"}\n', encoding="utf-8"
+        )
+        assert read_existing_ids(output) == {"a", "b"}
+
+        # 文件不存在时是空集，不是错误。
+        assert read_existing_ids(Path(tmp) / "missing.jsonl") == set()
+
+
+
+# ---------------------------------------------------------------------------
+# 候选用例不进默认门禁
+# ---------------------------------------------------------------------------
+
+from test_deepeval_gate import (  # noqa: E402
+    CANDIDATES_FILE_NAME,
+    load_regression_cases,
+)
+
+
+def test_candidate_cases_are_excluded_from_the_default_gate():
+    # 候选用例多半没有 success_criteria 与 expected_tools。
+    #
+    # 两者都缺时工具正确性断言会被**跳过**，用例直接显示 PASS。
+    # 让候选文件进默认门禁 = 往门禁里掺"永远绿"的用例——
+    # 门禁看起来在跑，实际断言的东西越来越少。
+    with tempfile.TemporaryDirectory() as tmp:
+        cases_dir = Path(tmp)
+        (cases_dir / "regression.jsonl").write_text(
+            '{"case_id": "regression:a", "input": "a"}\n', encoding="utf-8"
+        )
+        (cases_dir / CANDIDATES_FILE_NAME).write_text(
+            '{"case_id": "badcase:b", "input": "b"}\n', encoding="utf-8"
+        )
+
+        # 默认扫描：候选用例**不参与**。
+        default_cases = load_regression_cases([], disabled=False, cases_dir=cases_dir)
+        default_ids = {case.case_id for case in default_cases}
+        assert "badcase:b" not in default_ids, "候选用例不得进默认门禁"
+        assert "regression:a" in default_ids
+
+        # 显式指定路径时照常加载——排除只针对**默认扫描**。
+        explicit = load_regression_cases(
+            [str(cases_dir / CANDIDATES_FILE_NAME)],
+            disabled=False,
+            cases_dir=cases_dir,
+        )
+        explicit_ids = {case.case_id for case in explicit}
+        assert "badcase:b" in explicit_ids, "显式指定时必须能加载候选用例"
+
+if __name__ == "__main__":
+    sys.exit(_main())

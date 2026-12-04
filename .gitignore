@@ -13,3 +13,9 @@ libpdfium.so
 
 # Langfuse 本地部署的密钥（不入库）
 /docker/langfuse/.env
+
+# Badcase 回流的候选用例——自动生成的中间产物。
+#
+# 它们缺 success_criteria 与 expected_tools，断言会被跳过，
+# 所以不进默认门禁，也不该进版本库（真正的回归集是 regression.jsonl）。
+eval/cases/candidates.jsonl

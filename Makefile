@@ -76,7 +76,7 @@ STRICT ?=
 .PHONY: help build build-release run repl ask check fmt fmt-check clippy \
         test test-all doc \
         eval-contract eval-gate eval-passk eval-observe eval-badcase \
-        eval-native eval-writeback eval-explore eval-curriculum eval-venv trace trace-list \
+        eval-native eval-writeback eval-explore eval-curriculum badcase-refill eval-venv trace trace-list \
         langfuse-up langfuse-down langfuse-logs langfuse-env langfuse-ready \
         langfuse-keys \
         pipeline pipeline-local \
@@ -118,6 +118,7 @@ help:
 	@echo "  eval-passk      运行 pass^k 稳定性判定，例：make eval-passk PASS_K=3"
 	@echo "  eval-native     运行 DeepEval 原生断言（需先 make eval-venv）"
 	@echo "  eval-writeback  把门禁结果回写进改进状态仓库"
+	@echo "  badcase-refill  从本地轨迹挑出失败用例，固化成候选回归用例"
 	@echo "  eval-explore    探索期门禁（只要求 regression 档通过）"
 	@echo "  eval-curriculum  按课程顺序跑门禁（易失败的先跑）"
 	@echo "  eval-observe    从 Langfuse 拉取指标生成观测报告"
@@ -324,6 +325,17 @@ eval-curriculum:
 	$(PYTHON) eval/test_deepeval_gate.py \
 		--tool-threshold "$(TOOL_THRESHOLD)" \
 		--curriculum
+
+## badcase-refill: 从本地轨迹挑出失败用例，固化成候选回归用例
+#
+# **追加**进 eval/cases/candidates.jsonl（不覆盖既有回归集）。
+# 候选用例不进默认门禁——它们缺 success_criteria 与 expected_tools，
+# 断言会被跳过。人工补齐后移入 eval/cases/regression.jsonl 才生效。
+badcase-refill:
+	$(PYTHON) eval/badcase_to_regression.py \
+		--from-traces $(TRACE_DIR) \
+		--output eval/cases/candidates.jsonl \
+		--tier regression
 
 ## eval-writeback: 把门禁结果回写进改进状态仓库
 #
