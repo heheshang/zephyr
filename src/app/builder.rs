@@ -25,6 +25,7 @@ use crate::{
             after_tool_callback::search_compressor::SearchCompressor,
             before_llm_callback::{
                 context_optimizer::ContextOptimizer, memory_injection::MemoryInjectionCallback,
+                strategy_injection::StrategyInjectionCallback,
             },
         },
         context::ExecutionContext,
@@ -40,7 +41,7 @@ use crate::{
     constant::{GPT_6_LUNA_PRO_MODEL, IMPROVE_DB, TEXT_EMBEDDING_3_SMALL_MODEL},
     improve::PromptStore,
     knowledge::knowledge_base::KnowledgeBaseManager,
-    memory::memory_manager::TaskMemoryManager,
+    memory::{memory_manager::TaskMemoryManager, strategy_manager::StrategyRuleManager},
     tool::{
         GithubStarsTool, ToolBox, build_basic_toolbox, build_toolbox,
         code::register_code_tools,
@@ -55,6 +56,10 @@ use uuid::Uuid;
 
 /// 记忆库文件路径。
 const MEMORY_DB: &str = ".zephyr/memory.db";
+/// 策略规则库。与记忆库同目录、不同文件。
+const STRATEGY_DB: &str = ".zephyr/strategy.db";
+/// 默认 agent 名——策略规则按 agent 分桶时的兜底。
+const DEFAULT_AGENT_NAME: &str = "zephyr";
 /// 知识库文件路径。
 const KNOWLEDGE_DB: &str = ".zephyr/knowledge.db";
 
@@ -169,7 +174,16 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
     };
     let observer = evaluator.observer();
 
-    let callbacks = Callbacks::new(memory.clone());
+    let strategy = match init_strategy(&model) {
+        Ok(manager) => Some(Arc::new(manager)),
+        Err(err) => {
+            // 策略规则是**辅助功能**——初始化失败不该让整个程序起不来。
+            tracing::warn!("strategy rule store unavailable: {err}");
+            None
+        }
+    };
+
+    let callbacks = Callbacks::new(memory.clone(), strategy.clone());
 
     // ---- 提示词解析（改进层） ----
     //
@@ -289,14 +303,24 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
 struct Callbacks {
     optimizer: Arc<ContextOptimizer>,
     memory_injection: Option<Arc<MemoryInjectionCallback>>,
+    strategy_injection: Option<Arc<StrategyInjectionCallback>>,
     search_compressor: Arc<SearchCompressor>,
 }
 
 impl Callbacks {
-    fn new(memory: Option<Arc<TaskMemoryManager>>) -> Self {
+    fn new(
+        memory: Option<Arc<TaskMemoryManager>>,
+        strategy: Option<Arc<StrategyRuleManager>>,
+    ) -> Self {
         Self {
             optimizer: Arc::new(ContextOptimizer::new(GPT_6_LUNA_PRO_MODEL)),
             memory_injection: memory.map(|manager| Arc::new(MemoryInjectionCallback::new(manager))),
+            // 策略规则按 **agent 名**分桶注入，所以回调要知道 agent 名。
+            // 这里用默认的 root agent 名——具体 agent 的规则会在
+            // `decorate` 时按 agent 重挂。
+            strategy_injection: strategy.map(|manager| {
+                Arc::new(StrategyInjectionCallback::new(manager, DEFAULT_AGENT_NAME))
+            }),
             search_compressor: Arc::new(SearchCompressor),
         }
     }
@@ -321,6 +345,14 @@ impl Callbacks {
         if let Some(callback) = &self.memory_injection {
             agent = agent.with_before_llm_callbacks(callback.clone());
         }
+        // 再注册策略注入 → 它也早跑。
+        //
+        // 顺序理由：策略规则是**指令**，事实是**参考**。
+        // 指令在前、参考在后——模型先看到"该怎么做"，
+        // 再看到"别人怎么做过"，后者不会冲淡前者。
+        if let Some(callback) = &self.strategy_injection {
+            agent = agent.with_before_llm_callbacks(callback.clone());
+        }
         // 后注册上下文压缩 → 它后跑。
         agent
             .with_before_llm_callbacks(self.optimizer.clone())
@@ -332,6 +364,14 @@ impl Callbacks {
 fn init_memory(chat_model: &str) -> anyhow::Result<TaskMemoryManager> {
     std::fs::create_dir_all(".zephyr")?;
     TaskMemoryManager::new(MEMORY_DB, chat_model, TEXT_EMBEDDING_3_SMALL_MODEL)
+}
+
+/// 打开策略规则库。
+///
+/// 与记忆库共用 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
+fn init_strategy(chat_model: &str) -> anyhow::Result<StrategyRuleManager> {
+    std::fs::create_dir_all(".zephyr")?;
+    StrategyRuleManager::new(STRATEGY_DB, chat_model, TEXT_EMBEDDING_3_SMALL_MODEL)
 }
 
 /// 打开文档知识库。

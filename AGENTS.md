@@ -109,6 +109,15 @@
   - **两个刻意的"不是错误"**：文件不存在 = 跳过（"还没有"不是"坏了"）；provider 返回 `None` = 正常（新手领域没证据是常态）。让缺文件卡死迁移反而违背泛化目的。
   - `EvidenceProvider` 是 type 别名（clippy 的 `type_complexity` 要求）——别退回内联的 `Box<dyn Fn(&str) -> Option<Vec<Evidence>> + Send + Sync>`。
   - 验收：`tests/domain_generalization.rs`（11 条）用**客服工单**领域（`support_agent` / `refund_lookup`）跑机制，证明可迁移；但这**不等于**「部署到另一个真实系统跑通了」——那需要别的系统真实的 badcase 语料。
+- **策略规则记忆**（`src/memory/strategy*.rs`，对齐 Expel，建议 8）：
+  - 事实与规则是**两种东西**：事实记「这次做了什么」，注入 `<PAST_EXPERIENCES>` 参考片段；规则记「下次该怎么做」，注入 **instructions**。规则**不包标签**——包起来模型会当成"别人的做法"而不是"我要遵守的规则"。
+  - **关键区别**：事实过时只是"参考错了"，**规则过时是"行为错了"**（规则注入 instructions，直接改变行为）。所以规则需要更严的治理：TTL（90 天）+ 条数上限（50）+ 淘汰最旧。
+  - 四态更新语义（Mem0）：`Add` / `Skip` / `Update`（标记 `superseded_by`，**不删**——保留历史才能回答"规则怎么演化的"）/ `Delete`（彻底移除）。**被取代的规则不再注入**——注入两条矛盾版本比只注入旧的更糟。
+  - 判优失败按 `Add` 处理（**保守**）：跳过会让新规则永远进不来，覆盖会误删正确的旧规则——前者损失小得多。
+  - 相似度不够（< 0.7）的旧规则**不给 LLM 看**——那只是浪费一次调用，还可能得到乱结论。
+  - 规则检索**不用 sqlite-vec 的 ANN**（近似排序不保证精确，会漏掉卡在阈值边界的那条）；规则数有上限，全量算余弦成本可忽略。
+  - 规则按 `agent_name` 分桶；库文件 `.zephyr/strategy.db`（与 `memory.db` 同目录不同文件）。
+  - `created_at` 用**毫秒**精度——秒级精度下同一批规则时间戳相同，淘汰顺序变不确定（测试 `the_oldest_rule_is_evicted_first` 抓过这个）。
 - **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
 - **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
 - **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。
