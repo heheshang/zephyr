@@ -58,6 +58,7 @@ AI Agent framework in Rust.
 | 回放实验     | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标 | `src/evolution/experiment.rs`、`metrics.rs` |
 | 多目标门槛   | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar | `src/evolution/gate.rs` |
 | 提升审计     | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看 | `src/evolution/store.rs`、`src/app/commands.rs` |
+| 遗忘机制     | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界 | `src/evolution/forgetting.rs` |
 | 单轮预算     | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见** | `src/evolution/budget.rs` |
 | 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
 | 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
@@ -1750,22 +1751,57 @@ g7 [自动] prompt -> 质量 0.825 -> 0.925：质量 0.825 -> 0.925，修复 6 /
 
 | 优先级 | 动作                              | 对应文章条目 |
 | ------ | --------------------------------- | ------------ |
-| P1     | **进化层遗忘机制**（版本/提案淘汰）  | #6          |
+| P1     | ~~**进化层遗忘机制**~~ ✅ 已完成   | #6          |
 | P1     | **隐藏测试集**（提案可见集 ≠ 判分集） | #5          |
 | P2     | 进化评估沙箱                       | #4 #8       |
 | P2     | 成本与能力并列报告（默认单价表）    | #6          |
 | P3     | 并列记录两套五级阶梯               | #2          |
 
-其中 **P1 的遗忘机制**是最实质的缺口：仓库的**记忆层**有淘汰
-（`src/memory/strategy_store.rs`：TTL 90 天 + 上限 50 条），
-但**进化层完全没有**——`.zephyr/evolution.db` 的 `proposals` / `evaluations`
-只增不减，提示词版本一个一个叠上去，没有「这个版本试过了、没用、忘掉」的机制。
+**第 15 轮续：补上进化层的遗忘机制**（文章第 6 条的 Contextual Drag）。
 
-这正是文章说的 Contextual Drag：进化每轮往提示词里加一条规则，
-加了几十轮之后提示词里堆着一堆「曾经试过但没用的补丁」，
-既拖慢推理（token 涨）又互相稀释（规则冲突）。
-**边际收益随代数静默递减**——用户看到的是「每轮质量涨一点」，
-看不到提示词在膨胀。
+仓库的**记忆层**做对了淘汰（`src/memory/strategy_store.rs`：
+TTL 90 天 + 上限 50 条 + 先删过期再删最旧），但**进化层完全没有**——
+提示词只增不减。
+
+实际数据印证：当前生效的 `g4` 基因组，assistant 的 `instructions` 已有 3 条，
+其中 `[1]` `[2]` 都是历次进化加的规则，而它们来自**被拒绝**的候选。
+每轮 token 在涨，规则互相稀释，而边际收益在静默递减。
+
+**核心约束：只能删「进化加的」，不能删「原有的」。**
+
+`instructions` 里混着两类内容：
+
+| 来源                              | 能不能删 |
+| --------------------------------- | -------- |
+| 原始提示词（`src/app/prompts.rs`） | ❌ 绝对不能 |
+| 进化加的规则（历次候选追加）       | ✅ 应该删 |
+
+分不清这两者，淘汰逻辑就会**随机删掉原始提示词**——进化把 agent 的
+基础人格删了，而门槛只看「用例通过率」，根本发现不了。
+
+判定用两个来源，**显式记账优先**：
+
+1. `AgentGenome::evolved_hints`（新增字段）——权威来源；
+2. 基线逐字比对——老数据（`evolved_hints` 为空）时的兜底。
+
+**淘汰规则必须保守**——只淘汰**明确拒绝**（持平 / 退化）的规则。
+`needs_more_evidence` **不触发**淘汰：那只是「还不知道」，不是「已知有害」；
+LLM 有采样随机性，同一条规则可能这次没生效、下次生效。
+
+- 一次最多淘汰 1 条，只淘汰最老的那条（避免提示词剧烈抖动、
+  保证每次变化可归因）；
+- 放在**轮首**做：本轮评估的就是「已清理过的」提示词，效果立刻可见；
+- 待淘汰清单**跨轮持久**（新增 `rejected_hints` 表）——被证伪的规则
+  恰恰是上一轮产生的，清单只在内存里的话下一轮开始时就是空的；
+- 淘汰后清账，否则同一条规则会被反复尝试删除（每次都是空转）。
+
+`/evolve` 输出新增「本轮淘汰了 N 条已被证伪的进化规则」——
+遗忘是静默的话，就没人知道进化在删东西，而「进化会删东西」
+本身就是需要被信任的事。
+
+关键不变量（集成测试 `tests/evolution_forgetting.rs` 锁定）：
+**连续 8 轮「加了又被证伪」，提示词长度必须回到原始状态**——
+而不是每轮 +1 无限增长。
 
 **顺带一个发现**：`regression:structured-output` 的模型**幻觉了一次工具调用**——
 它没调 `search_knowledge`，而是直接把一段伪造的 `<tool_output name="search_knowledge">`
@@ -1837,14 +1873,15 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 | 门槛三档对齐 + 跨语言 parity 守卫 | `81f0b14` |
 | 格式化只作用于 Rust 文件 | `9bf04c5` |
 | 单轮 token 预算 + 提升审计账 | `0fd448c` |
+| 进化层遗忘机制（淘汰被证伪的规则） | `a8987c5` |
 
 ```text
 make fmt-check                          通过（只查 .rs，不动 markdown）
 cargo clippy --all-targets -D warnings  零警告
-cargo test --lib                        75 条 evolution 测试通过
+cargo test --lib                        85 条 evolution 测试通过
 cargo test --test evolution_gate_parity 6 条跨语言一致性测试通过
-cargo test                              460 条全部通过
-最终进化轮                               12/12，capability 3/3
+cargo test --test evolution_forgetting  6 条遗忘链路集成测试通过
+cargo test                              476 条全部通过
 ```
 
 **取舍与边界**：
@@ -5753,6 +5790,7 @@ docs/design/                 设计决策（先说清取舍，再实施代码）
 ├── rsi-self-improvement.md  早期 RSI 设计（已被 src/evolution 取代）
 ├── rsi-gap-vs-2026-consensus.md  对照 2026 年 RSI 共识的逐条差距分析
 ├── evolution-token-budget.md      单轮 token 预算的设计取舍
+├── evolution-forgetting.md        进化层遗忘机制的设计取舍
 ├── eval-decoupling.md       采集层与评判层解耦
 ├── core-refactor.md         核心封装重构
 └── web3-agent-tauri.md      Tauri 2.0 控制台（设计草案，未实施）
@@ -6393,7 +6431,7 @@ cargo run --bin gaia               # GAIA 评测
 | capability 仍有偶发波动：temperature=0 也不完全消除模型随机性          | 增加 trials / 更强规则，或引入可复现的模型采样参数                |
 | 自动进化每轮会消耗真实 token，没有单轮预算硬上限                       | ✅ 已解决——`ZEPHYR_EVOLUTION_MAX_TOKENS`，超限跳过候选并可见（`src/evolution/budget.rs`） |
 | 自动提升会直接热替换生效版本，用户看不见、也无法否决                     | ✅ 已解决——`activation_audit` 审计账 + `/evolve-log` 命令（`src/evolution/store.rs`）   |
-| 进化层**没有遗忘机制**：版本/提案只增不减，提示词越叠越长                 | 加淘汰：无效版本清理、提示词规则去重、跨代状态收敛（Contextual Drag）                   |
+| 进化层**没有遗忘机制**：版本/提案只增不减，提示词越叠越长                 | ✅ 已解决——淘汰被明确证伪的进化规则，`evolved_hints` 记账 + 跨轮待淘汰清单（`src/evolution/forgetting.rs`） |
 | 提案可见的用例与判分用的用例**同源**，过拟合与真变好不可区分               | 分离提案输入集与判分 holdout 集（reward hacking 防线）                                 |
 | 进化评估**没有沙箱**，评估期 `bash_tool` / `execute_python` / `delete_file` 全可用 | 进化期工具白名单 / 容器内评估（安全边界）                                    |
 | 模型注册表未内置价格，成本参与门槛需要手工配置单价                     | 提供默认价格表或从网关账单拉取；或用 token 预算替代（已部分解决）                      |
