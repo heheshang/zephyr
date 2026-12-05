@@ -56,6 +56,17 @@ pub struct AgentGenome {
     /// 首选工具链路（软约束）。
     #[serde(default)]
     pub tool_chain: Vec<String>,
+    /// 进化**追加**的规则（原始提示词不在这里）。
+    ///
+    /// 显式记账是为了能**安全淘汰**——不能靠「跟基线逐字比对」来猜
+    /// 哪些是进化加的：基线提示词被改过（比如用户手改了
+    /// `src/app/prompts.rs`）时，比对会错位，
+    /// 可能把原始提示词当成进化产物删掉——那等于删了 agent 的人格，
+    /// 而门槛只看用例通过率，发现不了。
+    ///
+    /// 老数据没有这个字段（`serde(default)`），此时回退到基线比对。
+    #[serde(default)]
+    pub evolved_hints: Vec<String>,
 }
 
 impl AgentGenome {
@@ -72,6 +83,8 @@ impl AgentGenome {
             available_tools: agent.toolbox().names().into_iter().collect(),
             enabled_tools: Some(agent.toolbox().names().into_iter().collect()),
             tool_chain: agent.tool_chain().to_vec(),
+            // 基线基因组没有任何进化加的规则。
+            evolved_hints: Vec::new(),
         }
     }
 }
@@ -408,6 +421,7 @@ mod tests {
                     available_tools: tools.into_iter().map(String::from).collect(),
                     enabled_tools: None,
                     tool_chain: Vec::new(),
+                    evolved_hints: Vec::new(),
                 },
             );
         }

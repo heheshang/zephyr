@@ -15,6 +15,7 @@ use super::{
     candidate::{Candidate, Dimension, generate_candidates},
     case::EvolutionCase,
     experiment::{ExperimentConfig, evaluate_genome},
+    forgetting::{ForgettingPolicy, RejectedHint},
     gate::{Decision, decide_with_targets, should_rollback},
     genome::Genome,
     live::LiveTree,
@@ -68,6 +69,11 @@ pub struct CycleOutcome {
     /// 必须可见：用户要能区分「没有更好的候选」（已收敛）
     /// 与「候选还没评估就被掐断了」（该给更多预算）。
     pub candidates_skipped: usize,
+    /// 本轮被淘汰的进化规则（已被证伪）。
+    ///
+    /// 可见才可信：用户要看到进化在**清理**，
+    /// 而不是只看到「提示词越来越长」。
+    pub hints_forgotten: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -157,11 +163,12 @@ impl EvolutionCycle {
                 tokens_spent: budget.spent(),
                 token_budget: budget.limit(),
                 candidates_skipped: 0,
+                hints_forgotten: Vec::new(),
             });
         }
 
         let original_baseline = baseline_metrics.clone();
-        let mut current_genome = base_genome;
+        let mut current_genome = base_genome.clone();
         let mut current_metrics = baseline_metrics;
         let mut outcomes = Vec::new();
         let mut promoted: Option<Genome> = None;
@@ -169,8 +176,48 @@ impl EvolutionCycle {
         let mut generations_run = 0usize;
         // 跨代累计：预算触顶后跳过的候选总数。
         let mut candidates_skipped = 0usize;
+        // 待淘汰清单：**跨轮持久**。
+        //
+        // 淘汰的证据来自上一轮的门槛判定——被证伪的规则恰恰是上一轮产生的。
+        // 如果只放在内存里，下一轮开始时清单是空的，
+        // 遗忘机制就永远只在「同一轮内」起作用。
+        let mut rejected_hints: Vec<RejectedHint> = match &self.store {
+            Some(store) => store.load_rejected_hints().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        // 本轮被淘汰的进化规则（可见：用户要看到进化在「清理」）。
+        let mut hints_forgotten: Vec<String> = Vec::new();
 
         for _ in 0..self.max_generations.max(1) {
+            // 遗忘：淘汰**已被明确证伪**的进化规则。
+            //
+            // 放在轮首而不是轮末：轮首做的话，当前这一轮评估的
+            // 就是「已清理过的」提示词，效果立刻可见。
+            //
+            // 只删**进化加的**规则（`evolved_hints` 记账 + 基线比对兜底），
+            // 原始提示词一条都不能少——那是 agent 的人格，不是进化的产物。
+            let pruned = ForgettingPolicy::default().prune(
+                &mut current_genome,
+                &base_genome,
+                &rejected_hints,
+            );
+            for hint in &pruned {
+                tracing::info!("forgetting a disproven evolution hint: {hint}");
+            }
+            // 清账：淘汰后要把规则从清单里移除，
+            // 否则下一轮又会把同一条当待淘汰项，反复尝试删除。
+            if let Some(store) = &self.store {
+                for hint in &pruned {
+                    for entry in &rejected_hints {
+                        if &entry.hint == hint {
+                            store.clear_rejected_hint(&entry.agent, hint)?;
+                        }
+                    }
+                }
+            }
+            rejected_hints.retain(|entry| !pruned.contains(&entry.hint));
+            hints_forgotten.extend(pruned);
+
             let required_cases: Vec<String> = current_metrics
                 .per_case
                 .iter()
@@ -300,6 +347,22 @@ impl EvolutionCycle {
                     metrics: metrics.clone(),
                     decision: decision.clone(),
                 });
+                // 明确被拒绝的候选，其新增的进化规则记入「待淘汰」清单。
+                //
+                // 只有**明确拒绝**（持平 / 退化）才算「已知有害」；
+                // `needs_more_evidence` 是「还不知道」——
+                // LLM 有采样随机性，同一条规则可能这次没生效、下次生效，
+                // 按「证据不足」就删会把还在起作用的东西删掉。
+                if decision.is_reject() && candidate.dimension == Dimension::Prompt {
+                    let hints = prompt_hints_of(&candidate.genome, &base_genome);
+                    // 落库：淘汰清单必须**跨轮**存活。
+                    if let Some(store) = &self.store {
+                        for entry in &hints {
+                            store.record_rejected_hint(&entry.agent, &entry.hint)?;
+                        }
+                    }
+                    rejected_hints.extend(hints);
+                }
                 if decision.is_accept() {
                     accepted.push((candidate, metrics, decision));
                 }
@@ -369,6 +432,7 @@ impl EvolutionCycle {
             tokens_spent: budget.spent(),
             token_budget: budget.limit(),
             candidates_skipped,
+            hints_forgotten,
         })
     }
 }
@@ -381,6 +445,30 @@ fn total_tokens(metrics: &AggregateMetrics, trials: usize) -> u64 {
     metrics
         .mean_total_tokens
         .saturating_mul(trials.max(1) as u64)
+}
+
+/// 候选相对基线**新增**的进化规则（按 agent 分组）。
+///
+/// 只认 `evolved_hints` 的差集——那是进化自己记账的「我加的」。
+/// 用 `instructions` 的差集会有歧义：
+/// 基线本来就有、进化又重复加了一遍的规则，去重后只剩一份，
+/// 差集算不出来。
+fn prompt_hints_of(candidate: &Genome, base: &Genome) -> Vec<RejectedHint> {
+    let mut hints = Vec::new();
+    for (agent_name, gene) in &candidate.agents {
+        let Some(base_gene) = base.agents.get(agent_name) else {
+            continue;
+        };
+        for hint in &gene.evolved_hints {
+            if !base_gene.evolved_hints.contains(hint) {
+                hints.push(RejectedHint {
+                    hint: hint.clone(),
+                    agent: agent_name.clone(),
+                });
+            }
+        }
+    }
+    hints
 }
 
 #[cfg(test)]

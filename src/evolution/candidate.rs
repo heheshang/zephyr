@@ -287,7 +287,11 @@ pub fn generate_candidates(
                         break;
                     }
                     if !target.instructions.iter().any(|line| line == &hint) {
-                        target.instructions.push(hint);
+                        target.instructions.push(hint.clone());
+                        // 记账：这条是**进化加的**，将来可以被淘汰。
+                        // 不记账的话，遗忘机制分不清原始提示词与进化产物，
+                        // 可能把 agent 的人格删掉。
+                        target.evolved_hints.push(hint);
                         added += 1;
                     }
                 }
@@ -560,6 +564,7 @@ mod tests {
                     .collect(),
                 enabled_tools: Some(["calculator".to_owned(), "web_search".to_owned()].into()),
                 tool_chain: Vec::new(),
+                evolved_hints: Vec::new(),
             },
         );
         Genome {
@@ -652,6 +657,7 @@ mod tests {
             available_tools: ["reflection".to_owned()].into_iter().collect(),
             enabled_tools: Some(["reflection".to_owned()].into_iter().collect()),
             tool_chain: Vec::new(),
+            evolved_hints: Vec::new(),
         };
         let math = AgentGenome {
             agent: "math".to_owned(),
@@ -663,6 +669,7 @@ mod tests {
             available_tools: ["calculator".to_owned()].into_iter().collect(),
             enabled_tools: Some(["calculator".to_owned()].into_iter().collect()),
             tool_chain: Vec::new(),
+            evolved_hints: Vec::new(),
         };
         Genome {
             id: "genesis".to_owned(),

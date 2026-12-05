@@ -292,6 +292,21 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         ),
         None => println!("本轮 token 用量：{}（未设预算）", outcome.tokens_spent),
     }
+    // 被淘汰的进化规则（遗忘机制）。
+    //
+    // **必须可见**：用户要看到进化在**清理**，
+    // 而不是只看到「提示词越来越长」。
+    // 遗忘是静默的话，就没人知道进化在删东西——
+    // 而「进化会删东西」本身就是需要被信任的事。
+    if !outcome.hints_forgotten.is_empty() {
+        println!(
+            "本轮淘汰了 {} 条已被证伪的进化规则：",
+            outcome.hints_forgotten.len()
+        );
+        for hint in &outcome.hints_forgotten {
+            println!("  - {hint}");
+        }
+    }
     for candidate in &outcome.candidates {
         println!(
             "  [{}] g{} {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {} {}",

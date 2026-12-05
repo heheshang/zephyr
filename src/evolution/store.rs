@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use rusqlite::{Connection, params};
 
 use super::{
+    forgetting::RejectedHint,
     genome::Genome,
     metrics::{CaseAggregate, RunMetrics},
 };
@@ -123,6 +124,20 @@ impl EvolutionStore {
                 key             TEXT PRIMARY KEY,
                 value           TEXT NOT NULL
             );
+            -- 被**明确拒绝**的进化规则（待淘汰清单）。
+            --
+            -- 必须**跨轮持久**：淘汰的证据来自上一轮的门槛判定，
+            -- 如果只放在内存里，下一轮开始时清单是空的——
+            -- 遗忘机制就永远只在「同一轮内」起作用，
+            -- 而实际上被证伪的规则恰恰是上一轮产生的。
+            CREATE TABLE IF NOT EXISTS rejected_hints (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent           TEXT NOT NULL,
+                hint            TEXT NOT NULL,
+                rejected_at     TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rejected_hints_agent
+                ON rejected_hints(agent);
             CREATE TABLE IF NOT EXISTS meta_state (
                 key             TEXT PRIMARY KEY,
                 content         TEXT NOT NULL,
@@ -308,6 +323,54 @@ impl EvolutionStore {
     /// 最近一次提升审计记录。
     pub fn last_activation_audit(&self) -> anyhow::Result<Option<ActivationAudit>> {
         Ok(self.list_activation_audit(1)?.into_iter().next())
+    }
+
+    /// 记下一条被**明确拒绝**的进化规则（进入待淘汰清单）。
+    ///
+    /// 只记明确拒绝（持平 / 退化）——`needs_more_evidence` 是「还不知道」，
+    /// 不是「已知有害」。
+    pub fn record_rejected_hint(&self, agent: &str, hint: &str) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        conn.execute(
+            "INSERT INTO rejected_hints (agent, hint, rejected_at) VALUES (?1, ?2, ?3)",
+            params![agent, hint, now_iso8601()],
+        )?;
+        Ok(())
+    }
+
+    /// 读出待淘汰的进化规则清单。
+    pub fn load_rejected_hints(&self) -> anyhow::Result<Vec<RejectedHint>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare("SELECT agent, hint FROM rejected_hints ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(RejectedHint {
+                agent: row.get(0)?,
+                hint: row.get(1)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// 把已淘汰的规则从清单里移除。
+    ///
+    /// 淘汰后要清账：不清理的话，同一条规则会被反复尝试淘汰，
+    /// 而它已经不在 `instructions` 里了——每次都是「删不掉」的空转。
+    pub fn clear_rejected_hint(&self, agent: &str, hint: &str) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        conn.execute(
+            "DELETE FROM rejected_hints WHERE agent = ?1 AND hint = ?2",
+            params![agent, hint],
+        )?;
+        Ok(())
     }
 
     pub fn current_generation(&self) -> anyhow::Result<u64> {
@@ -631,6 +694,43 @@ mod tests {
         store.record_activation(&audit(1, true))?;
         store.record_activation(&audit(5, true))?;
         assert_eq!(store.last_activation_audit()?.unwrap().generation, 5);
+        Ok(())
+    }
+
+    #[test]
+    fn the_rejected_hint_list_survives_a_restart() -> anyhow::Result<()> {
+        // 淘汰清单必须**跨轮**存活：
+        // 被证伪的规则恰恰是上一轮产生的，
+        // 清单只在内存里的话，下一轮开始时就是空的。
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("evolve.db");
+        {
+            let store = EvolutionStore::open(path.to_str().unwrap())?;
+            store.record_rejected_hint("math", "规则A")?;
+        }
+        let store = EvolutionStore::open(path.to_str().unwrap())?;
+        let hints = store.load_rejected_hints()?;
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].agent, "math");
+        assert_eq!(hints[0].hint, "规则A");
+        Ok(())
+    }
+
+    #[test]
+    fn a_pruned_hint_is_cleared_from_the_list() -> anyhow::Result<()> {
+        // 淘汰后必须清账：不清理的话，下一轮又会把同一条
+        // 当待淘汰项反复尝试删除——它已经不在 instructions 里了，
+        // 每次都是「删不掉」的空转。
+        let dir = tempfile::tempdir()?;
+        let store = EvolutionStore::open(dir.path().join("evolve.db").to_str().unwrap())?;
+        store.record_rejected_hint("math", "规则A")?;
+        store.record_rejected_hint("math", "规则B")?;
+        assert_eq!(store.load_rejected_hints()?.len(), 2);
+
+        store.clear_rejected_hint("math", "规则A")?;
+        let hints = store.load_rejected_hints()?;
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].hint, "规则B");
         Ok(())
     }
 }

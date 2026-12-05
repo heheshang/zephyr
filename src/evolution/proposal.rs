@@ -278,6 +278,8 @@ pub async fn propose_prompt_candidate(
         for rule in proposal.rules.iter().map(|rule| rule.trim()) {
             if !rule.is_empty() && !target.instructions.iter().any(|line| line == rule) {
                 target.instructions.push(rule.to_owned());
+                // 记账：这条是**进化加的**，将来可以被淘汰。
+                target.evolved_hints.push(rule.to_owned());
             }
         }
     }
