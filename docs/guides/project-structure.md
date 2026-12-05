@@ -233,7 +233,15 @@ Zephyr/
 │   │   ├── case.rs                      # capability / regression 用例加载
 │   │   ├── metrics.rs                   # 工具/链路/回答/延迟/token/成本
 │   │   ├── judge.rs                     # 回答准确率 LLM Judge
-│   │   ├── candidate.rs                 # 7 类候选生成（工具归属感知）
+│   │   ├── candidate/                   # 7 类候选生成（工具归属感知）
+│   │   │   ├── mod.rs                   # 编排 + Dimension / Candidate / 共享工具
+│   │   │   ├── no_failure.rs            # 全绿时的成本 / 预算 / 模型探索
+│   │   │   ├── prompt.rs                # 提示词候选
+│   │   │   ├── tools.rs                 # 工具策略 + 工具链路
+│   │   │   ├── model.rs                 # 模型替换
+│   │   │   ├── budget.rs                # 步数 / max_tokens
+│   │   │   ├── temperature.rs           # 温度
+│   │   │   └── tests.rs                 # 候选生成测试
 │   │   ├── experiment.rs                # 回放实验与评估温度固定
 │   │   ├── gate.rs                      # 多目标门槛 + 目标用例守卫
 │   │   ├── live.rs                      # LiveTree 热替换 / 回滚

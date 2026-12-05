@@ -83,7 +83,7 @@ pub trait AgentObserver: Send + Sync {
 | `case.rs`            | 从 `eval/cases/capability.jsonl` 与 `regression.jsonl` 加载用例；capability 优先                                                     |
 | `metrics.rs`         | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与多次试验交集                                                           |
 | `judge.rs`           | LLM Judge 评 `success_criteria`；明确“Tools called 是工具调用要求的权威事实”                                                         |
-| `candidate.rs`       | 候选生成：提示词拆成工具/链路/答案三类；工具缺失按归属生成 txfer 提示或直接调用提示                                                  |
+| `candidate/`         | 7 类候选生成：`prompt` / `tools`（策略+链路）/ `model` / `budget` / `temperature` / `no_failure`；工具归属感知                       |
 | `budget.rs`          | 单轮进化的 token 硬上限；超限时跳过候选并显式报告                                                                                    |
 | `holdout.rs`         | 隐藏测试集切分：提案者看不到 holdout 失败证据，但 holdout 仍参与判分                                                                 |
 | `isolation.rs`       | 评估期工具白名单：从用例的 `expected_tools` ∪ 控制流工具推导，危险工具物理不可用                                                     |
