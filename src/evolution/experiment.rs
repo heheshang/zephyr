@@ -32,6 +32,7 @@ use super::{
     metrics::{AggregateMetrics, RunOutcome, ToolCall, aggregate, evaluate_case},
     store::EvolutionStore,
 };
+use crate::constant::ADD_KNOWLEDGE_TOOL_NAME;
 
 #[derive(Clone, Debug)]
 pub struct ExperimentConfig {
@@ -85,7 +86,7 @@ impl Default for ExperimentConfig {
             judge_model: None,
             max_cases: None,
             capture_outcome: true,
-            blocked_tools: vec!["add_knowledge".to_owned()],
+            blocked_tools: vec![ADD_KNOWLEDGE_TOOL_NAME.to_owned()],
             tool_allowlist: None,
             case_order: None,
             model_prices: HashMap::new(),

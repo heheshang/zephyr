@@ -2,6 +2,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::constant::CALCULATOR_TOOL_NAME;
 use crate::{agent::context::ExecutionContext, tool::Tool};
 
 pub struct CalculatorTool;
@@ -9,7 +10,7 @@ pub struct CalculatorTool;
 #[async_trait::async_trait]
 impl Tool for CalculatorTool {
     fn name(&self) -> &str {
-        "calculator"
+        CALCULATOR_TOOL_NAME
     }
 
     fn description(&self) -> &str {

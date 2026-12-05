@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::constant::DELETE_FILE_TOOL_NAME;
 use crate::{
     agent::context::ExecutionContext,
     tool::{Tool, file::policy::Workspace},
@@ -16,7 +17,7 @@ pub struct DeleteFileTool;
 #[async_trait::async_trait]
 impl Tool for DeleteFileTool {
     fn name(&self) -> &str {
-        "delete_file"
+        DELETE_FILE_TOOL_NAME
     }
 
     fn description(&self) -> &str {

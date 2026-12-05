@@ -23,6 +23,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::constant::{FINAL_ANSWER_TOOL_NAME, TRANSFER_TOOL_NAME};
 use crate::{
     agent::{
         model::Agent,
@@ -32,7 +33,7 @@ use crate::{
 };
 
 /// 控制流工具：不允许被工具策略禁用。
-pub const PROTECTED_TOOLS: &[&str] = &["transfer_to_agent", "final_answer"];
+pub const PROTECTED_TOOLS: &[&str] = &[TRANSFER_TOOL_NAME, FINAL_ANSWER_TOOL_NAME];
 
 /// 单个 agent 的进化基因。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -495,7 +496,7 @@ mod tests {
             agents: BTreeMap::new(),
         };
         for (name, tools) in [
-            ("assistant", vec!["reflection", "transfer_to_agent"]),
+            ("assistant", vec!["reflection", TRANSFER_TOOL_NAME]),
             ("math", vec!["calculator"]),
             ("researcher", vec!["web_search"]),
         ] {

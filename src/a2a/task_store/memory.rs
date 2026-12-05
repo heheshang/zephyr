@@ -24,13 +24,17 @@ impl InMemoryTaskStore {
 #[async_trait::async_trait]
 impl TaskStore for InMemoryTaskStore {
     async fn get(&self, task_id: &str) -> Option<Task> {
-        self.tasks.lock().unwrap().get(task_id).cloned()
+        self.tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(task_id)
+            .cloned()
     }
 
     async fn list_by_context(&self, context_id: &str) -> Vec<Task> {
         self.tasks
             .lock()
-            .unwrap()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .values()
             .filter(|task| task.context_id.as_deref() == Some(context_id))
             .cloned()
@@ -38,16 +42,27 @@ impl TaskStore for InMemoryTaskStore {
     }
 
     async fn save(&self, task: Task) -> anyhow::Result<()> {
-        self.tasks.lock().unwrap().insert(task.id.clone(), task);
+        self.tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(task.id.clone(), task);
         Ok(())
     }
 
     async fn list_all(&self) -> Vec<Task> {
-        self.tasks.lock().unwrap().values().cloned().collect()
+        self.tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     async fn remove(&self, task_id: &str) -> anyhow::Result<()> {
-        self.tasks.lock().unwrap().remove(task_id);
+        self.tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(task_id);
         Ok(())
     }
 }

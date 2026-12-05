@@ -2,6 +2,7 @@ use anyhow::Context;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
+use crate::constant::WEB_SEARCH_TOOL_NAME;
 use crate::{agent::context::ExecutionContext, constant::TAVILY_API_KEY_NAME, tool::Tool};
 
 pub struct WebSearchTool;
@@ -9,7 +10,7 @@ pub struct WebSearchTool;
 #[async_trait::async_trait]
 impl Tool for WebSearchTool {
     fn name(&self) -> &str {
-        "web_search"
+        WEB_SEARCH_TOOL_NAME
     }
 
     fn description(&self) -> &str {

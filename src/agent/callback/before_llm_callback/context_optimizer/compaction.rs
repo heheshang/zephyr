@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::constant::{READ_FILE_TOOL_NAME, WEB_SEARCH_TOOL_NAME};
 use crate::{
     agent::callback::before_llm_callback::context_optimizer::{ContextOptimizer, count_token},
     conversation::{ContentItem, ToolCall, ToolResult},
@@ -27,7 +28,7 @@ static TOOLRESULT_COMPACTION_RULES: LazyLock<HashMap<&'static str, &'static str>
     LazyLock::new(|| {
         HashMap::from([
             (
-                "read_file",
+                READ_FILE_TOOL_NAME,
                 "File content from {file_path}. Re-read if needed.",
             ),
             // 键必须与 `Tool::name()` 完全一致，否则规则永不命中。
@@ -36,7 +37,7 @@ static TOOLRESULT_COMPACTION_RULES: LazyLock<HashMap<&'static str, &'static str>
             // 历史上这里写的是 `search_web` / `tavily_search`——那两个名字
             // 从未是任何工具的名字，规则表因此一直是死代码。
             (
-                "web_search",
+                WEB_SEARCH_TOOL_NAME,
                 "Search results processed. Query: {query}. Re-search if needed.",
             ),
         ])
@@ -182,7 +183,7 @@ mod tests {
         let mut request = LlmRequest::new(
             Vec::new(),
             call_and_result(
-                "web_search",
+                WEB_SEARCH_TOOL_NAME,
                 serde_json::json!({ "query": "rust sqlite vec0" }),
                 "非常长的搜索结果……",
             ),
@@ -193,7 +194,7 @@ mod tests {
         let Some(ContentItem::ToolResult(result)) = request.contents.get(1) else {
             panic!("应当保留工具结果");
         };
-        assert_eq!(result.name, "web_search");
+        assert_eq!(result.name, WEB_SEARCH_TOOL_NAME);
         assert!(
             result.content.contains("rust sqlite vec0"),
             "占位文本应当带上查询词，实际：{}",
@@ -214,7 +215,7 @@ mod tests {
         let mut request = LlmRequest::new(
             Vec::new(),
             call_and_result(
-                "read_file",
+                READ_FILE_TOOL_NAME,
                 serde_json::json!({ "file_path": "/tmp/a.txt" }),
                 "文件的前 5000 行……",
             ),

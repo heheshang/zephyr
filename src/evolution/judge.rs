@@ -39,6 +39,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{case::EvolutionCase, metrics::ToolCall};
+use crate::constant::{FINAL_ANSWER_TOOL_NAME, TRANSFER_TOOL_NAME};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct JudgeVerdict {
@@ -50,7 +51,7 @@ struct JudgeVerdict {
 ///
 /// 这类工具的存在与否由确定性指标（`expected_tools` / 链路分数）判定，
 /// 不该影响「答案与终态」是否达标。
-pub const ROUTING_TOOLS: &[&str] = &["transfer_to_agent", "final_answer"];
+pub const ROUTING_TOOLS: &[&str] = &[TRANSFER_TOOL_NAME, FINAL_ANSWER_TOOL_NAME];
 
 pub struct AnswerJudge {
     model: String,
@@ -235,7 +236,7 @@ mod tests {
             &verdict,
         );
         assert!(passed, "只因路由工具而判失败应当被纠正");
-        assert!(reason.contains("transfer_to_agent"));
+        assert!(reason.contains(TRANSFER_TOOL_NAME));
         assert!(reason.contains("已纠正"));
     }
 
@@ -266,10 +267,10 @@ mod tests {
 
     #[test]
     fn routing_tools_are_hidden_unless_the_criteria_mentions_them() {
-        let tools = vec![tool("calculator"), tool("transfer_to_agent")];
+        let tools = vec![tool("calculator"), tool(TRANSFER_TOOL_NAME)];
 
         let hidden = routing_tools(&case("calculator 被调用一次"), &tools);
-        assert_eq!(hidden, vec!["transfer_to_agent".to_owned()]);
+        assert_eq!(hidden, vec![TRANSFER_TOOL_NAME.to_owned()]);
 
         let mentioned = routing_tools(&case("必须 transfer_to_agent"), &tools);
         assert!(mentioned.is_empty());

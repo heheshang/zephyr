@@ -90,7 +90,12 @@ impl SessionTaskStore {
 impl TaskStore for SessionTaskStore {
     async fn get(&self, task_id: &str) -> Option<Task> {
         // 先查内存索引定位 context。
-        let context_id = self.index.lock().unwrap().get(task_id).cloned()?;
+        let context_id = self
+            .index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(task_id)
+            .cloned()?;
 
         let tasks = match self.session_manager.get(&context_id).await {
             Ok(Some(session)) => Self::load_tasks(&session),
@@ -135,7 +140,7 @@ impl TaskStore for SessionTaskStore {
 
         self.index
             .lock()
-            .unwrap()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(task.id.clone(), context_id);
 
         self.session_manager.save(session).await
@@ -143,7 +148,13 @@ impl TaskStore for SessionTaskStore {
 
     async fn list_all(&self) -> Vec<Task> {
         // 只能列出内存索引里已知 context 的任务。
-        let contexts: Vec<String> = self.index.lock().unwrap().values().cloned().collect();
+        let contexts: Vec<String> = self
+            .index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
         let mut all = Vec::new();
         for context in contexts {
             all.extend(self.list_by_context(&context).await);
@@ -152,7 +163,12 @@ impl TaskStore for SessionTaskStore {
     }
 
     async fn remove(&self, task_id: &str) -> anyhow::Result<()> {
-        let context_id = self.index.lock().unwrap().get(task_id).cloned();
+        let context_id = self
+            .index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(task_id)
+            .cloned();
         let Some(context_id) = context_id else {
             return Ok(());
         };
@@ -167,7 +183,10 @@ impl TaskStore for SessionTaskStore {
             }
         }
 
-        self.index.lock().unwrap().remove(task_id);
+        self.index
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(task_id);
         Ok(())
     }
 }

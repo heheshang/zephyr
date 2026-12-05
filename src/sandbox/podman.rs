@@ -139,8 +139,8 @@ pub fn write_into_workspace(
 
 /// Host side of the JSON-line protocol to the in-container runner.
 struct Runner {
-    #[allow(dead_code)]
-    child: Child,
+    /// 持有子进程句柄，保证 runner 在会话期间存活；不直接读取。
+    _child: Child,
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
     next_id: u64,
@@ -246,7 +246,7 @@ impl PodmanSandbox {
                 .map(|t| (t.name().to_string(), t.clone()))
                 .collect(),
             runner: Mutex::new(Runner {
-                child,
+                _child: child,
                 stdin,
                 stdout: BufReader::new(stdout).lines(),
                 next_id: 0,

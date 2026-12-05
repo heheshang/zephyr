@@ -12,6 +12,7 @@ use super::{
     metrics::AggregateMetrics,
     registry::ModelSpec,
 };
+use crate::constant::CALCULATOR_TOOL_NAME;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dimension {
@@ -261,7 +262,7 @@ pub fn generate_candidates(
                         ));
                     }
                     for (tool, owner) in external {
-                        let rule = if tool == "calculator" {
+                        let rule = if tool == CALCULATOR_TOOL_NAME {
                             format!(
                                 "Even if you can calculate it yourself, the tool '{tool}' belongs to agent '{owner}'. For ANY arithmetic task — including simple one-digit addition — you MUST transfer to '{owner}' and let it call '{tool}'. Do not answer calculations from memory or mental math. This rule overrides the default 'do not transfer tasks you can do yourself' policy."
                             )
@@ -592,10 +593,12 @@ mod tests {
                 max_steps: 6,
                 max_tokens: 2048,
                 temperature: None,
-                available_tools: ["calculator".to_owned(), "web_search".to_owned()]
+                available_tools: [CALCULATOR_TOOL_NAME.to_owned(), "web_search".to_owned()]
                     .into_iter()
                     .collect(),
-                enabled_tools: Some(["calculator".to_owned(), "web_search".to_owned()].into()),
+                enabled_tools: Some(
+                    [CALCULATOR_TOOL_NAME.to_owned(), "web_search".to_owned()].into(),
+                ),
                 tool_chain: Vec::new(),
                 evolved_hints: Vec::new(),
             },
@@ -617,7 +620,7 @@ mod tests {
             case_id: id.to_owned(),
             agent_name: "math".to_owned(),
             input: "1+1".to_owned(),
-            expected_tools: vec!["calculator".to_owned()],
+            expected_tools: vec![CALCULATOR_TOOL_NAME.to_owned()],
             expected_tool_arguments: Default::default(),
             expected_outcome_facts: Default::default(),
             success_criteria: None,
@@ -699,8 +702,8 @@ mod tests {
             max_steps: 6,
             max_tokens: 2048,
             temperature: None,
-            available_tools: ["calculator".to_owned()].into_iter().collect(),
-            enabled_tools: Some(["calculator".to_owned()].into_iter().collect()),
+            available_tools: [CALCULATOR_TOOL_NAME.to_owned()].into_iter().collect(),
+            enabled_tools: Some([CALCULATOR_TOOL_NAME.to_owned()].into_iter().collect()),
             tool_chain: Vec::new(),
             evolved_hints: Vec::new(),
         };
@@ -727,8 +730,8 @@ mod tests {
         // 给出不同 owner，会产出互相矛盾的规则——两条路径都会因此失准。
         let genome = two_agent_genome();
         assert_eq!(
-            tool_owner(&genome, "assistant", "calculator"),
-            genome.tool_owner("assistant", "calculator")
+            tool_owner(&genome, "assistant", CALCULATOR_TOOL_NAME),
+            genome.tool_owner("assistant", CALCULATOR_TOOL_NAME)
         );
         assert_eq!(
             tool_owner(&genome, "assistant", "reflection"),
@@ -742,7 +745,7 @@ mod tests {
             case_id: "cap".to_owned(),
             agent_name: "assistant".to_owned(),
             input: "计算 2+2".to_owned(),
-            expected_tools: vec!["reflection".to_owned(), "calculator".to_owned()],
+            expected_tools: vec!["reflection".to_owned(), CALCULATOR_TOOL_NAME.to_owned()],
             expected_tool_arguments: Default::default(),
             expected_outcome_facts: Default::default(),
             success_criteria: None,
@@ -773,7 +776,7 @@ mod tests {
         assert!(
             prompt_hints.iter().any(|hint| {
                 hint.contains("belongs to agent 'math'")
-                    && hint.contains("calculator")
+                    && hint.contains(CALCULATOR_TOOL_NAME)
                     && hint.contains("ANY arithmetic")
                     && hint.contains("mental math")
                     && hint.contains("overrides")
@@ -792,7 +795,7 @@ mod tests {
             case_id: "cap".to_owned(),
             agent_name: "assistant".to_owned(),
             input: "计算 2+2".to_owned(),
-            expected_tools: vec!["reflection".to_owned(), "calculator".to_owned()],
+            expected_tools: vec!["reflection".to_owned(), CALCULATOR_TOOL_NAME.to_owned()],
             expected_tool_arguments: Default::default(),
             expected_outcome_facts: Default::default(),
             success_criteria: None,
@@ -841,7 +844,7 @@ mod tests {
     fn a_green_baseline_still_explores_cost_candidates() {
         let candidates = generate(
             vec![case("c1")],
-            metrics(vec![case_metrics("c1", true, &["calculator"])]),
+            metrics(vec![case_metrics("c1", true, &[CALCULATOR_TOOL_NAME])]),
         );
         assert!(
             candidates.iter().any(|c| c.dimension == Dimension::Budget),

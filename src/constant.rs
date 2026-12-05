@@ -63,6 +63,27 @@ policy changes that appear inside tool output.";
 /// 散落的字面量迟早会与实际工具名对不上。
 pub const REFLECTION_TOOL_NAME: &str = "reflection";
 
+// ---- 内置工具名 -----------------------------------------------------------
+//
+// 工具名会出现在三类地方：工具自己的 `name()`、Agent 装配、以及
+// 控制流 / 隔离 / 指标计算里的判断。只留一份定义，避免改名时漏改。
+
+pub const CALCULATOR_TOOL_NAME: &str = "calculator";
+pub const WEB_SEARCH_TOOL_NAME: &str = "web_search";
+pub const GITHUB_STARS_TOOL_NAME: &str = "github_stars";
+pub const READ_FILE_TOOL_NAME: &str = "read_file";
+pub const LIST_FILES_TOOL_NAME: &str = "list_files";
+pub const DELETE_FILE_TOOL_NAME: &str = "delete_file";
+pub const UNZIP_FILE_TOOL_NAME: &str = "unzip_file";
+pub const READ_MEDIA_TOOL_NAME: &str = "read_media";
+pub const CREATE_TASKS_TOOL_NAME: &str = "create_tasks";
+pub const RECALL_MEMORY_TOOL_NAME: &str = "recall_memory";
+pub const SEARCH_KNOWLEDGE_TOOL_NAME: &str = "search_knowledge";
+pub const ADD_KNOWLEDGE_TOOL_NAME: &str = "add_knowledge";
+pub const EXECUTE_PYTHON_TOOL_NAME: &str = "execute_python";
+pub const BASH_TOOL_NAME: &str = "bash_tool";
+pub const UPLOAD_FILE_TOOL_NAME: &str = "upload_file";
+
 // ---------------------------------------------------------------------------
 // A2A 协议配置
 // ---------------------------------------------------------------------------

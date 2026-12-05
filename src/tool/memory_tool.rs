@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::constant::RECALL_MEMORY_TOOL_NAME;
 use crate::{
     agent::context::ExecutionContext,
     memory::{memory_manager::TaskMemoryManager, task_memory::TaskMemory},
@@ -55,7 +56,7 @@ impl RecallMemoryTool {
 #[async_trait::async_trait]
 impl Tool for RecallMemoryTool {
     fn name(&self) -> &str {
-        "recall_memory"
+        RECALL_MEMORY_TOOL_NAME
     }
 
     fn description(&self) -> &str {

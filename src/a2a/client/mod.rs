@@ -114,13 +114,19 @@ impl A2AClient {
     /// 返回克隆值而不是锁守卫：后续的异步调用会跨 `await`，
     /// 不能让 `MutexGuard` 活到下一个 await 点。
     fn current_context_id(&self) -> Option<String> {
-        self.context_id.lock().unwrap().clone()
+        self.context_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// 记住服务端分配的上下文标识。
     fn remember_context_id(&self, context_id: Option<&str>) {
         if let Some(context_id) = context_id {
-            *self.context_id.lock().unwrap() = Some(context_id.to_owned());
+            *self
+                .context_id
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context_id.to_owned());
         }
     }
 

@@ -11,6 +11,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::constant::GITHUB_STARS_TOOL_NAME;
 use crate::{agent::context::ExecutionContext, tool::Tool};
 
 const GITHUB_TOKEN_ENV: &str = "GITHUB_TOKEN";
@@ -55,7 +56,7 @@ struct GithubRepo {
 #[async_trait::async_trait]
 impl Tool for GithubStarsTool {
     fn name(&self) -> &str {
-        "github_stars"
+        GITHUB_STARS_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -254,7 +255,7 @@ mod tests {
     fn parameters_describe_the_repo_list() {
         let tool = GithubStarsTool;
         let params = tool.parameters();
-        assert_eq!(tool.name(), "github_stars");
+        assert_eq!(tool.name(), GITHUB_STARS_TOOL_NAME);
         assert_eq!(params["properties"]["repos"]["type"], "array");
         assert_eq!(params["properties"]["repos"]["items"]["type"], "string");
     }

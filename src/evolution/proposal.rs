@@ -24,7 +24,7 @@ use super::{
     candidate::{Candidate, Dimension, finish},
     case::EvolutionCase,
     genome::Genome,
-    metrics::{AggregateMetrics, RunMetrics},
+    metrics::RunMetrics,
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -196,7 +196,6 @@ pub fn validate(proposal: &PromptProposal, allowed_refs: &HashSet<String>) -> Re
 pub async fn propose_prompt_candidate(
     model: &str,
     base: &Genome,
-    _baseline: &AggregateMetrics,
     cases: &[EvolutionCase],
     runs: &[RunMetrics],
     generation: u64,

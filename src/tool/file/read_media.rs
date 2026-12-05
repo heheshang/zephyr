@@ -3,6 +3,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::constant::READ_MEDIA_TOOL_NAME;
 use crate::{
     agent::context::ExecutionContext,
     constant,
@@ -30,7 +31,7 @@ pub struct ReadMediaTool;
 #[async_trait::async_trait]
 impl Tool for ReadMediaTool {
     fn name(&self) -> &str {
-        "read_media"
+        READ_MEDIA_TOOL_NAME
     }
 
     fn description(&self) -> &str {

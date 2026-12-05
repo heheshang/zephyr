@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::constant::EXECUTE_PYTHON_TOOL_NAME;
 use crate::execution::ExecutionContext;
 use crate::sandbox::CodeExecutor;
 use crate::tool::Tool;
@@ -26,7 +27,7 @@ impl ExecutePythonTool {
 #[async_trait]
 impl Tool for ExecutePythonTool {
     fn name(&self) -> &str {
-        "execute_python"
+        EXECUTE_PYTHON_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -99,6 +100,6 @@ mod tests {
     fn requires_confirmation_because_it_runs_code() {
         let tool = ExecutePythonTool::new(Arc::new(FakeExecutor::new()));
         assert!(tool.requires_confirmation());
-        assert_eq!(tool.name(), "execute_python");
+        assert_eq!(tool.name(), EXECUTE_PYTHON_TOOL_NAME);
     }
 }

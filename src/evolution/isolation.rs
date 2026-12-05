@@ -38,11 +38,19 @@
 use std::collections::BTreeSet;
 
 use super::case::EvolutionCase;
+use crate::constant::{
+    BASH_TOOL_NAME, DELETE_FILE_TOOL_NAME, EXECUTE_PYTHON_TOOL_NAME, FINAL_ANSWER_TOOL_NAME,
+    REFLECTION_TOOL_NAME, TRANSFER_TOOL_NAME, UPLOAD_FILE_TOOL_NAME,
+};
 
 /// 控制流工具：不在用例的 `expected_tools` 里，但评估必须能用。
 ///
 /// 没有它们，agent 连「怎么结束」都做不到，评估测的就不是真实能力了。
-pub const CONTROL_FLOW_TOOLS: [&str; 3] = ["transfer_to_agent", "reflection", "final_answer"];
+pub const CONTROL_FLOW_TOOLS: [&str; 3] = [
+    TRANSFER_TOOL_NAME,
+    REFLECTION_TOOL_NAME,
+    FINAL_ANSWER_TOOL_NAME,
+];
 
 /// 会改变外部状态的工具（副作用）。
 ///
@@ -52,8 +60,12 @@ pub const CONTROL_FLOW_TOOLS: [&str; 3] = ["transfer_to_agent", "reflection", "f
 ///
 /// 这里是**按名字**列的，因为 `ExperimentConfig` 在基因层面工作，
 /// 拿不到 `Tool` 实例（工具箱是运行时组装的）。
-pub const DANGEROUS_TOOLS: [&str; 4] =
-    ["delete_file", "bash_tool", "execute_python", "upload_file"];
+pub const DANGEROUS_TOOLS: [&str; 4] = [
+    DELETE_FILE_TOOL_NAME,
+    BASH_TOOL_NAME,
+    EXECUTE_PYTHON_TOOL_NAME,
+    UPLOAD_FILE_TOOL_NAME,
+];
 
 /// 该工具是否改变外部状态。
 pub fn is_dangerous(tool_name: &str) -> bool {
@@ -145,22 +157,22 @@ mod tests {
     #[test]
     fn dangerous_tools_are_not_granted_by_the_fallback() {
         // 兜底路径也不能给危险工具——那是兜底的底线。
-        let all: BTreeSet<String> = ["calculator", "bash_tool", "delete_file"]
+        let all: BTreeSet<String> = ["calculator", BASH_TOOL_NAME, DELETE_FILE_TOOL_NAME]
             .iter()
             .map(|name| (*name).to_owned())
             .collect();
         let allowed = fallback_allowed_tools(&all);
 
         assert!(allowed.contains("calculator"));
-        assert!(!allowed.contains("bash_tool"));
-        assert!(!allowed.contains("delete_file"));
+        assert!(!allowed.contains(BASH_TOOL_NAME));
+        assert!(!allowed.contains(DELETE_FILE_TOOL_NAME));
     }
 
     #[test]
     fn an_empty_case_set_falls_back_instead_of_granting_nothing() {
         // 用例集为空 → 推导结果是空 → 必须兜底，
         // 否则 agent 一个工具都没有，评估测不出任何东西。
-        let all: BTreeSet<String> = ["calculator", "search_knowledge", "bash_tool"]
+        let all: BTreeSet<String> = ["calculator", "search_knowledge", BASH_TOOL_NAME]
             .iter()
             .map(|name| (*name).to_owned())
             .collect();
@@ -174,7 +186,7 @@ mod tests {
             derived
         };
         assert!(effective.contains("calculator"));
-        assert!(!effective.contains("bash_tool"));
+        assert!(!effective.contains(BASH_TOOL_NAME));
     }
 
     #[test]

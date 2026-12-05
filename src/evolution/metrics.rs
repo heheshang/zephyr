@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::{eval::outcome::OutcomeSnapshot, execution::TokenBreakdown};
 
 use super::case::EvolutionCase;
+use crate::constant::{FINAL_ANSWER_TOOL_NAME, TRANSFER_TOOL_NAME};
 
 /// 控制流工具不计入"工具调用链路"指标。
-const CHAIN_IGNORED_TOOLS: &[&str] = &["transfer_to_agent", "final_answer"];
+const CHAIN_IGNORED_TOOLS: &[&str] = &[TRANSFER_TOOL_NAME, FINAL_ANSWER_TOOL_NAME];
 
 /// 一次工具调用。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

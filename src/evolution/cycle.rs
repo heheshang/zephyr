@@ -32,6 +32,9 @@ use super::{
     registry::ModelSpec,
     store::EvolutionStore,
 };
+use crate::constant::{
+    ADD_KNOWLEDGE_TOOL_NAME, CALCULATOR_TOOL_NAME, SEARCH_KNOWLEDGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
+};
 
 /// 一个候选的评估结果。
 #[derive(Clone, Debug)]
@@ -146,11 +149,11 @@ impl EvolutionCycle {
         // 至少 agent 还能用计算器和检索，否则评估完全失能。
         let mut fallback = derived;
         for tool in [
-            "calculator",
-            "search_knowledge",
-            "web_search",
+            CALCULATOR_TOOL_NAME,
+            SEARCH_KNOWLEDGE_TOOL_NAME,
+            WEB_SEARCH_TOOL_NAME,
             "memory_search",
-            "add_knowledge",
+            ADD_KNOWLEDGE_TOOL_NAME,
         ] {
             fallback.insert(tool.to_owned());
         }
@@ -396,7 +399,6 @@ impl EvolutionCycle {
                 if let Some(candidate) = propose_prompt_candidate(
                     model,
                     &current_genome,
-                    &current_metrics,
                     // **只传可见集**——隐藏测试集的失败证据不能进提案。
                     //
                     // 这是 holdout 的全部意义：提案者看不到那批用例，

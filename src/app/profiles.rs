@@ -29,8 +29,9 @@
 
 use crate::{
     constant::{
-        GPT_6_LUNA_PRO_MODEL, MODEL_ASSISTANT_ENV, MODEL_CODER_ENV, MODEL_MATH_ENV,
-        MODEL_RESEARCHER_ENV,
+        CALCULATOR_TOOL_NAME, GITHUB_STARS_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, LIST_FILES_TOOL_NAME,
+        MODEL_ASSISTANT_ENV, MODEL_CODER_ENV, MODEL_MATH_ENV, MODEL_RESEARCHER_ENV,
+        READ_FILE_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
     },
     env::env_non_empty,
     tool::ToolBox,
@@ -93,7 +94,7 @@ pub const RESEARCHER: AgentProfile = AgentProfile {
     default_model: GPT_6_LUNA_PRO_MODEL,
     model_env: MODEL_RESEARCHER_ENV,
     max_steps: 12,
-    tools: &["web_search", "github_stars"],
+    tools: &[WEB_SEARCH_TOOL_NAME, GITHUB_STARS_TOOL_NAME],
 };
 
 /// 数学计算专家。
@@ -103,7 +104,7 @@ pub const MATH: AgentProfile = AgentProfile {
     default_model: GPT_6_LUNA_PRO_MODEL,
     model_env: MODEL_MATH_ENV,
     max_steps: 6,
-    tools: &["calculator"],
+    tools: &[CALCULATOR_TOOL_NAME],
 };
 
 /// 代码执行与沙箱专家。
@@ -116,7 +117,7 @@ pub const CODER: AgentProfile = AgentProfile {
     default_model: GPT_6_LUNA_PRO_MODEL,
     model_env: MODEL_CODER_ENV,
     max_steps: 12,
-    tools: &["read_file", "list_files"],
+    tools: &[READ_FILE_TOOL_NAME, LIST_FILES_TOOL_NAME],
 };
 
 /// 全部 agent 的静态装配表。
@@ -142,14 +143,17 @@ mod tests {
     #[test]
     fn take_tools_moves_only_the_declared_tools() {
         let mut pool = crate::tool::build_basic_toolbox();
-        assert!(pool.contains("calculator"));
-        assert!(pool.contains("web_search"));
+        assert!(pool.contains(CALCULATOR_TOOL_NAME));
+        assert!(pool.contains(WEB_SEARCH_TOOL_NAME));
 
         let math_tools = MATH.take_tools(&mut pool);
 
-        assert!(math_tools.contains("calculator"));
-        assert!(!pool.contains("calculator"));
-        assert!(pool.contains("web_search"), "未声明的工具必须留在池里");
+        assert!(math_tools.contains(CALCULATOR_TOOL_NAME));
+        assert!(!pool.contains(CALCULATOR_TOOL_NAME));
+        assert!(
+            pool.contains(WEB_SEARCH_TOOL_NAME),
+            "未声明的工具必须留在池里"
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use async_openai::types::chat::ChatCompletionMessageToolCall;
 
+use crate::constant::WEB_SEARCH_TOOL_NAME;
 use crate::{
     agent::{callback::after_tool_callback::AfterToolCallback, context::ExecutionContext},
     search::{chunking::fixed_length_chunking, vector_search::vector_search},
@@ -16,7 +17,7 @@ impl AfterToolCallback for SearchCompressor {
         tool_call: &ChatCompletionMessageToolCall,
         tool_result: &str,
     ) -> Option<String> {
-        if tool_call.function.name != "web_search" {
+        if tool_call.function.name != WEB_SEARCH_TOOL_NAME {
             return None;
         }
 

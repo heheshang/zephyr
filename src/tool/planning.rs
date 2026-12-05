@@ -1,6 +1,7 @@
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
+use crate::constant::CREATE_TASKS_TOOL_NAME;
 use crate::{agent::context::ExecutionContext, planning::task::Task, tool::Tool};
 
 pub struct CreateTasksTool;
@@ -13,7 +14,7 @@ pub struct CreateTasksArgs {
 #[async_trait::async_trait]
 impl Tool for CreateTasksTool {
     fn name(&self) -> &str {
-        "create_tasks"
+        CREATE_TASKS_TOOL_NAME
     }
 
     fn description(&self) -> &str {

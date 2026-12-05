@@ -243,20 +243,23 @@ impl EvolutionStore {
     }
 
     pub fn activate(&self, genome: &Genome) -> anyhow::Result<()> {
-        let conn = self
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
         let now = now_iso8601();
-        conn.execute(
+        // 两处写入必须原子：否则可能只更新 activations 而 state 仍指向旧版本。
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT OR REPLACE INTO activations (generation, genome_id, activated_at)
              VALUES (?1, ?2, ?3)",
             params![genome.generation as i64, genome.id, now],
         )?;
-        conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO state (key, value) VALUES ('active_genome_id', ?1)",
             params![genome.id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -487,21 +490,24 @@ impl EvolutionStore {
 
     /// 激活一个元目标内容，并保留历史。
     pub fn set_meta_active(&self, key: &str, content: &str, rationale: &str) -> anyhow::Result<()> {
-        let conn = self
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
         let now = now_iso8601();
-        conn.execute(
+        // 当前值 + 历史记录必须一起成功，否则审计链会缺一条。
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT OR REPLACE INTO meta_state (key, content, activated_at)
              VALUES (?1, ?2, ?3)",
             params![key, content, now],
         )?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO meta_activations (target, content, rationale, activated_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![key, content, rationale, now],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

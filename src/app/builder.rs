@@ -39,8 +39,8 @@ use crate::{
         render::styled,
     },
     constant::{
-        EVOLUTION_DB, GPT_6_LUNA_PRO_MODEL, KNOWLEDGE_DB, MEMORY_DB, SESSION_DB, STRATEGY_DB,
-        TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
+        BASH_TOOL_NAME, EVOLUTION_DB, EXECUTE_PYTHON_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, KNOWLEDGE_DB,
+        MEMORY_DB, SESSION_DB, STRATEGY_DB, TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
     },
     evolution::{EvolutionStore, LiveTree},
     knowledge::knowledge_base::KnowledgeBaseManager,
@@ -124,7 +124,8 @@ pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
         }
     };
 
-    let code = coder_tools.contains("execute_python") || coder_tools.contains("bash_tool");
+    let code =
+        coder_tools.contains(EXECUTE_PYTHON_TOOL_NAME) || coder_tools.contains(BASH_TOOL_NAME);
     let skills = sandbox_prompt.contains("Available Skills");
 
     for toolbox in [

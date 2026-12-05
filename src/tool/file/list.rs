@@ -3,6 +3,7 @@ use std::fs;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::constant::LIST_FILES_TOOL_NAME;
 use crate::{
     agent::context::ExecutionContext,
     tool::{Tool, file::policy::Workspace},
@@ -23,7 +24,7 @@ pub struct ListFileTool;
 #[async_trait::async_trait]
 impl Tool for ListFileTool {
     fn name(&self) -> &str {
-        "list_files"
+        LIST_FILES_TOOL_NAME
     }
 
     fn description(&self) -> &str {

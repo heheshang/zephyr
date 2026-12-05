@@ -3,6 +3,7 @@ use std::{fs, io, path::PathBuf};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::constant::UNZIP_FILE_TOOL_NAME;
 use crate::{
     agent::context::ExecutionContext,
     tool::{Tool, file::policy::Workspace},
@@ -21,7 +22,7 @@ pub struct UnzipFileTool;
 #[async_trait::async_trait]
 impl Tool for UnzipFileTool {
     fn name(&self) -> &str {
-        "unzip_file"
+        UNZIP_FILE_TOOL_NAME
     }
 
     fn description(&self) -> &str {

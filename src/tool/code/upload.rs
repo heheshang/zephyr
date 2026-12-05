@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::constant::UPLOAD_FILE_TOOL_NAME;
 use crate::execution::ExecutionContext;
 use crate::sandbox::{CodeExecutor, WorkspacePath};
 use crate::tool::Tool;
@@ -60,7 +61,7 @@ impl UploadFileTool {
 #[async_trait]
 impl Tool for UploadFileTool {
     fn name(&self) -> &str {
-        "upload_file"
+        UPLOAD_FILE_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -199,6 +200,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let tool = tool_for(root.path(), Arc::new(FakeExecutor::new()));
         assert!(tool.requires_confirmation());
-        assert_eq!(tool.name(), "upload_file");
+        assert_eq!(tool.name(), UPLOAD_FILE_TOOL_NAME);
     }
 }

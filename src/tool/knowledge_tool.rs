@@ -3,6 +3,7 @@ use std::sync::Arc;
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 
+use crate::constant::{ADD_KNOWLEDGE_TOOL_NAME, SEARCH_KNOWLEDGE_TOOL_NAME};
 use crate::{
     agent::context::ExecutionContext, knowledge::knowledge_base::KnowledgeBaseManager, tool::Tool,
 };
@@ -44,7 +45,7 @@ pub struct SearchKnowledgeArgs {
 #[async_trait::async_trait]
 impl Tool for SearchKnowledgeTool {
     fn name(&self) -> &str {
-        "search_knowledge"
+        SEARCH_KNOWLEDGE_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -116,7 +117,7 @@ pub struct AddKnowledgeArgs {
 #[async_trait::async_trait]
 impl Tool for AddKnowledgeTool {
     fn name(&self) -> &str {
-        "add_knowledge"
+        ADD_KNOWLEDGE_TOOL_NAME
     }
 
     fn description(&self) -> &str {

@@ -2,6 +2,7 @@ use anyhow::Context;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
+use crate::constant::REFLECTION_TOOL_NAME;
 use crate::{agent::context::ExecutionContext, tool::Tool};
 
 pub struct ReflectionTool;
@@ -19,7 +20,7 @@ pub struct ReflectionArgs {
 #[async_trait::async_trait]
 impl Tool for ReflectionTool {
     fn name(&self) -> &str {
-        "reflection"
+        REFLECTION_TOOL_NAME
     }
 
     fn description(&self) -> &str {

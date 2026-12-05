@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::constant::BASH_TOOL_NAME;
 use crate::execution::ExecutionContext;
 use crate::sandbox::{CodeExecutor, CommandResult};
 use crate::tool::Tool;
@@ -39,7 +40,7 @@ impl BashTool {
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str {
-        "bash_tool"
+        BASH_TOOL_NAME
     }
 
     fn description(&self) -> &str {
@@ -116,6 +117,6 @@ mod tests {
     fn requires_confirmation_because_it_runs_shell() {
         let tool = BashTool::new(Arc::new(FakeExecutor::new()));
         assert!(tool.requires_confirmation());
-        assert_eq!(tool.name(), "bash_tool");
+        assert_eq!(tool.name(), BASH_TOOL_NAME);
     }
 }
