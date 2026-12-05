@@ -37,6 +37,7 @@
 pub mod budget;
 pub mod candidate;
 pub mod case;
+pub mod curriculum;
 pub mod cycle;
 pub mod experiment;
 pub mod forgetting;
@@ -56,6 +57,7 @@ pub mod store;
 pub use budget::TokenBudget;
 pub use candidate::{Candidate, Dimension, generate_candidates};
 pub use case::{EvolutionCase, load_cases, load_default_cases};
+pub use curriculum::{FailureRates, case_order, failure_rates, order_curriculum};
 pub use cycle::{CandidateOutcome, CycleOutcome, EvolutionCycle};
 pub use experiment::{ExperimentConfig, evaluate_genome};
 pub use forgetting::{ForgettingPolicy, RejectedHint};

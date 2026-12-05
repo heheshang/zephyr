@@ -6,7 +6,7 @@
 //! - 不传 session manager，避免候选实验写入线上会话库。
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Instant,
 };
@@ -60,6 +60,16 @@ pub struct ExperimentConfig {
     /// `expected_tools` 推导 + 保留控制流工具，见
     /// `docs/design/evolution-isolation.md`。
     pub tool_allowlist: Option<BTreeSet<String>>,
+    /// 用例的**课程顺序**（`case_id` 列表）。
+    ///
+    /// `Some(顺序)` 时，评估按这个顺序取用例（前 `max_cases` 条）；
+    /// `None` 时退回按传入顺序。
+    ///
+    /// 为什么要显式传顺序而不是评估侧自己排：
+    /// **排序只有一处**。两处各排一次会得出不同结果——
+    /// 提案看的是「先修哪条」，评估看的是「先测哪条」，
+    /// 两者不一致时，指标与证据就对不上。
+    pub case_order: Option<Vec<String>>,
     /// 模型单价（每百万 token）：模型替换维度用它比较成本。
     pub model_prices: HashMap<String, (f64, f64)>,
     /// 评估时统一覆盖 temperature（默认 0.0），降低 LLM 采样方差。
@@ -77,6 +87,7 @@ impl Default for ExperimentConfig {
             capture_outcome: true,
             blocked_tools: vec!["add_knowledge".to_owned()],
             tool_allowlist: None,
+            case_order: None,
             model_prices: HashMap::new(),
             temperature_override: Some(0.0),
         }
@@ -132,9 +143,34 @@ pub async fn evaluate_genome(
         .capture_outcome
         .then(|| default_outcome_source(Some(MEMORY_DB), Some(KNOWLEDGE_DB)));
 
+    // 用例选择：按**课程顺序**取前 `max_cases` 条。
+    //
+    // 原状是 `&cases[..min(limit)]`——纯位置截断，
+    // 哪几条被选中取决于文件顺序，不取决于「哪条更需要修」。
+    // 被挤出去的用例**完全不被评估**，
+    // 候选在那几条上的退化就看不见——退化被系统性漏掉。
+    let ordered: Vec<&EvolutionCase> = match &config.case_order {
+        Some(order) => {
+            // 按给定顺序重排；顺序里没有的用例**追加在后面**——
+            // 漏一条不该让评估失能。
+            let mut by_id: BTreeMap<&str, &EvolutionCase> = BTreeMap::new();
+            for case in cases {
+                by_id.insert(case.case_id.as_str(), case);
+            }
+            let mut picked: Vec<&EvolutionCase> = Vec::new();
+            for case_id in order {
+                if let Some(case) = by_id.remove(case_id.as_str()) {
+                    picked.push(case);
+                }
+            }
+            picked.extend(by_id.into_values());
+            picked
+        }
+        None => cases.iter().collect(),
+    };
     let cases = match config.max_cases {
-        Some(limit) => &cases[..cases.len().min(limit)],
-        None => cases,
+        Some(limit) => &ordered[..ordered.len().min(limit)],
+        None => &ordered[..],
     };
 
     let mut runs = Vec::new();

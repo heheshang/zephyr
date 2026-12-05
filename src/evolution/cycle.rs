@@ -17,6 +17,7 @@ use super::{
     budget::TokenBudget,
     candidate::{Candidate, Dimension, generate_candidates},
     case::EvolutionCase,
+    curriculum,
     experiment::{ExperimentConfig, evaluate_genome},
     forgetting::{ForgettingPolicy, RejectedHint},
     gate::{Decision, decide_holdout, decide_with_targets, should_rollback},
@@ -156,6 +157,24 @@ impl EvolutionCycle {
         fallback
     }
 
+    /// 上一轮的失败率（`case_id` → `1 - pass_k`）。
+    ///
+    /// 来源是 store 里**当前生效基因组**的历史评估结果。
+    /// 没有历史（第一轮）时返回空表——
+    /// 排序退化成 tier 顺序 + `case_id`，仍然确定性。
+    fn failure_rates(&self) -> curriculum::FailureRates {
+        let Some(store) = &self.store else {
+            return curriculum::FailureRates::new();
+        };
+        let genome_id = self.live.current().genome_id.clone();
+        match store.failed_cases(&genome_id) {
+            Ok(cases) => curriculum::failure_rates(&cases),
+            // 读不到历史不该让整轮进化失败——
+            // 退回「没有课程信息」，排序仍然确定性。
+            Err(_) => curriculum::FailureRates::new(),
+        }
+    }
+
     /// 当前使用的模型名。
     ///
     /// 单价解析需要一个「当前模型」作为候选——
@@ -190,6 +209,16 @@ impl EvolutionCycle {
         let visible_cases = split.visible.clone();
         let holdout_ids = split.holdout_ids();
 
+        // 课程排序：按**失败率**排学习数据。
+        //
+        // 失败率来自**上一轮**的评估结果（存在 store 里）——
+        // 本轮开头还没有新数据，而用「上一轮哪些用例坏过」来排序
+        // 正是课程的意义：先修上次坏的地方。
+        //
+        // 没有历史数据时（第一轮）失败率全为 0，
+        // 排序退化成 tier 顺序 + case_id——仍然是确定性的。
+        let rates = self.failure_rates();
+
         // 单价解析：内置默认价 < 模型注册表 < 环境变量。
         //
         // 原来只从注册表取单价——没配注册表时成本维度直接不可用
@@ -199,6 +228,11 @@ impl EvolutionCycle {
         let mut config = self.config.clone();
         let prices = pricing::resolve_prices(&self.baseline_model(), &self.registry);
         config.model_prices.extend(prices.to_rate_map());
+
+        // 课程顺序**只排一次**，两处共用：
+        // 提案证据与评估用例用**同一个顺序**——
+        // 两处各排一次会得出不同结果，指标与证据就对不上。
+        config.case_order = Some(curriculum::case_order(&self.cases, &rates));
 
         // 评估隔离：白名单从**全部**用例推导（含 holdout——
         // holdout 也要参与评估，工具必须一样，否则指标不可比）。

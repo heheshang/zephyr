@@ -516,6 +516,7 @@ fn print_evolution_status(app: &App) -> anyhow::Result<()> {
     }
 
     print_evolution_isolation();
+    print_evolution_curriculum(app, &snapshot.genome_id);
 
     println!("  用 `/evolve run` 跑一轮：证据 → 候选 → 回放 → 门槛 → 自动生效。");
     Ok(())
@@ -550,8 +551,51 @@ fn current_price_source() -> Option<String> {
     book.source_label(model)
 }
 
-/// 打印评估隔离状态。
+/// 打印课程顺序（先修哪条）。
 ///
+/// **必须可见**——文章第 2 条的 L3 是「自己规划学习数据、任务课程」，
+/// 用户要能看到「这轮先修哪条、为什么是它」。
+fn print_evolution_curriculum(app: &App, genome_id: &str) {
+    let cases = match crate::evolution::load_default_cases() {
+        Ok(cases) => cases,
+        Err(_) => return,
+    };
+    let rates = match &app.evolution_store {
+        Some(store) => match store.failed_cases(genome_id) {
+            Ok(failed) => crate::evolution::failure_rates(&failed),
+            Err(_) => crate::evolution::FailureRates::new(),
+        },
+        None => crate::evolution::FailureRates::new(),
+    };
+
+    let ordered = crate::evolution::order_curriculum(&cases, &rates);
+    let failing = crate::evolution::curriculum::failing_cases(&cases, &rates);
+
+    if failing.is_empty() {
+        println!("  课程顺序：全部用例通过，本轮无优先修复目标。");
+        return;
+    }
+
+    println!(
+        "  课程顺序：先修 {} 条失败用例（{} 条用例按课程排序评估）",
+        failing.len(),
+        ordered.len()
+    );
+    for case in failing.iter().take(5) {
+        let rate = rates.get(&case.case_id).copied().unwrap_or(0.0);
+        println!(
+            "    {} [{}] 失败率 {:.0}%",
+            case.case_id,
+            case.tier,
+            rate * 100.0
+        );
+    }
+    if failing.len() > 5 {
+        println!("    …… 其余 {} 条", failing.len() - 5);
+    }
+}
+
+/// 打印评估隔离状态。///
 /// **必须可见**——用户要能确认「这次进化没有在我的机器上乱跑东西」。
 /// 静悄悄的隔离一旦失效，没人知道。
 fn print_evolution_isolation() {

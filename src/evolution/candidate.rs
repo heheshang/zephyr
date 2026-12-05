@@ -64,6 +64,28 @@ pub fn generate_candidates(
         .iter()
         .filter(|case| case.pass_k < 1.0)
         .collect();
+    // 课程排序：失败率**高**的用例排在前面。
+    //
+    // 原状是按 `per_case` 的原始顺序（= `case_id` 字典序），
+    // 与「哪条最容易挂」无关。提案证据是有限的，
+    // 先给最容易挂的，改进才落在最痛的地方。
+    //
+    // 排序键与 CI 侧 `order_curriculum` **逐项一致**。
+    let rates = super::curriculum::failure_rates(&baseline.per_case);
+    let mut failing = failing;
+    failing.sort_by(|left, right| {
+        super::curriculum::tier_rank(tier_of(&case_by_id, &left.case_id))
+            .cmp(&super::curriculum::tier_rank(tier_of(
+                &case_by_id,
+                &right.case_id,
+            )))
+            .then_with(|| {
+                let left_rate = rates.get(&left.case_id).copied().unwrap_or(0.0);
+                let right_rate = rates.get(&right.case_id).copied().unwrap_or(0.0);
+                right_rate.total_cmp(&left_rate)
+            })
+            .then_with(|| left.case_id.cmp(&right.case_id))
+    });
     let mut agent_evidence: BTreeMap<String, Vec<&super::metrics::CaseAggregate>> = BTreeMap::new();
     for case_metrics in &failing {
         let agent = case_by_id
@@ -503,6 +525,17 @@ pub fn generate_candidates(
 /// 否则两条路径会产出互相矛盾的规则。
 fn tool_owner<'a>(base: &'a Genome, current: &str, tool: &str) -> Option<&'a str> {
     base.tool_owner(current, tool)
+}
+
+/// 用例的 tier（找不到时按最严的一档：`regression`）。
+///
+/// 缺省取最严是仓库的既有约定——
+/// 宁可把用例当回归用例，也不要因漏写字段让它变成「允许失败」。
+fn tier_of<'a>(case_by_id: &'a HashMap<&'a str, &'a EvolutionCase>, case_id: &'a str) -> &'a str {
+    case_by_id
+        .get(case_id)
+        .map(|case| case.tier.as_str())
+        .unwrap_or("regression")
 }
 
 pub(super) fn finish(

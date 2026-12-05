@@ -193,6 +193,9 @@ pub fn evolution_experiment_config(model: &str) -> crate::evolution::ExperimentC
         // 白名单由 `EvolutionCycle` 按用例推导后填入——
         // 这里构造时还没有用例集，填 `None` 走黑名单路径。
         tool_allowlist: None,
+        // 课程顺序由 `EvolutionCycle` 按失败率排序后填入——
+        // 同样需要用例集，这里填 `None` 走原始顺序。
+        case_order: None,
         model_prices: HashMap::new(),
         temperature_override: Some(temperature),
     }

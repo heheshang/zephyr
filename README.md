@@ -62,6 +62,7 @@ AI Agent framework in Rust.
 | 隐藏测试集   | 提案者看不到 holdout 的失败证据；holdout 仍参与判分；劣化即硬否决 | `src/evolution/holdout.rs` |
 | 评估隔离     | 评估期工具**白名单**；危险工具（删文件/跑代码/传文件）不在工具箱里；`/evolve` 可见 | `src/evolution/isolation.rs` |
 | 成本并列报告 | 内置**可核实**默认单价（带来源与生效月份）；三级覆盖；未命中则不编数字 | `src/evolution/pricing.rs` |
+| 进化课程排序 | 按 tier → 失败率 → `case_id` 排学习数据；与 CI 侧规则**逐项一致** | `src/evolution/curriculum.rs` |
 | 单轮预算     | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见** | `src/evolution/budget.rs` |
 | 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
 | 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
@@ -1696,7 +1697,6 @@ Python 侧（`eval/promotion_gate.py`）本来就是三档，**漂移的是 Rust
 | 6 | 只加记忆不裁剪会变蠢；只看提分不算账         | ✅ **已补齐**（遗忘 + 预算 + 单价） | — |
 | 7 | 执行可自动化，但「主厨品味」仍是人类瓶颈      | ✅ **已修正**（可审计可回滚） | — |
 | 8 | 内部高权限 Agent 的安全边界                 | ✅ **已补齐**（工具白名单） | — |
-
 **最严重的是第 7 条**。文章说「AI 是不知疲倦的帮厨，主厨还得是人」，
 而仓库的自动进化**不需要任何人工确认**就热替换生效版本：
 
@@ -1758,8 +1758,8 @@ g7 [自动] prompt -> 质量 0.825 -> 0.925：质量 0.825 -> 0.925，修复 6 /
 | P1     | ~~**隐藏测试集**~~ ✅ 已完成       | #5          |
 | P2     | ~~**进化评估沙箱**~~ ✅ 已完成（工具白名单） | #4 #8 |
 | P2     | ~~成本与能力并列报告（默认单价表）~~ ✅ 已完成 | #6    |
-| P3     | 并列记录两套五级阶梯               | #2          |
-| P3     | 进化课程排序（按失败率排学习数据）  | #2          |
+| P3     | ~~并列记录两套五级阶梯~~ ✅ 已完成         | #2          |
+| P3     | ~~进化课程排序（按失败率排学习数据）~~ ✅ 已完成 | #2      |
 
 **第 15 轮续：补上进化层的遗忘机制**（文章第 6 条的 Contextual Drag）。
 
@@ -2067,6 +2067,70 @@ ZEPHYR_PRICE_INPUT_PER_MTOK / OUTPUT_PER_MTOK（美元，最高）
 成本**不进门槛指标**——它不是能力，只能做硬约束。
 
 设计文档：[`docs/design/evolution-pricing.md`](docs/design/evolution-pricing.md)。
+
+---
+
+**第 18 轮：进化课程排序**（文章第 2 条的 L3「自己规划学习数据、任务课程」）。
+
+原状是**纯位置截断**：
+
+```rust
+let cases = match config.max_cases {
+    Some(limit) => &cases[..cases.len().min(limit)],   // ← 按文件顺序
+    None => cases,
+};
+```
+
+`max_cases` 默认 6 而全部用例有 9 条——每次评估只跑前 6 条，
+哪 6 条取决于文件里的顺序，**不取决于「哪条更需要修」**。
+
+后果很具体：被挤出去的用例**完全不被评估**，
+候选在那几条上的退化就看不见——**指标不可比**，退化被系统性漏掉。
+
+CI 侧其实已经有正确实现（`eval/case_tiers.py` 的 `order_curriculum`），
+关键是**进化侧必须用同一条规则**——否则 CI 与进化对「先跑哪条」
+有不同答案，而 CI 的失败不可复现就等于没有门禁。
+
+`src/evolution/curriculum.rs` 沿用同一套排序键：
+
+```text
+阻塞优先 → tier 顺序 → 失败率降序 → case_id 兜底
+```
+
+⚠️ **tier 必须排在失败率之前**。tier 表达的是「这条用例有多重要」
+（定性），失败率表达的是「它有多容易挂」（定量）——
+**定量不该压过定性**。回归用例哪怕从没挂过，也该先于能力用例跑。
+这条最初在 CI 侧写反了，是 `test_the_curriculum_puts_blocking_cases_first`
+抓出来的；进化侧直接沿用正确的那版。
+
+失败率用 **`1 - pass_k`** 而不是 `1 - pass_at_1`——
+「一条用例在 k 次里失败过一次」对用户就是「时好时坏」，
+那是真正的不稳定，比「偶尔失败一次」更该先修。
+
+两处接入，**排序只排一次**：
+
+| 位置 | 原状 | 现在 |
+| ---- | ---- | ---- |
+| 评估用例 | `&cases[..min(max_cases)]`（位置） | 课程顺序前 N 条 |
+| 提案证据 | `capability` 且 `pass_at_1 < 1.0` | 课程顺序的失败用例 |
+
+**排序只有一处**——两处各排一次会得出不同结果，
+提案看的是「先修哪条」，评估看的是「先测哪条」，
+两者不一致时指标与证据就对不上。
+
+⚠️ **holdout 绝不因排序被挤出评估集**——
+那样「隐藏测试集」就名存实亡了。
+
+`/evolve` 显示课程顺序：
+
+```text
+课程顺序：先修 3 条失败用例（9 条用例按课程排序评估）
+  regression:calculator-basic [regression] 失败率 100%
+  capability:reflect-before-calc [capability] 失败率 50%
+  ……
+```
+
+设计文档：[`docs/design/evolution-curriculum.md`](docs/design/evolution-curriculum.md)。
 
 ---
 

@@ -18,8 +18,8 @@
 | --- | ------------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------- |
 | 一  | 可编辑目标与版本载体     | ✅ **已实现** | `src/improve/`（`target.rs` / `store.rs` / `prompt_store.rs`）、`src/app/improve_runner.rs`、`.zephyr/improve.db` |
 | 二  | Proposal + Feedback 打通 | ✅ **已实现** | `evidence.rs` / `proposal.rs` / `feedback.rs` / `cycle.rs`、`eval/feedback_gate.py`、`/improve` 命令              |
-| 三  | Optimization + 回滚      | ✅ **已实现** | `replay.rs`（回放评估）、`gate.rs` + `eval/promotion_gate.py`（三档判定）                              |
-| 四  | 改进机制自身可改进       | ✅ **已实现** | `meta.rs` / `meta_store.rs` / `meta_cycle.rs`、`meta_prompt.txt`、`resolve_meta`                          |
+| 三  | Optimization + 回滚      | ✅ **已实现** | `replay.rs`（回放评估）、`gate.rs` + `eval/promotion_gate.py`（三档判定）                                         |
+| 四  | 改进机制自身可改进       | ✅ **已实现** | `meta.rs` / `meta_store.rs` / `meta_cycle.rs`、`meta_prompt.txt`、`resolve_meta`                                  |
 
 ### 第一期已交付的能力
 
@@ -127,11 +127,11 @@
 
 ### 三档结论
 
-| 结论 | 含义 | 何时 |
-|------|------|------|
-| `Accept` | 证据充分，候选确实更好 | 修复显著且未引入退化 |
-| `NeedsMoreEvidence` | **样本不足**，不能下结论 | 跑次不够 / 修复不显著 |
-| `Reject` | 证据充分，候选没改进或引入了退化 | 有退化 / 持平 / 候选不稳 |
+| 结论                | 含义                             | 何时                     |
+| ------------------- | -------------------------------- | ------------------------ |
+| `Accept`            | 证据充分，候选确实更好           | 修复显著且未引入退化     |
+| `NeedsMoreEvidence` | **样本不足**，不能下结论         | 跑次不够 / 修复不显著    |
+| `Reject`            | 证据充分，候选没改进或引入了退化 | 有退化 / 持平 / 候选不稳 |
 
 ### 判定流程（`eval/promotion_gate.py`）
 
@@ -228,6 +228,39 @@ badcase 语料与评测集，本仓库没有。当前做到的是**机制层可�
 
 **阿里综述的四步流程**：Diagnose → Propose → Evaluate → Integrate。
 
+### 1.2b 第二套阶梯：按「改什么」分（并列记录，不替换）
+
+上一节的阶梯按**自主性维度数**分。另一套阶梯按**改什么**分——
+两套轴完全不同，**各自有用**，所以并列记录而不是二选一。
+
+| 级别 | 按「改什么」的定义                   | 仓库对应物                                        | 状态 |
+| ---- | ------------------------------------ | ------------------------------------------------- | ---- |
+| L1   | 按人类定好的流程试错、保留高分结果   | `src/app/`（手工改提示词）+ `LiveTree::activate`  | ✅   |
+| L2   | 自己选优化策略和改写目标             | `Dimension` 六维候选 + `generate_candidates`      | ✅   |
+| L3   | 自己规划学习数据、任务课程           | `src/evolution/curriculum.rs`（课程排序）         | ✅   |
+| L4   | 上线后根据真实环境持续更新记忆和技能 | `src/memory/`（事实 + 策略规则）                  | ✅   |
+| L5   | 改写搜索算法、评估机制和训练逻辑本身 | `src/improve/meta.rs`（只开放 \(P_k\) / \(B_k\)） | ⚠️   |
+
+**两套阶梯的关系**：本节（自主性）与上节（改什么）是**正交**的。
+仓库在上节是 L4，在本节是 L2/L4——**两个维度同时达标才算完整**。
+
+**本节剩下一个 ⚠️ 的说明**：
+
+- **L5（改写搜索算法、评估机制和训练逻辑本身）**：
+  仓库的元改进只开放 \(P_k\)（提案提示词）与 \(B_k\)（预算），
+  \(V_k\)（评估机制）被**刻意锁死**
+  （`MetaTargetKind::from_str("meta.promotion_gate")` 返回 `None`）。
+
+  这一条**是刻意的、也是对的**——改门槛 = 改裁判，
+  裁判能自己改自己就会自己给自己发奖牌。
+  仓库的取舍比文章更保守，但理由成立（见本文档第四期）。
+
+- **L3 已补齐**：`src/evolution/curriculum.rs` 把 CI 侧的排序规则
+  （tier → 失败率 → `case_id`）搬进**进化循环**，
+  用例选择从 `max_cases` **纯位置截断**改成**按课程排序取前 N 条**，
+  提案证据也按同一顺序。
+  详见 `docs/design/evolution-curriculum.md`。
+
 ### 1.3 自演化 agent 综述的「改什么」四支柱
 
 \(\Pi = (\Gamma, \{\psi_i\}, \{C_i\}, \{W_i\})\)：
@@ -313,18 +346,18 @@ badcase 语料与评测集，本仓库没有。当前做到的是**机制层可�
 
 ### 总览：10 条建议的完成状态
 
-| 编号 | 建议                                   | 状态 | 核心落地                                    |
-| ---- | -------------------------------------- | ---- | ------------------------------------------- |
-| 0    | 把 Harness 拆成可编辑目标              | ✅   | `TargetKind` + `EditableTarget`（选 τ1）    |
-| 1    | 建立 `src/improve/` 编排层             | ✅   | 14 个模块 + 循环编排                        |
-| 2    | `ImprovementStore` 版本化继承载体      | ✅   | `proposals` / `evaluations` / `active_versions` |
-| 3    | Proposal 必须带证据                    | ✅   | `evidence_refs` 为空直接拒绝               |
-| 4    | Feedback 复用双投影                    | ✅   | Rust 只跑不判，判定交给 `eval/` 同一份     |
-| 5    | instructions 可热替换                  | ✅   | `derive_tree` + `run_with_instructions`     |
-| 6    | Optimization 三态 + 一键回滚           | ✅   | `Verdict` 三态 + `rollback_to` + CLI      |
-| 7    | `ReflectionTool` 接进控制流            | ✅   | `need_replan` 真正触发重规划               |
-| 8    | 记忆升级为策略规则（Expel）            | ✅   | `StrategyRule` + 四态冲突处理 + TTL        |
-| 9    | 回归集升级为评测数据系统               | ✅   | tier 分层 + 课程排序 + badcase 回流        |
+| 编号 | 建议                              | 状态 | 核心落地                                        |
+| ---- | --------------------------------- | ---- | ----------------------------------------------- |
+| 0    | 把 Harness 拆成可编辑目标         | ✅   | `TargetKind` + `EditableTarget`（选 τ1）        |
+| 1    | 建立 `src/improve/` 编排层        | ✅   | 14 个模块 + 循环编排                            |
+| 2    | `ImprovementStore` 版本化继承载体 | ✅   | `proposals` / `evaluations` / `active_versions` |
+| 3    | Proposal 必须带证据               | ✅   | `evidence_refs` 为空直接拒绝                    |
+| 4    | Feedback 复用双投影               | ✅   | Rust 只跑不判，判定交给 `eval/` 同一份          |
+| 5    | instructions 可热替换             | ✅   | `derive_tree` + `run_with_instructions`         |
+| 6    | Optimization 三态 + 一键回滚      | ✅   | `Verdict` 三态 + `rollback_to` + CLI            |
+| 7    | `ReflectionTool` 接进控制流       | ✅   | `need_replan` 真正触发重规划                    |
+| 8    | 记忆升级为策略规则（Expel）       | ✅   | `StrategyRule` + 四态冲突处理 + TTL             |
+| 9    | 回归集升级为评测数据系统          | ✅   | tier 分层 + 课程排序 + badcase 回流             |
 
 **总计：10/10 完成。** 每一节末尾都有「验收」小节，列出对应的测试。
 
@@ -362,11 +395,11 @@ RSI 的第一步是**选定可编辑目标**。本项目的 Harness 有四个天
 
 落地：
 
-| 位置 | 内容 |
-|------|------|
-| `src/improve/target.rs` | `TargetKind`（**闭集**——只有 `Prompt`）+ `EditableTarget`（`kind` + `key`）+ `Candidate`（content / rationale / **evidence_refs** / parent_version） |
-| `src/improve/prompt_store.rs` | `.zephyr/prompts/` 磁盘提示词目录 + `resolve_prompts()`（默认值 → 磁盘 → 生效版本，后者优先级更高） |
-| `src/app/prompts.rs` | 保留为 **fallback**（文件缺失时用内置常量） |
+| 位置                          | 内容                                                                                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/improve/target.rs`       | `TargetKind`（**闭集**——只有 `Prompt`）+ `EditableTarget`（`kind` + `key`）+ `Candidate`（content / rationale / **evidence_refs** / parent_version） |
+| `src/improve/prompt_store.rs` | `.zephyr/prompts/` 磁盘提示词目录 + `resolve_prompts()`（默认值 → 磁盘 → 生效版本，后者优先级更高）                                                  |
+| `src/app/prompts.rs`          | 保留为 **fallback**（文件缺失时用内置常量）                                                                                                          |
 
 **为什么 `TargetKind` 是闭集**：新增种类必须同时想清楚它的"内容"怎么表示、
 "生效"怎么做。RSI 的每一步改动都要可回滚，而"可回滚"的前提是
@@ -538,11 +571,11 @@ pub struct Proposal {
 
 `src/improve/proposal.rs` —— `ProposalGenerator`：
 
-| 约束 | 落地 |
-|------|------|
-| `evidence_refs` 为空 → **拒绝** | `ProposalError::NoEvidence` |
-| 证据必须带 `agent_name` | `ProposalError::MissingAgentName` |
-| 被改进的 agent 由证据决定 | 从证据的 `agent_name` 推导，不手工指定 |
+| 约束                            | 落地                                   |
+| ------------------------------- | -------------------------------------- |
+| `evidence_refs` 为空 → **拒绝** | `ProposalError::NoEvidence`            |
+| 证据必须带 `agent_name`         | `ProposalError::MissingAgentName`      |
+| 被改进的 agent 由证据决定       | 从证据的 `agent_name` 推导，不手工指定 |
 
 **为什么"没有证据就不产出"**：没有证据的提案一定是噪音，
 产出它只是浪费一次 LLM 调用。综述原话：
@@ -597,11 +630,11 @@ Feedback 阶段要做的事**只是编排**，不需要新造评测：
 
 `src/improve/feedback.rs` —— `FeedbackRunner`：
 
-| 阶段 | 落地 |
-|------|------|
-| 1. 冻结基线 | `active_versions` 当前内容 |
-| 2. 装载候选 | 派生候选树（见建议 5） |
-| 3. 取证 | 跑回归集 → 产出**新轨迹**（`replay.rs`） |
+| 阶段          | 落地                                           |
+| ------------- | ---------------------------------------------- |
+| 1. 冻结基线   | `active_versions` 当前内容                     |
+| 2. 装载候选   | 派生候选树（见建议 5）                         |
+| 3. 取证       | 跑回归集 → 产出**新轨迹**（`replay.rs`）       |
 | 4. 产出评估行 | 写进 `evaluations`（含 `baseline_value` 对比） |
 
 **关键：Rust 侧不判定，只负责跑与收集。**
@@ -671,11 +704,11 @@ impl Agent {
 
 三层落地：
 
-| 层 | 位置 | 职责 |
-|----|------|------|
-| 派生副本 | `src/agent/model.rs` 的 `Agent::with_instructions` | 单个 agent 的不可变派生 |
-| **整树派生** | `src/agent/tree.rs` 的 `derive_tree` | 递归派生，保持父子关系 |
-| **通用入口** | `src/app/runner.rs` 的 `run_with_instructions` | 在指定提示词版本下跑一次 |
+| 层           | 位置                                               | 职责                     |
+| ------------ | -------------------------------------------------- | ------------------------ |
+| 派生副本     | `src/agent/model.rs` 的 `Agent::with_instructions` | 单个 agent 的不可变派生  |
+| **整树派生** | `src/agent/tree.rs` 的 `derive_tree`               | 递归派生，保持父子关系   |
+| **通用入口** | `src/app/runner.rs` 的 `run_with_instructions`     | 在指定提示词版本下跑一次 |
 
 **`derive_tree` 是关键**——它递归派生子节点，让父节点指向**派生后的副本**，
 而不是原来的。只派生一个节点会让 coordinator 仍指向旧 agent，
@@ -689,12 +722,12 @@ impl Agent {
 
 两者都做「换提示词再跑」，但用途不同：
 
-| | `ReplayRunner` | `run_with_instructions` |
-|---|---|---|
-| 换几个 agent | **一个** | **任意多个** |
-| 输入来源 | `Evidence.input` | 任意字符串 |
-| 输出 | `ReplayResult`（判定器形状） | `RunOutcome`（原始结果） |
-| 用途 | 判定候选提示词好坏 | **多 agent 的整体对比** |
+|              | `ReplayRunner`               | `run_with_instructions`  |
+| ------------ | ---------------------------- | ------------------------ |
+| 换几个 agent | **一个**                     | **任意多个**             |
+| 输入来源     | `Evidence.input`             | 任意字符串               |
+| 输出         | `ReplayResult`（判定器形状） | `RunOutcome`（原始结果） |
+| 用途         | 判定候选提示词好坏           | **多 agent 的整体对比**  |
 
 `ReplayRunner` 是**判定专用**的窄接口；`run_with_instructions` 是**通用**的——
 想用候选提示词跑一次看看会怎样、不想引入判定语义时用它。
@@ -813,13 +846,13 @@ pub fn reflection(analysis: &str, need_replan: bool) -> String {
 
 关键改动：
 
-| 位置 | 改动 |
-|------|------|
-| `src/constant.rs` | 新增 `REFLECTION_TOOL_NAME`（工具名会出现在控制流判断里，不能散成字面量） |
-| `src/agent/context.rs` | 新增 `replan_requested` / `replan_count` 字段、`request_replan()` 与 `replan()` 方法 |
-| `src/agent/runtime/act.rs` | 新增 `act_reflection()`——拦截反思调用并写入上下文 |
-| `src/agent/runtime.rs` | 消费 `replan_requested`，在转移**之前**触发重规划 |
-| `src/tool/reflection.rs` | 抽出 `ReflectionArgs::parse` / `needs_replan` / `analysis_or_placeholder` |
+| 位置                       | 改动                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `src/constant.rs`          | 新增 `REFLECTION_TOOL_NAME`（工具名会出现在控制流判断里，不能散成字面量）            |
+| `src/agent/context.rs`     | 新增 `replan_requested` / `replan_count` 字段、`request_replan()` 与 `replan()` 方法 |
+| `src/agent/runtime/act.rs` | 新增 `act_reflection()`——拦截反思调用并写入上下文                                    |
+| `src/agent/runtime.rs`     | 消费 `replan_requested`，在转移**之前**触发重规划                                    |
+| `src/tool/reflection.rs`   | 抽出 `ReflectionArgs::parse` / `needs_replan` / `analysis_or_placeholder`            |
 
 #### 三个关键设计决策
 
@@ -877,13 +910,13 @@ Expel 的关键洞察是：_"Rather than only retrieving exact past instances, a
 
 #### 核心区分：事实与规则是两种东西
 
-| 维度 | `TaskMemory`（事实） | `StrategyRule`（规则） |
-|------|---------------------|----------------------|
-| 记的是什么 | **这次做了什么** | **下次该怎么做** |
-| 粒度 | 一次具体任务 | 一类任务 |
-| 注入形态 | `<PAST_EXPERIENCES>` 参考片段 | **instructions 行为指引** |
-| 冲突时 | 跳过重复（冗余无害） | **判优后覆盖/删除**（矛盾有害） |
-| 淘汰 | 无 | TTL + 条数上限 |
+| 维度       | `TaskMemory`（事实）          | `StrategyRule`（规则）          |
+| ---------- | ----------------------------- | ------------------------------- |
+| 记的是什么 | **这次做了什么**              | **下次该怎么做**                |
+| 粒度       | 一次具体任务                  | 一类任务                        |
+| 注入形态   | `<PAST_EXPERIENCES>` 参考片段 | **instructions 行为指引**       |
+| 冲突时     | 跳过重复（冗余无害）          | **判优后覆盖/删除**（矛盾有害） |
+| 淘汰       | 无                            | TTL + 条数上限                  |
 
 最后一行是关键：**规则过时是「行为错了」，事实过时只是「参考错了」**。
 规则注入 instructions，它会**直接改变行为**，所以它需要更严的治理。
@@ -900,12 +933,12 @@ Expel 的关键洞察是：_"Rather than only retrieving exact past instances, a
 事实只有 `Add` / `Skip`（同一个事实不重复记）。
 规则会**演化**，所以多两态：
 
-| 决策 | 含义 | 什么时候用 |
-|------|------|------------|
-| `Add` | 新增 | 与已有规则不冲突 |
-| `Skip` | 跳过 | 已有规则**完全相同** |
+| 决策     | 含义 | 什么时候用                                 |
+| -------- | ---- | ------------------------------------------ |
+| `Add`    | 新增 | 与已有规则不冲突                           |
+| `Skip`   | 跳过 | 已有规则**完全相同**                       |
 | `Update` | 覆盖 | 新规则**取代**旧规则（旧规则标记为被取代） |
-| `Delete` | 删除 | 新规则说明旧规则**已过时** |
+| `Delete` | 删除 | 新规则说明旧规则**已过时**                 |
 
 `Update` 不删除旧规则，只标记 `superseded_by`——保留历史才能回答"这条规则是怎么演化的"。
 但**被取代的规则不再注入**：注入两条矛盾版本，比只注入旧的更糟。
@@ -932,6 +965,7 @@ Expel 的关键洞察是：_"Rather than only retrieving exact past instances, a
 #### 验收（已通过）
 
 `tests/strategy_memory.rs`（11 条）：
+
 - 规则渲染成指令而非事实 ✅
 - embedding 文本包含 scope（能按场景召回）✅
 - 四态决策可区分、`Update`/`Delete` 会改动旧规则 ✅
@@ -959,11 +993,11 @@ Expel 的关键洞察是：_"Rather than only retrieving exact past instances, a
 
 用例新增 `tier` 字段，三档语义（`eval/case_tiers.py` 是唯一权威定义）：
 
-| tier | 含义 | 探索期 | 收敛期 |
-|------|------|--------|--------|
-| `regression` | 曾经坏过的地方坏了 | **阻塞** | **阻塞** |
-| `capability` | 新能力还不稳定 | 不阻塞 | **阻塞** |
-| `exploratory` | 只是观测 | 不阻塞 | 不阻塞 |
+| tier          | 含义               | 探索期   | 收敛期   |
+| ------------- | ------------------ | -------- | -------- |
+| `regression`  | 曾经坏过的地方坏了 | **阻塞** | **阻塞** |
+| `capability`  | 新能力还不稳定     | 不阻塞   | **阻塞** |
+| `exploratory` | 只是观测           | 不阻塞   | 不阻塞   |
 
 **关键设计：门禁有两个模式。**
 
@@ -1207,12 +1241,12 @@ src/eval/      ← 采集层（保持薄而稳定）
 
 ### 第三期：Optimization + 回滚（L4 前置）
 
-| 任务                   | 交付物                               | 状态                                                               |
-| ---------------------- | ------------------------------------ | ------------------------------------------------------------------ |
-| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ✅ `eval/promotion_gate.py`（三档判定，复用 `pass_k.py`）          |
-| `active_versions` 切换 | 一条命令提升/回滚                    | ✅ `zephyr-improve promote` / `rollback`                          |
-| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ✅ `zephyr-improve write-back` + `make eval-writeback`            |
-| 改进循环触发入口       | 一条命令跑完整循环                   | ✅ `zephyr-improve run <agent>`                                    |
+| 任务                   | 交付物                               | 状态                                                      |
+| ---------------------- | ------------------------------------ | --------------------------------------------------------- |
+| Promotion 门槛实现     | 确定性指标 + pass^k Wilson 下界对比  | ✅ `eval/promotion_gate.py`（三档判定，复用 `pass_k.py`） |
+| `active_versions` 切换 | 一条命令提升/回滚                    | ✅ `zephyr-improve promote` / `rollback`                  |
+| CI 门禁接入            | `eval/` 的判定结果回写 `evaluations` | ✅ `zephyr-improve write-back` + `make eval-writeback`    |
+| 改进循环触发入口       | 一条命令跑完整循环                   | ✅ `zephyr-improve run <agent>`                           |
 
 **验收**：能演示"提出一个改动 → 证据不足被拒 → 补充样本 → 提升 → 再回滚"。
 
@@ -1221,18 +1255,18 @@ src/eval/      ← 采集层（保持薄而稳定）
 这是最难也最有价值的一期。RSI 综述的判据：
 
 \[
-\Phi_k(s_{t+1}, m_{t+1}) \neq \Phi_k(s_t, m_t), \quad \Phi_k = (P_k, E_k, V_k, U_k, B_k)
+\Phi*k(s*{t+1}, m\_{t+1}) \neq \Phi_k(s_t, m_t), \quad \Phi_k = (P_k, E_k, V_k, U_k, B_k)
 \]
 
 #### 开放范围：只开放 \(P_k\) 与 \(B_k\)
 
-| 组件 | 内容 | 开放？ | 理由 |
-|------|------|--------|------|
-| \(P_k\) | 提案提示词 | ✅ | 低风险：改坏了最坏是"提案质量下降" |
-| \(B_k\) | 预算（轮数） | ✅ | 低风险：改坏了最坏是"多花点钱" |
-| \(V_k\) | promotion 门槛 | ❌ | **高风险**：改门槛 = 改裁判 |
-| \(E_k\) | 执行环境 | ❌ | 高风险：改环境 = 改实验条件 |
-| \(U_k\) | 更新策略 | ❌ | 高风险：改策略 = 改"接受什么" |
+| 组件    | 内容           | 开放？ | 理由                               |
+| ------- | -------------- | ------ | ---------------------------------- |
+| \(P_k\) | 提案提示词     | ✅     | 低风险：改坏了最坏是"提案质量下降" |
+| \(B_k\) | 预算（轮数）   | ✅     | 低风险：改坏了最坏是"多花点钱"     |
+| \(V_k\) | promotion 门槛 | ❌     | **高风险**：改门槛 = 改裁判        |
+| \(E_k\) | 执行环境       | ❌     | 高风险：改环境 = 改实验条件        |
+| \(U_k\) | 更新策略       | ❌     | 高风险：改策略 = 改"接受什么"      |
 
 > **改门槛绝不能自证通过。** 如果 \(V_k\) 可以自己改自己，
 > 那么"改进循环通过了门槛"这句话就失去意义——裁判可以自己给自己发奖牌。
@@ -1332,8 +1366,8 @@ CLI 的命令集：
 `run` 跑完**只记录**判定结果，**不自动提升**——即使门槛判定为 `accept`。
 要提升必须再单独执行 `promote`。
 
-这与 RSI 综述的 *"favorable evidence does not by itself authorize a
-persistent change"* 一致，也与 `auto_promote` 默认 `false` 的既有约定一致。
+这与 RSI 综述的 _"favorable evidence does not by itself authorize a
+persistent change"_ 一致，也与 `auto_promote` 默认 `false` 的既有约定一致。
 
 #### CI 门禁回写：让两套历史对得上账
 
@@ -1393,11 +1427,11 @@ pass^k 样本不足 `needs_more_evidence`）。
 
 ### 四期之后：还差什么才算 L5
 
-| 维度 | 当前 | L5 要求 |
-|------|------|---------|
-| 自主提案 / 实现 / 验证 | ✅ | ✅ |
-| 改进改进机制 | ✅ \(P_k, B_k\) | ✅ 全部五项 |
-| **领域泛化** | ✅ 证据源可插拔 | ✅ 改进机制能迁移到新领域 |
+| 维度                   | 当前            | L5 要求                   |
+| ---------------------- | --------------- | ------------------------- |
+| 自主提案 / 实现 / 验证 | ✅              | ✅                        |
+| 改进改进机制           | ✅ \(P_k, B_k\) | ✅ 全部五项               |
+| **领域泛化**           | ✅ 证据源可插拔 | ✅ 改进机制能迁移到新领域 |
 
 #### 领域泛化：怎么才算做到了 ✅
 
