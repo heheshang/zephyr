@@ -105,6 +105,9 @@ impl MetaCycle {
             // 元探针要跑完整轮普通改进才能评估提案质量，
             // 这里**不设预算上限**——它由元循环自己控制轮数。
             max_tokens: None,
+            // 元探针**不切** holdout——它要对比的是完整批次的候选质量，
+            // 切掉一部分会让基线与候选的对比失真。
+            holdout_ratio: 0.0,
         };
         let outcome = cycle.run().await?;
 

@@ -223,6 +223,16 @@ pub fn evolution_max_tokens() -> Option<u64> {
     if value == 0 { None } else { Some(value as u64) }
 }
 
+/// 隐藏测试集占全部用例的比例。
+///
+/// 提案者看不到 holdout 的失败证据，但 holdout **仍然**参与判分。
+/// 设为 0 可关闭切分。
+pub fn evolution_holdout_ratio() -> f64 {
+    crate::env::env_f64(crate::constant::EVOLUTION_HOLDOUT_RATIO_ENV)
+        .map(|value| value.clamp(0.0, 1.0))
+        .unwrap_or(crate::evolution::DEFAULT_HOLDOUT_RATIO)
+}
+
 impl App {
     /// 回合结束后按节奏触发一次后台进化。
     pub fn schedule_evolution_if_due(&mut self) {
@@ -258,6 +268,7 @@ impl App {
             // 后台自动进化触发的提升 = **自动**。
             auto_promote: true,
             max_tokens: evolution_max_tokens(),
+            holdout_ratio: evolution_holdout_ratio(),
         };
 
         self.evolution_running.store(true, Ordering::SeqCst);

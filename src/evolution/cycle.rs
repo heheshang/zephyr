@@ -16,8 +16,9 @@ use super::{
     case::EvolutionCase,
     experiment::{ExperimentConfig, evaluate_genome},
     forgetting::{ForgettingPolicy, RejectedHint},
-    gate::{Decision, decide_with_targets, should_rollback},
+    gate::{Decision, decide_holdout, decide_with_targets, should_rollback},
     genome::Genome,
+    holdout::split_cases,
     live::LiveTree,
     meta::PROPOSAL_TEMPLATE_TARGET,
     metrics::{AggregateMetrics, pareto_best},
@@ -74,6 +75,13 @@ pub struct CycleOutcome {
     /// 可见才可信：用户要看到进化在**清理**，
     /// 而不是只看到「提示词越来越长」。
     pub hints_forgotten: Vec<String>,
+    /// 提案者可见的用例数。
+    pub visible_cases: usize,
+    /// 隐藏测试集（提案者看不到，但参与判分）的用例数。
+    ///
+    /// 必须可见——否则用户不知道某些用例被藏起来了，
+    /// 而「进化在 20% 的用例上表现好」与「进化整体表现好」是不同的结论。
+    pub holdout_cases: usize,
 }
 
 #[derive(Clone)]
@@ -108,6 +116,11 @@ pub struct EvolutionCycle {
     /// 「跑多少条用例」，管不住花了多少 token——而进化循环自己
     /// 就能把成本推上去（提示词变长、步数调大）。
     pub max_tokens: Option<u64>,
+    /// 隐藏测试集占全部用例的比例（0 = 不切分）。
+    ///
+    /// 提案者看不到 holdout 的失败证据，但 holdout **仍然**参与
+    /// 基线与候选的评估——否则指标不可比。
+    pub holdout_ratio: f64,
 }
 
 impl EvolutionCycle {
@@ -119,6 +132,15 @@ impl EvolutionCycle {
 
         let base_snapshot = self.live.current();
         let base_genome = base_snapshot.genome.clone();
+
+        // 隐藏测试集切分：提案者只看得到一部分用例。
+        //
+        // 「隐藏」的准确含义是**不参与提案**，不是不参与判定——
+        // holdout 仍然参与基线与候选的评估，
+        // 否则两者不在同一批上，指标根本不可比。
+        let split = split_cases(&self.cases, self.holdout_ratio);
+        let visible_cases = split.visible.clone();
+        let holdout_ids = split.holdout_ids();
 
         // 模型替换维度需要按注册表的单价比较成本。
         let mut config = self.config.clone();
@@ -164,6 +186,8 @@ impl EvolutionCycle {
                 token_budget: budget.limit(),
                 candidates_skipped: 0,
                 hints_forgotten: Vec::new(),
+                visible_cases: split.visible.len(),
+                holdout_cases: split.holdout.len(),
             });
         }
 
@@ -264,7 +288,12 @@ impl EvolutionCycle {
                     model,
                     &current_genome,
                     &current_metrics,
-                    &self.cases,
+                    // **只传可见集**——隐藏测试集的失败证据不能进提案。
+                    //
+                    // 这是 holdout 的全部意义：提案者看不到那批用例，
+                    // 所以它写不出「只对可见集有效」的规则
+                    // ——至少没法**刻意**针对它们优化。
+                    &visible_cases,
                     &runs,
                     next_generation,
                     proposal_template.as_deref(),
@@ -339,6 +368,18 @@ impl EvolutionCycle {
                     self.config.trials,
                     &required_cases,
                 );
+                // 隐藏测试集的**硬否决**。
+                //
+                // 放在 `decide_with_targets` **之后**：前者已经判了「更好」，
+                // 这里判「在提案者看不到的用例上有没有反而变差」。
+                //
+                // 顺序很重要——如果 holdout 检查放在前面，
+                // 一个「可见集大胜、holdout 完败」的候选会先被 holdout 拒绝，
+                // 理由就变成「holdout 劣化」而不是更具体的「目标用例未改善」。
+                let decision = match decide_holdout(&current_metrics, &metrics, &holdout_ids) {
+                    Some(rejection) => rejection,
+                    None => decision,
+                };
                 outcomes.push(CandidateOutcome {
                     generation: candidate.genome.generation,
                     dimension: candidate.dimension,
@@ -433,6 +474,8 @@ impl EvolutionCycle {
             token_budget: budget.limit(),
             candidates_skipped,
             hints_forgotten,
+            visible_cases: split.visible.len(),
+            holdout_cases: split.holdout.len(),
         })
     }
 }

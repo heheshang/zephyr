@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::metrics::{AggregateMetrics, paired_passes};
+use super::metrics::{AggregateMetrics, CaseAggregate, paired_passes};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Decision {
@@ -59,6 +59,71 @@ pub fn decide(
     min_trials: usize,
 ) -> Decision {
     decide_with_targets(baseline, candidate, min_trials, &[])
+}
+
+/// 判定候选在**隐藏测试集**上是否没有劣化。
+///
+/// # 为什么需要
+///
+/// 提案者与门槛用同一批用例时，「针对这批用例过拟合」和「真的变好了」
+/// 在指标上不可区分。隐藏测试集就是那批「提案者没见过的用例」。
+///
+/// 关键在于**只在 holdout 上单独判**：一个「可见集大胜、holdout 完败」的候选
+/// 会被总体提升掩盖（可见集占 80%）。
+/// 所以这里是**硬否决**——holdout 劣化即拒绝，不看其它指标。
+///
+/// # 为什么不要求 holdout 改善
+///
+/// holdout 的作用是**检验**「这条规则是不是只对可见集有效」，
+/// 不是提供额外信息。要求 holdout 也改善会让门槛过严：
+/// 样本只有 1 条时，改善与否几乎全是噪声。
+/// 所以口径是「**不得劣化**」——能挡住「过拟合型候选」就够了。
+pub fn decide_holdout(
+    baseline: &AggregateMetrics,
+    candidate: &AggregateMetrics,
+    holdout_ids: &std::collections::BTreeSet<String>,
+) -> Option<Decision> {
+    if holdout_ids.is_empty() {
+        return None;
+    }
+
+    let score = |metrics: &AggregateMetrics| -> Option<f64> {
+        let cases: Vec<&CaseAggregate> = metrics
+            .per_case
+            .iter()
+            .filter(|case| holdout_ids.contains(&case.case_id))
+            .collect();
+        if cases.is_empty() {
+            return None;
+        }
+        Some(
+            cases
+                .iter()
+                .map(|case| {
+                    case.answer_accuracy * 0.6 + case.tool_accuracy * 0.25 + case.chain_score * 0.15
+                })
+                .sum::<f64>()
+                / cases.len() as f64,
+        )
+    };
+
+    let (Some(baseline_score), Some(candidate_score)) = (score(baseline), score(candidate)) else {
+        // holdout 用例没有评估数据 → 无法判定。
+        //
+        // 这里**不拒绝**：数据缺失与「已判定劣化」是两回事。
+        // 拒绝会把「评估没覆盖到 holdout」误报成「候选过拟合」。
+        return None;
+    };
+
+    if candidate_score + 0.01 < baseline_score {
+        return Some(Decision::Reject {
+            reason: format!(
+                "隐藏测试集劣化：{:.3} -> {:.3}（提案者看不到这批用例）",
+                baseline_score, candidate_score
+            ),
+        });
+    }
+    None
 }
 
 /// 判定候选是否优于基线，并要求指定目标用例至少有改善。
@@ -701,5 +766,75 @@ mod tests {
             "修好目标用例且回归无退化的候选必须被接受：{}",
             decision.reason()
         );
+    }
+
+    /// 构造一条指定用例的指标（用于 holdout 判定）。
+    fn metrics_with_case_quality(
+        genome_id: &str,
+        case_id: &str,
+        quality: f64,
+        visible_quality: f64,
+    ) -> AggregateMetrics {
+        let mut result = metrics(genome_id, visible_quality);
+        result.per_case[0].case_id = case_id.to_owned();
+        result.per_case[0].answer_accuracy = quality;
+        result.per_case[0].tool_accuracy = quality;
+        result.per_case[0].chain_score = quality;
+        result.per_case[1].case_id = "visible".to_owned();
+        result.per_case[1].answer_accuracy = visible_quality;
+        result.per_case[1].tool_accuracy = visible_quality;
+        result.per_case[1].chain_score = visible_quality;
+        result
+    }
+
+    #[test]
+    fn a_candidate_that_degrades_the_holdout_is_rejected() {
+        // 「可见集大胜、隐藏集完败」是过拟合的典型形态。
+        // 总体提升会被可见集（占 80%）掩盖，
+        // 所以必须在 holdout 上**单独**判。
+        let baseline = metrics_with_case_quality("base", "holdout-case", 0.8, 0.8);
+        let candidate = metrics_with_case_quality("cand", "holdout-case", 0.2, 1.0);
+        let holdout_ids = std::collections::BTreeSet::from(["holdout-case".to_owned()]);
+
+        let decision = decide_holdout(&baseline, &candidate, &holdout_ids);
+
+        let Some(Decision::Reject { reason }) = decision else {
+            panic!("隐藏集劣化必须被拒绝，实际：{decision:?}");
+        };
+        assert!(
+            reason.contains("隐藏测试集劣化"),
+            "拒绝理由要指向隐藏集：{reason}"
+        );
+    }
+
+    #[test]
+    fn a_candidate_that_holds_the_holdout_is_not_rejected() {
+        // holdout 的作用是**检验**「规则是不是只对可见集有效」，
+        // 不是提供额外信息——所以口径是「不得劣化」，
+        // 不要求 holdout 也改善（样本只有 1 条时改善与否几乎全是噪声）。
+        let baseline = metrics_with_case_quality("base", "holdout-case", 0.8, 0.8);
+        let candidate = metrics_with_case_quality("cand", "holdout-case", 0.9, 1.0);
+        let holdout_ids = std::collections::BTreeSet::from(["holdout-case".to_owned()]);
+
+        assert!(decide_holdout(&baseline, &candidate, &holdout_ids).is_none());
+    }
+
+    #[test]
+    fn no_holdout_means_no_holdout_verdict() {
+        // 切分关闭（比例 0）时，不该凭空造出判定。
+        let baseline = metrics("base", 1.0);
+        let candidate = metrics("cand", 0.0);
+        assert!(decide_holdout(&baseline, &candidate, &Default::default()).is_none());
+    }
+
+    #[test]
+    fn missing_holdout_data_is_not_treated_as_degradation() {
+        // 数据缺失 ≠ 已判定劣化。
+        // 拒绝会把「评估没覆盖到 holdout」误报成「候选过拟合」。
+        let baseline = metrics("base", 1.0);
+        let candidate = metrics("cand", 0.0);
+        let holdout_ids = std::collections::BTreeSet::from(["not-evaluated".to_owned()]);
+
+        assert!(decide_holdout(&baseline, &candidate, &holdout_ids).is_none());
     }
 }

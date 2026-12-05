@@ -307,6 +307,15 @@ pub const EVOLUTION_LLM_PROPOSALS_ENV: &str = "ZEPHYR_EVOLUTION_LLM_PROPOSALS";
 /// 但非零值一旦设了**必须真的生效**，不能因为「默认不限」而漏掉。
 pub const EVOLUTION_MAX_TOKENS_ENV: &str = "ZEPHYR_EVOLUTION_MAX_TOKENS";
 
+/// 隐藏测试集占全部用例的比例（默认 0.2，设为 0 关闭切分）。
+///
+/// 提案者看不到 holdout 的失败证据，但 holdout **仍然**参与
+/// 基线与候选的评估——否则两者不在同一批上，指标不可比。
+///
+/// 这是「Reward Hacking 防线」：提案者与门槛用同一批用例时，
+/// 「针对这批用例过拟合」与「真的变好了」在指标上不可区分。
+pub const EVOLUTION_HOLDOUT_RATIO_ENV: &str = "ZEPHYR_EVOLUTION_HOLDOUT_RATIO";
+
 /// 回归用例文件（改进循环的证据来源之一）。
 ///
 /// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁

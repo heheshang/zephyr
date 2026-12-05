@@ -250,6 +250,7 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         // `/evolve` 是**人工**触发的提升。
         auto_promote: false,
         max_tokens: crate::app::evolution_max_tokens(),
+        holdout_ratio: crate::app::evolution_holdout_ratio(),
     };
 
     println!("== 进化循环开始 ==");
@@ -292,6 +293,14 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         ),
         None => println!("本轮 token 用量：{}（未设预算）", outcome.tokens_spent),
     }
+    // 判分集构成。
+    //
+    // **必须可见**：用户要能区分「进化整体表现好」与
+    // 「进化在 80% 的用例上表现好」——这是两个不同的结论。
+    println!(
+        "判分集：可见 {} 条 / 隐藏 {} 条（提案者看不到隐藏集）",
+        outcome.visible_cases, outcome.holdout_cases
+    );
     // 被淘汰的进化规则（遗忘机制）。
     //
     // **必须可见**：用户要看到进化在**清理**，
