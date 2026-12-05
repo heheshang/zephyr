@@ -114,7 +114,7 @@ async fn fetch_repo(client: &reqwest::Client, repo: &str, token: Option<&str>) -
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .header("User-Agent", "rust-ai-agent/github-stars");
+        .header("User-Agent", "zephyr/github-stars");
 
     if let Some(token) = token {
         request = request.bearer_auth(token);

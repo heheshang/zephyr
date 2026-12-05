@@ -7,7 +7,7 @@
 - 需求描述往往简短且口语化，期望参照仓库现有代码设计与分层习惯自行补全实现。
 - 期望模型名、端点等易漂移配置集中在 `src/constant.rs` 等常量处管理，不要在业务代码里硬编码字符串。
 - 倾向用 git tag 记录阶段性学习/迭代进度，tag 名称采用 `epNN` 或 `NN-主题` 形式。
-- 接受并期望较大的结构性改动（如按上游仓库结构整体覆盖代码树），只要有明确参照来源和验证结果。
+- 接受并期望较大的结构性改动（如按参照仓库结构整体覆盖代码树），只要有明确参照来源和验证结果。
 - 期望 README 持续补充架构图、代码流程图、调用流程图、脑图等可视化说明，以加深对代码的理解。
 - 期望「技术演进流程」章节有理有据、清晰明了，每阶段给出对应实现细节与可核对的提交信息。
 - 习惯分阶段推进并要求每轮给出可验证结论（测试通过数、clippy 零警告、实际运行验证）。
@@ -23,8 +23,8 @@
 - LLM 走百炼（DashScope）OpenAI 兼容网关，`.env` 中 `OPENAI_BASE_URL` 指向 `cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1`，另有 `OPENAI_API_KEY`、`HF_TOKEN`、`TAVILY_API_KEY`；该网关只接受不带厂商前缀的模型名（`qwen-plus`/`qwen-max`/`qwen-turbo`/`qwen-vl-max`/`qwen-plus-latest`，embedding 用 `text-embedding-v3`），`provider/model` 形式会返回 `Model not exist` 或 404。embedding 接口单批请求条目不得超过 10 条（`EMBEDDING_BATCH_SIZE = 10` 定义在 `src/search/embedding.rs`，`embed_texts()` 内部已自动分批）。
 - 启动时通过 `dotenv::dotenv()` 加载 `.env`（embedding、向量检索模块内部也会自行加载）；布尔型开关统一走 `src/env.rs` 的 `env_flag()` 解析，env 名常量集中在 `src/constant.rs`。
 - 目录结构：共享内核为 `src/conversation.rs`（事件模型）、`src/execution.rs`（执行上下文/终态/观测上下文载体）、`src/observation.rs`（观测契约）、`src/session`（会话与工具审批）；能力层为 `src/tool`、`src/llm`、`src/eval`、`src/search`、`src/memory`、`src/knowledge`、`src/planning`、`src/sandbox`；编排层为 `src/agent/{callback,runtime}/*`、`src/improve`、`src/a2a`、`src/multi_agent`、`src/gaia`；应用层为 `src/app`（终端组装，`main.rs` 只管进程生命周期）。分层规则见 `src/lib.rs` 模块文档；设计决策文档在 `docs/design/`。
-- git remote：`origin` 为 `heheshang/zephyr`，`upstream` 为 `solenovex/rust-ai-agent`；上游以 `epNN` 形式打 tag，本地保持与其文件树逐字节对齐。
-- 本仓库的里程碑 tag（`ep04`~`ep19`、`interactive-terminal`、`refactor-after-ep10`、`refactor-simplify-core`）**指向本项目自己的提交**，而非 upstream 同名 tag 的提交——本地 `main` 是重写过的孤儿历史（根提交 `21a73df`），与 upstream 的 38 个提交无共同祖先。映射关系由 tree 哈希 / diff 行数 / 特征文件三重比对确定，记录在 README「技术演进流程」的阶段总览表。
+- git remote：`origin` 为 `heheshang/zephyr`；里程碑 tag 以 `epNN` 形式命名。
+- 本仓库的里程碑 tag（`ep04`~`ep19`、`interactive-terminal`、`refactor-after-ep10`、`refactor-simplify-core`）**指向本项目自己的提交**——本地 `main` 是重写过的孤儿历史（根提交 `21a73df`）。tag 与阶段总览表的映射关系记录在 `docs/guides/evolution/README.md`。
 - 记忆持久化使用 SQLite（`rusqlite` bundled）。主程序用 `.zephyr/memory.db` 与 `.zephyr/knowledge.db`（启动时 `create_dir_all`，**不清空**，数据跨会话保留）；`examples/memory_demo.rs` 仍用 `memory_test.db` 并在启动时清空以保证结果可复现。记忆注入顺序为先 `MemoryInjectionCallback` 再 `ContextOptimizer`（后者按 token 阈值触发上下文压缩）。
 - 会话与 A2A 任务同样持久化：`SqliteSessionManager`（`.zephyr/sessions.db`）与 `SqliteTaskStore`（`.zephyr/a2a_tasks.db`）分别是 `build_app` / `start_server` 的默认实现；打开失败只 warning 并回退内存实现。`Session` / `PendingToolCall` / `AgentEvent` 都实现了 serde，存储层直接序列化 JSON；损坏数据返回错误而不是静默当空会话。
 - LLM 可靠性统一走 `src/llm/retry.rs`：超时 `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS`（默认 120）、最大尝试 `ZEPHYR_LLM_MAX_ATTEMPTS`（默认 3），只对网络错误 / 429 / 5xx 退避重试。主循环 `think` 支持 SSE 流式（`ExecutionContext.token_sink`）；流式在**未吐字前**失败会自动回退到一次性请求，已吐字后失败则直接报错（避免终端重复文本）。终端默认流式（`ZEPHYR_STREAMING=1`），流式直接打印增量、不做 Markdown 后处理；需要 termimad 完整渲染时设 `ZEPHYR_STREAMING=0`。
