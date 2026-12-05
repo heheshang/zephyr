@@ -45,7 +45,14 @@ Zephyr/
 │   ├── constant.rs                     # 模型名 / 工具名 / 环境变量名 / 配置文件路径
 │   ├── env.rs                          # 环境变量读取（env_flag / env_u64 / env_f64 …）
 │   ├── conversation.rs                 # 共享事件模型（AgentEvent / ContentItem）
-│   ├── execution.rs                    # ExecutionContext / AgentStatus / Cancellation / ObserverContext
+│   ├── execution/                      # 执行上下文
+│   │   ├── mod.rs                      # ExecutionContext / MAX_REPLANS
+│   │   ├── cancellation.rs             # Cancellation + CANCELLED_MESSAGE
+│   │   ├── token_sink.rs               # TokenSink / SharedTokenSink
+│   │   ├── status.rs                   # AgentStatus
+│   │   ├── observer.rs                 # ObserverContext
+│   │   ├── tokens.rs                   # TokenBreakdown
+│   │   └── tests.rs
 │   ├── observation.rs                  # AgentObserver 契约与 RAII scope
 │   ├── skill.rs                        # SKILL.md 扫描与提示词生成
 │   │
@@ -70,7 +77,7 @@ Zephyr/
 │   │   ├── runtime/step.rs             # 单步编排
 │   │   ├── runtime/think.rs            # LLM 调用（超时 / 重试 / 流式）
 │   │   ├── runtime/act.rs              # 工具执行 + 转移拦截 + 重规划
-│   │   ├── context.rs                  # 兼容 re-export（定义在 src/execution.rs）
+│   │   ├── context.rs                  # 兼容 re-export（定义在 src/execution/）
 │   │   ├── event.rs                    # 兼容 re-export（定义在 src/conversation.rs）
 │   │   ├── observer.rs                 # 兼容 re-export（定义在 src/observation.rs）
 │   │   ├── tool_confirmation.rs        # 兼容 re-export（定义在 src/session/）
@@ -264,7 +271,15 @@ Zephyr/
 │   │   ├── live.rs                      # LiveTree 热替换 / 回滚
 │   │   ├── registry.rs                  # 模型注册表
 │   │   ├── cycle.rs                     # 证据→候选→回放→判定→生效
-│   │   ├── store.rs                     # .zephyr/evolution.db
+│   │   ├── store/                       # .zephyr/evolution.db
+│   │   │   ├── mod.rs                   # EvolutionStore + open + now_iso8601
+│   │   │   ├── schema.rs                # 建表 / 迁移 / 索引
+│   │   │   ├── genomes.rs               # 基因组读写与生效版本
+│   │   │   ├── activation.rs            # 提升审计
+│   │   │   ├── hints.rs                 # 待淘汰规则
+│   │   │   ├── runs.rs                  # 逐次运行指标 / 聚合恢复
+│   │   │   ├── meta.rs                  # 元目标状态
+│   │   │   └── tests.rs                 # 持久化测试
 │   │   ├── budget.rs                    # 单轮 token 预算
 │   │   ├── curriculum.rs                # 课程排序（tier → 失败率 → case_id）
 │   │   ├── forgetting.rs                # 淘汰已证伪的进化规则

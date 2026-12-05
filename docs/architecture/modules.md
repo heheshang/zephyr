@@ -34,7 +34,7 @@ let agent = Agent::new(
 
 > `think()` 使用 `self.model()` 发起请求，不再硬编码模型常量。模型由 `AgentProfile` 的 `default_model` + `ZEPHYR_MODEL_*` 覆盖共同决定；`ExecutionContext.model` 记录最后实际执行的模型，供轨迹与成本观测使用。
 >
-> 阶段 ㉕ 把共享类型下沉到中立层：事件模型在 `src/conversation.rs`，执行上下文/终态/观测载体在 `src/execution.rs`，观测契约在 `src/observation.rs`，工具审批在 `src/session/tool_confirmation.rs`。`agent/` 下的同名模块只保留 re-export，既有路径继续可用。
+> 阶段 ㉕ 把共享类型下沉到中立层：事件模型在 `src/conversation.rs`，执行上下文/终态/观测载体在 `src/execution/`，观测契约在 `src/observation.rs`，工具审批在 `src/session/tool_confirmation.rs`。`agent/` 下的同名模块只保留 re-export，既有路径继续可用。
 
 #### 观测器契约（`observation.rs`）
 
@@ -52,7 +52,7 @@ pub trait AgentObserver: Send + Sync {
 
 1. **作用域而非回调**。span 需要"开始"与"结束"两个时刻配对，而 callback 是"事件发生后的一个点"——承载不了。三个 scope 类型都是 RAII：`Drop` 时自动结束 span，早退路径（`?` 提前返回、before-callback 短路）**不会漏掉 `end()`**。
 2. **显式传递父子关系**。OTel 的父子关系默认走线程局部的"当前 span"，而 agent 循环是 `async` 的——线程在 await 点被调度走后，"当前 span"就不再可靠（症状是 trace 树碎成平铺的一堆 span，且**没有任何报错**）。所以 `ExecutionContext` 显式携带 `ObserverContext`，每次建 span 时从它取父上下文。
-3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`（定义在 `src/execution.rs`，因为它是执行上下文的一个字段）——`src/agent/` 只认识 `src/observation.rs` 里的 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
+3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`（定义在 `src/execution/`，因为它是执行上下文的一个字段）——`src/agent/` 只认识 `src/observation.rs` 里的 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
 
 依赖方向是「后端 → observation 契约」：
 
@@ -93,13 +93,13 @@ pub trait AgentObserver: Send + Sync {
 | `experiment.rs`      | 同批用例、k 次、独立会话回放；评估温度固定并落库                                                                                     |
 | `gate/`              | 多目标门槛：`targets` / `guards` / `verdict` / `holdout` / `rollback` / `stats`；McNemar + 延迟/token/成本预算                       |
 | `live.rs`            | `LiveTree`：不可变 baseline + 快照原子替换；回滚生成新代数                                                                           |
-| `store.rs`           | `.zephyr/evolution.db`：genomes / evaluations / activations / state；落 `actual_output` / `judge_reason`                             |
+| `store/`             | `.zephyr/evolution.db`：`genomes` / `runs` / `activation` / `hints` / `meta`；schema 与迁移在 `schema.rs`                            |
 | `cycle.rs`           | 证据 → 候选 → 回放 → 判定 → 自动生效的编排                                                                                           |
 | `registry.rs`        | 模型注册表（`ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS`）                                                                    |
 | `proposal.rs`        | LLM 基于失败证据提出带引用的规则；校验幻觉引用/长度/理由提及                                                                         |
 | `meta.rs`            | 元改进：默认/严格提案模板各跑一轮探针，按被接受候选质量决定是否激活                                                                  |
 | `../session/cost.rs` | `CostConfig`：上下文阈值 / 压缩 / 记忆 top_k / 工具结果压缩与硬截断，随 genome 注入 `Session.state`                                  |
-| `../execution.rs`    | `TokenBreakdown`：每次请求的 token 结构，随轨迹落库                                                                                  |
+| `../execution/`      | `TokenBreakdown`：每次请求的 token 结构，随轨迹落库                                                                                  |
 
 ```mermaid
 flowchart TD

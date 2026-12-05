@@ -43,7 +43,7 @@ flowchart TB
 
     subgraph CORE["共享内核"]
         CONV["conversation.rs<br/>事件模型"]
-        EXEC["execution.rs<br/>执行上下文"]
+        EXEC["execution/<br/>执行上下文"]
         OBS["observation.rs<br/>观测契约"]
         SESS["session/<br/>会话与审批"]
     end
@@ -261,7 +261,7 @@ flowchart LR
 ## 6. 新增模块的接入检查表
 
 1. **先定契约，再填实现**：跨层共享的类型放共享内核
-   （`conversation.rs` / `execution.rs` / `observation.rs` / `session/`）。
+   （`conversation.rs` / `execution/` / `observation.rs` / `session/`）。
 2. **检查装配顺序**：工具箱、观测器、A2A peer 必须早于 agent 树构造。
 3. **保持单向依赖**：下层不得 `use` 上层；`tests/layer_boundaries.rs` 会检查。
 4. **失败偏向可用**：可选能力初始化失败只 warning，不阻断主对话。

@@ -40,7 +40,7 @@
 > | 历史限制                                             | 现状                                                                                          |
 > | ---------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 > | 自动进化每轮消耗真实 token，没有单轮预算硬上限       | `ZEPHYR_EVOLUTION_MAX_TOKENS`，超限跳过候选并可见（`src/evolution/budget.rs`）                |
-> | 自动提升会直接热替换生效版本，用户看不见、无法否决   | `activation_audit` 审计账 + `/evolve-log`（`src/evolution/store.rs`）                         |
+> | 自动提升会直接热替换生效版本，用户看不见、无法否决   | `activation_audit` 审计账 + `/evolve-log`（`src/evolution/store/`）                         |
 > | 进化层没有遗忘机制：版本/提案只增不减                | 淘汰被明确证伪的进化规则，`evolved_hints` 记账 + 跨轮待淘汰清单（`src/evolution/forgetting.rs`）|
 > | 提案可见的用例与判分用例同源，过拟合不可区分         | `src/evolution/holdout.rs`：holdout 对提案者隐藏，仍参与判分；劣化即硬否决                    |
 > | 进化评估没有沙箱，危险工具全可用                     | `src/evolution/isolation.rs`：评估期工具白名单，从用例 `expected_tools` 推导                   |

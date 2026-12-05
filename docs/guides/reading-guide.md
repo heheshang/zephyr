@@ -41,7 +41,7 @@ flowchart LR
 | ---- | ---------------------- | ---------------------------------------------------------------- |
 | 6    | `src/conversation.rs`  | `AgentEvent` / `ContentItem` 三种内容如何组织历史                |
 | 7    | `src/session/model.rs` | `Session` 三块数据（events / state / pending_tool_calls）        |
-| 8    | `src/execution.rs`     | `ExecutionContext` 与 `Session` 的区别（前者是单次执行的临时态） |
+| 8    | `src/execution/`      | `ExecutionContext` 与 `Session` 的区别（前者是单次执行的临时态） |
 
 ### 阶段 ③ 单步流程：把工具与确认机制吃透
 
