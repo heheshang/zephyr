@@ -100,6 +100,11 @@ impl MetaCycle {
             llm_proposals: true,
             proposal_template: template.clone(),
             activate: false,
+            // 元探针**不提升**任何版本，所以既不是自动也不是人工提升。
+            auto_promote: false,
+            // 元探针要跑完整轮普通改进才能评估提案质量，
+            // 这里**不设预算上限**——它由元循环自己控制轮数。
+            max_tokens: None,
         };
         let outcome = cycle.run().await?;
 

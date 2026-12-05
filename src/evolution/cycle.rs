@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::agent::model::Agent;
 
 use super::{
+    budget::TokenBudget,
     candidate::{Candidate, Dimension, generate_candidates},
     case::EvolutionCase,
     experiment::{ExperimentConfig, evaluate_genome},
@@ -35,6 +36,19 @@ pub struct CandidateOutcome {
     pub decision: Decision,
 }
 
+/// 一次提升的审计信息。
+///
+/// 自动进化会**直接热替换**生效版本，用户通常看不见。
+/// 这份信息随提升一起落库，让「变了什么、为什么变」事后可查。
+#[derive(Clone, Debug)]
+pub struct PromotionAudit {
+    pub dimension: String,
+    pub rationale: String,
+    pub decision_reason: String,
+    pub quality_before: f64,
+    pub quality_after: f64,
+}
+
 /// 一次完整循环的结果。
 #[derive(Clone, Debug)]
 pub struct CycleOutcome {
@@ -45,6 +59,15 @@ pub struct CycleOutcome {
     pub generations_run: usize,
     /// 自动回滚到的父版本 id。
     pub rolled_back: Option<String>,
+    /// 本轮实际消耗的 token（含基线评估）。
+    pub tokens_spent: u64,
+    /// 单轮 token 上限；`None` 表示不限。
+    pub token_budget: Option<u64>,
+    /// 因预算触顶而**未评估**的候选数。
+    ///
+    /// 必须可见：用户要能区分「没有更好的候选」（已收敛）
+    /// 与「候选还没评估就被掐断了」（该给更多预算）。
+    pub candidates_skipped: usize,
 }
 
 #[derive(Clone)]
@@ -67,6 +90,18 @@ pub struct EvolutionCycle {
     pub proposal_template: Option<String>,
     /// 是否把最终结果激活到 `LiveTree`。元改进探针设为 `false`。
     pub activate: bool,
+    /// 本次提升是**自动**触发（后台进化）还是**人工**触发（`/evolve`）。
+    ///
+    /// 只影响审计账里的标记，不改变提升行为——
+    /// 「主厨品味仍是人类瓶颈」要求的不是「不许自动改」，
+    /// 而是「自动改了必须**可查、可否决**」。
+    pub auto_promote: bool,
+    /// 单轮 token 硬上限；`None` 表示不限。
+    ///
+    /// 结构上限（用例条数 / 重复次数 / 候选数 / 代数）管的是
+    /// 「跑多少条用例」，管不住花了多少 token——而进化循环自己
+    /// 就能把成本推上去（提示词变长、步数调大）。
+    pub max_tokens: Option<u64>,
 }
 
 impl EvolutionCycle {
@@ -96,6 +131,14 @@ impl EvolutionCycle {
         )
         .await?;
 
+        // 预算账本：基线评估同样花钱，所以从基线就开始记。
+        //
+        // 记账口径是「每次运行的 token 总数 × 试验次数」——
+        // `mean_total_tokens` 是**每次运行**的均值，
+        // 乘回 trials 才是这个基因组的真实花费。
+        let mut budget = TokenBudget::new(self.max_tokens);
+        budget.charge(total_tokens(&baseline_metrics, config.trials));
+
         // 自动回滚：当前生效版本相对父版本明显退化时，先回到父版本。
         if self.auto_rollback
             && let Some(store) = &self.store
@@ -111,6 +154,9 @@ impl EvolutionCycle {
                 promoted: None,
                 generations_run: 0,
                 rolled_back: Some(parent_id.clone()),
+                tokens_spent: budget.spent(),
+                token_budget: budget.limit(),
+                candidates_skipped: 0,
             });
         }
 
@@ -119,7 +165,10 @@ impl EvolutionCycle {
         let mut current_metrics = baseline_metrics;
         let mut outcomes = Vec::new();
         let mut promoted: Option<Genome> = None;
+        let mut promoted_audit: Option<PromotionAudit> = None;
         let mut generations_run = 0usize;
+        // 跨代累计：预算触顶后跳过的候选总数。
+        let mut candidates_skipped = 0usize;
 
         for _ in 0..self.max_generations.max(1) {
             let required_cases: Vec<String> = current_metrics
@@ -185,6 +234,23 @@ impl EvolutionCycle {
 
             let mut accepted: Vec<(Candidate, AggregateMetrics, Decision)> = Vec::new();
             for mut candidate in candidates {
+                // 预算触顶 → **跳过**这个候选，不再评估。
+                //
+                // 为什么是「跳过」而不是「报错」：预算超限**不是故障**，
+                // 是一个正常的停止条件。报错会让整轮进化消失，
+                // 用户只看到「没找到改进」。
+                //
+                // 已经评估完的候选**照常参与门槛判定**——
+                // 它们的证据是完整的，不该因为后面超了预算而作废。
+                if budget.exhausted() {
+                    candidates_skipped += 1;
+                    tracing::debug!(
+                        "skipping candidate '{}': token budget exhausted ({} spent)",
+                        candidate.genome.id,
+                        budget.spent()
+                    );
+                    continue;
+                }
                 // 评估用的 temperature 必须成为 genome 的一部分：
                 // 否则评估在 0、线上走网关默认，提升后的行为不可复现。
                 if let Some(temperature) = config.temperature_override {
@@ -215,6 +281,11 @@ impl EvolutionCycle {
                         continue;
                     }
                 };
+                // 这个候选评估完了，把花费记进账。
+                //
+                // 记账在**评估之后**——评估失败（`continue`）的候选不记账，
+                // 因为它没真的跑起来。
+                budget.charge(total_tokens(&metrics, config.trials));
                 let decision = decide_with_targets(
                     &current_metrics,
                     &metrics,
@@ -248,7 +319,16 @@ impl EvolutionCycle {
                 .iter()
                 .position(|(_, metrics, _)| std::ptr::eq(metrics, best_metric))
                 .unwrap_or(0);
-            let (candidate, metrics, _) = accepted.swap_remove(best_index);
+            let (candidate, metrics, decision) = accepted.swap_remove(best_index);
+            // 审计信息在**选中**这一刻抓取——此时还知道基线质量与判定理由。
+            // 提升后再抓就只剩「变了」，不知道「为什么变」。
+            promoted_audit = Some(PromotionAudit {
+                dimension: candidate.dimension.as_str().to_owned(),
+                rationale: candidate.rationale.clone(),
+                decision_reason: decision.reason().to_owned(),
+                quality_before: current_metrics.quality_score(),
+                quality_after: metrics.quality_score(),
+            });
             current_genome = candidate.genome.clone();
             current_metrics = metrics;
             promoted = Some(candidate.genome);
@@ -259,6 +339,25 @@ impl EvolutionCycle {
             && let Some(genome) = &promoted
         {
             self.live.activate(genome)?;
+            // 自动提升的审计落库。
+            //
+            // 记录**每一次**提升（自动与人工都记，`auto` 字段区分），
+            // 这样「现在跑的是哪个版本、为什么」永远能回答，
+            // 且发现变差时能精确退回出问题的那一次。
+            if let (Some(store), Some(audit)) = (&self.store, &promoted_audit) {
+                store.record_activation(&crate::evolution::store::ActivationAudit {
+                    generation: genome.generation,
+                    genome_id: genome.id.clone(),
+                    dimension: audit.dimension.clone(),
+                    rationale: audit.rationale.clone(),
+                    decision: "accept".to_owned(),
+                    decision_reason: audit.decision_reason.clone(),
+                    quality_before: audit.quality_before,
+                    quality_after: audit.quality_after,
+                    auto: self.auto_promote,
+                    activated_at: crate::evolution::store::now_iso8601(),
+                })?;
+            }
         }
 
         Ok(CycleOutcome {
@@ -267,8 +366,21 @@ impl EvolutionCycle {
             promoted,
             generations_run,
             rolled_back: None,
+            tokens_spent: budget.spent(),
+            token_budget: budget.limit(),
+            candidates_skipped,
         })
     }
+}
+
+/// 一个基因组在整批用例上的**总** token 花费。
+///
+/// `mean_total_tokens` 是**每次运行**的均值，乘回试验次数才是真实花费——
+/// 直接用均值记账会把成本算小 `trials` 倍。
+fn total_tokens(metrics: &AggregateMetrics, trials: usize) -> u64 {
+    metrics
+        .mean_total_tokens
+        .saturating_mul(trials.max(1) as u64)
 }
 
 #[cfg(test)]
@@ -280,5 +392,80 @@ mod tests {
         // 只验证前置条件；完整循环需要真实 LLM，不在单元测试里跑。
         let cases: Vec<EvolutionCase> = Vec::new();
         assert!(cases.is_empty());
+    }
+
+    fn metrics_with_tokens(mean_total_tokens: u64) -> AggregateMetrics {
+        AggregateMetrics {
+            genome_id: "g1".to_owned(),
+            trials: 3,
+            case_count: 1,
+            answer_accuracy: 1.0,
+            tool_accuracy: 1.0,
+            chain_score: 1.0,
+            pass_rate: 1.0,
+            pass_k_rate: 1.0,
+            regression_pass_k: 1.0,
+            latency_p50_ms: 10,
+            latency_p95_ms: 20,
+            mean_total_tokens,
+            mean_cost_usd: None,
+            token_breakdown: Default::default(),
+            per_case: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_token_cost_accounts_for_all_trials() {
+        // mean_total_tokens 是**每次运行**的均值，
+        // 直接记账会把成本算小 trials 倍——预算就形同虚设。
+        let metrics = metrics_with_tokens(1000);
+        assert_eq!(total_tokens(&metrics, 3), 3000);
+        assert_eq!(total_tokens(&metrics, 1), 1000);
+    }
+
+    #[test]
+    fn zero_trials_is_treated_as_one() {
+        // trials 至少是 1，否则乘 0 会把花费记成 0——
+        // 那等于预算永远不触发。
+        let metrics = metrics_with_tokens(1000);
+        assert_eq!(total_tokens(&metrics, 0), 1000);
+    }
+
+    #[test]
+    fn the_budget_stops_the_candidate_loop() {
+        // 预算触顶 → 跳过剩余候选，**不报错**。
+        //
+        // 报错会让整轮进化消失，用户只看到「没找到改进」；
+        // 而预算超限不是故障，是一个正常的停止条件。
+        let mut budget = TokenBudget::new(Some(1000));
+        assert!(budget.charge(600));
+        let mut skipped = 0usize;
+        for _ in 0..3 {
+            if budget.exhausted() {
+                skipped += 1;
+                continue;
+            }
+            budget.charge(600);
+        }
+        assert_eq!(skipped, 2, "触顶后剩余候选全部跳过");
+        assert!(budget.exhausted());
+    }
+
+    #[test]
+    fn an_exhausted_budget_skips_everything_but_keeps_finished_candidates() {
+        // 已评估完的候选**照常参与门槛判定**——
+        // 它们的证据是完整的，不该因为后面超了预算而作废。
+        let mut budget = TokenBudget::new(Some(1000));
+        let mut evaluated = Vec::new();
+        for index in 0..3u64 {
+            if budget.exhausted() {
+                break;
+            }
+            let metrics = metrics_with_tokens(600);
+            evaluated.push(index);
+            budget.charge(total_tokens(&metrics, 1));
+        }
+        assert_eq!(evaluated, vec![0, 1], "前两个评估完了，第三个没评估");
+        assert!(budget.exhausted());
     }
 }

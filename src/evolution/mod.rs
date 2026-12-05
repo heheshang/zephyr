@@ -34,6 +34,7 @@
 //!
 //! 引擎是 `src/eval/` 的上层消费者：只读取轨迹与用例，不自己埋点。
 
+pub mod budget;
 pub mod candidate;
 pub mod case;
 pub mod cycle;
@@ -48,6 +49,7 @@ pub mod proposal;
 pub mod registry;
 pub mod store;
 
+pub use budget::TokenBudget;
 pub use candidate::{Candidate, Dimension, generate_candidates};
 pub use case::{EvolutionCase, load_cases, load_default_cases};
 pub use cycle::{CandidateOutcome, CycleOutcome, EvolutionCycle};

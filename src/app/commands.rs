@@ -56,6 +56,7 @@ pub async fn handle_command(app: &mut App, input: &str) -> anyhow::Result<bool> 
         "/a2a" => print_a2a(app)?,
         "/eval" => print_eval(app),
         "/evolve" => evolve(app, parts.next()).await?,
+        "/evolve-log" => print_evolution_log(app, parts.next()),
         "/clear" => {
             print!("\x1b[2J\x1b[H");
             crate::app::render::flush()?;
@@ -246,6 +247,9 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         llm_proposals: crate::app::evolution_llm_proposals(),
         proposal_template: None,
         activate: true,
+        // `/evolve` 是**人工**触发的提升。
+        auto_promote: false,
+        max_tokens: crate::app::evolution_max_tokens(),
     };
 
     println!("== 进化循环开始 ==");
@@ -276,6 +280,18 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         "token 明细：{}",
         breakdown_text(&outcome.baseline.token_breakdown)
     );
+    // 本轮花费与预算。
+    //
+    // **必须可见**：用户要能区分「没有更好的候选」（已收敛）
+    // 与「候选还没评估就被预算掐断了」（该给更多预算）。
+    // 预算超限若静默，就成了「进化莫名其妙不动了」。
+    match outcome.token_budget {
+        Some(limit) => println!(
+            "本轮 token 用量：{} / 预算 {}（跳过 {} 个候选）",
+            outcome.tokens_spent, limit, outcome.candidates_skipped
+        ),
+        None => println!("本轮 token 用量：{}（未设预算）", outcome.tokens_spent),
+    }
     for candidate in &outcome.candidates {
         println!(
             "  [{}] g{} {} -> 质量 {:.3} / 回答 {:.3} / 工具 {:.3} / 链路 {:.3} / p95 {}ms / tokens {}: {} {}",
@@ -306,6 +322,52 @@ async fn evolve(app: &mut App, subcommand: Option<&str>) -> anyhow::Result<()> {
         None => println!("本轮没有候选通过门槛，保持当前版本。"),
     }
     Ok(())
+}
+
+/// 打印提升审计账。
+///
+/// # 为什么需要这个命令
+///
+/// 自动进化通过门槛后会**直接热替换**生效版本，后台路径只往 stderr
+/// 打一行——用户在 REPL 里看不见自己跑的是哪个版本、为什么换的。
+///
+/// 这不是「不许自动改」，而是「自动改了必须**可查、可否决**」。
+/// 这张账让「变了什么、依据是什么」随时可查，
+/// 且发现变差时能精确退回出问题的那一次（而不是靠记忆猜）。
+fn print_evolution_log(app: &App, limit_arg: Option<&str>) {
+    let Some(store) = &app.evolution_store else {
+        println!("进化仓库不可用，没有审计记录。");
+        return;
+    };
+    let limit = limit_arg
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(10)
+        .clamp(1, 100);
+    let audits = match store.list_activation_audit(limit) {
+        Ok(audits) => audits,
+        Err(error) => {
+            println!("读取审计记录失败：{error:#}");
+            return;
+        }
+    };
+    if audits.is_empty() {
+        println!("还没有提升记录。");
+        return;
+    }
+    println!("== 提升审计（最新的在前）==");
+    for audit in audits {
+        println!(
+            "g{} [{}] {} -> 质量 {:.3} -> {:.3}：{}",
+            audit.generation,
+            if audit.auto { "自动" } else { "人工" },
+            audit.dimension,
+            audit.quality_before,
+            audit.quality_after,
+            audit.decision_reason
+        );
+        println!("    理由：{}", audit.rationale);
+        println!("    genome：{} @ {}", audit.genome_id, audit.activated_at);
+    }
 }
 
 async fn run_meta_evolution(app: &mut App) -> anyhow::Result<()> {

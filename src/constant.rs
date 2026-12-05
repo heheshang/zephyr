@@ -297,6 +297,16 @@ pub const EVOLUTION_AUTO_ROLLBACK_ENV: &str = "ZEPHYR_EVOLUTION_AUTO_ROLLBACK";
 /// 是否让 LLM 基于失败证据生成额外提示词候选。
 pub const EVOLUTION_LLM_PROPOSALS_ENV: &str = "ZEPHYR_EVOLUTION_LLM_PROPOSALS";
 
+/// 单轮进化的 token 硬上限（0 或未设置 = 不限）。
+///
+/// 结构上限（用例条数 / 重复次数 / 候选数 / 代数）管的是「跑多少条用例」，
+/// 管不住「花了多少 token」——单条用例的 token 用量不是常数，
+/// 且进化循环自己就能把成本推上去（提示词变长、步数调大）。
+///
+/// 0 视为**不限**（与其它环境变量的「0 = 没配」惯例一致）；
+/// 但非零值一旦设了**必须真的生效**，不能因为「默认不限」而漏掉。
+pub const EVOLUTION_MAX_TOKENS_ENV: &str = "ZEPHYR_EVOLUTION_MAX_TOKENS";
+
 /// 回归用例文件（改进循环的证据来源之一）。
 ///
 /// 与 `eval/` 门禁读的是**同一份文件**——改进循环与 CI 门禁

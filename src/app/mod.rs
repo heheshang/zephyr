@@ -215,6 +215,14 @@ pub fn evolution_llm_proposals() -> bool {
     crate::env::env_flag(crate::constant::EVOLUTION_LLM_PROPOSALS_ENV, true)
 }
 
+/// 单轮进化的 token 硬上限（0 或未设置 = 不限）。
+///
+/// 0 视为**不限**（与其它环境变量「0 = 没配」的惯例一致）。
+pub fn evolution_max_tokens() -> Option<u64> {
+    let value = crate::env::env_usize(crate::constant::EVOLUTION_MAX_TOKENS_ENV, 0);
+    if value == 0 { None } else { Some(value as u64) }
+}
+
 impl App {
     /// 回合结束后按节奏触发一次后台进化。
     pub fn schedule_evolution_if_due(&mut self) {
@@ -247,6 +255,9 @@ impl App {
             llm_proposals: evolution_llm_proposals(),
             proposal_template: None,
             activate: true,
+            // 后台自动进化触发的提升 = **自动**。
+            auto_promote: true,
+            max_tokens: evolution_max_tokens(),
         };
 
         self.evolution_running.store(true, Ordering::SeqCst);

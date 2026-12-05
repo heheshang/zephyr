@@ -12,6 +12,28 @@ use super::{
     metrics::{CaseAggregate, RunMetrics},
 };
 
+/// 一次提升的审计记录。
+///
+/// 记录「谁、为什么、依据是什么」——让自动提升**可查**。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ActivationAudit {
+    pub generation: u64,
+    pub genome_id: String,
+    /// 触发提升的维度（prompt / model / tool-policy …）。
+    pub dimension: String,
+    /// 提案给出的理由。
+    pub rationale: String,
+    /// 门槛结论：accept / reject / needs_more_evidence。
+    pub decision: String,
+    /// 门槛给出的判定理由原文。
+    pub decision_reason: String,
+    pub quality_before: f64,
+    pub quality_after: f64,
+    /// `true` = 自动进化触发；`false` = 人工触发。
+    pub auto: bool,
+    pub activated_at: String,
+}
+
 pub struct EvolutionStore {
     conn: Mutex<Connection>,
 }
@@ -72,6 +94,31 @@ impl EvolutionStore {
                 genome_id       TEXT NOT NULL,
                 activated_at    TEXT NOT NULL
             );
+            -- 自动提升的**审计账**。
+            --
+            -- 为什么需要这张表：自动进化通过门槛后会**直接热替换**生效版本，
+            -- 用户在 REPL 里看不见（后台路径只往 stderr 打一行）。
+            -- 这与「主厨品味仍是人类瓶颈」的要求冲突——
+            -- 不是「不许自动改」，而是「自动改了必须**可查、可否决**」。
+            --
+            -- 没有这张表，自动提升就是**不可见的状态变更**：
+            -- 出问题时无法回答「是哪一轮、因为什么证据改的」，
+            -- 也没法在发现变差后**精确回滚**到出问题的那一次。
+            CREATE TABLE IF NOT EXISTS activation_audit (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                generation      INTEGER NOT NULL,
+                genome_id       TEXT NOT NULL,
+                dimension       TEXT NOT NULL,
+                rationale       TEXT NOT NULL,
+                decision        TEXT NOT NULL,   -- accept | reject | needs_more_evidence
+                decision_reason TEXT NOT NULL,
+                quality_before  REAL NOT NULL,
+                quality_after   REAL NOT NULL,
+                auto            INTEGER NOT NULL, -- 1 = 自动提升，0 = 人工触发
+                activated_at    TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_activation_audit_genome
+                ON activation_audit(genome_id);
             CREATE TABLE IF NOT EXISTS state (
                 key             TEXT PRIMARY KEY,
                 value           TEXT NOT NULL
@@ -196,6 +243,71 @@ impl EvolutionStore {
             params![genome.id],
         )?;
         Ok(())
+    }
+
+    /// 记一笔提升审计。
+    ///
+    /// 自动提升会**直接改变生效版本**，用户通常看不见。
+    /// 这张账让「变了什么、为什么变、依据是什么」事后可查，
+    /// 也让「变差了要退回哪一次」有明确答案。
+    pub fn record_activation(&self, audit: &ActivationAudit) -> anyhow::Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        conn.execute(
+            "INSERT INTO activation_audit
+                (generation, genome_id, dimension, rationale, decision,
+                 decision_reason, quality_before, quality_after, auto, activated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                audit.generation as i64,
+                audit.genome_id,
+                audit.dimension,
+                audit.rationale,
+                audit.decision,
+                audit.decision_reason,
+                audit.quality_before,
+                audit.quality_after,
+                i64::from(audit.auto),
+                audit.activated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 列出提升审计记录，最新的在前。
+    pub fn list_activation_audit(&self, limit: usize) -> anyhow::Result<Vec<ActivationAudit>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evolution store mutex poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT generation, genome_id, dimension, rationale, decision,
+                    decision_reason, quality_before, quality_after, auto, activated_at
+             FROM activation_audit
+             ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(ActivationAudit {
+                generation: row.get::<_, i64>(0)? as u64,
+                genome_id: row.get(1)?,
+                dimension: row.get(2)?,
+                rationale: row.get(3)?,
+                decision: row.get(4)?,
+                decision_reason: row.get(5)?,
+                quality_before: row.get(6)?,
+                quality_after: row.get(7)?,
+                auto: row.get::<_, i64>(8)? != 0,
+                activated_at: row.get(9)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// 最近一次提升审计记录。
+    pub fn last_activation_audit(&self) -> anyhow::Result<Option<ActivationAudit>> {
+        Ok(self.list_activation_audit(1)?.into_iter().next())
     }
 
     pub fn current_generation(&self) -> anyhow::Result<u64> {
@@ -441,6 +553,84 @@ mod tests {
             store.meta_active("proposal_template")?.as_deref(),
             Some("template-v1")
         );
+        Ok(())
+    }
+
+    fn audit(generation: u64, auto: bool) -> ActivationAudit {
+        ActivationAudit {
+            generation,
+            genome_id: format!("g{generation}"),
+            dimension: "prompt".to_owned(),
+            rationale: "把工具结果先总结再回答".to_owned(),
+            decision: "accept".to_owned(),
+            decision_reason: "质量 0.825 -> 0.925".to_owned(),
+            quality_before: 0.825,
+            quality_after: 0.925,
+            auto,
+            activated_at: now_iso8601(),
+        }
+    }
+
+    #[test]
+    fn an_activation_is_audited_with_its_evidence() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = EvolutionStore::open(dir.path().join("evolve.db").to_str().unwrap())?;
+        store.record_activation(&audit(1, true))?;
+
+        let audits = store.list_activation_audit(10)?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].generation, 1);
+        assert_eq!(audits[0].dimension, "prompt");
+        assert_eq!(audits[0].rationale, "把工具结果先总结再回答");
+        assert_eq!(audits[0].decision_reason, "质量 0.825 -> 0.925");
+        assert!((audits[0].quality_before - 0.825).abs() < 1e-9);
+        assert!((audits[0].quality_after - 0.925).abs() < 1e-9);
+        assert!(audits[0].auto, "后台自动提升必须标记为自动");
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_and_manual_promotions_are_distinguishable() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = EvolutionStore::open(dir.path().join("evolve.db").to_str().unwrap())?;
+        store.record_activation(&audit(1, true))?;
+        store.record_activation(&audit(2, false))?;
+
+        let audits = store.list_activation_audit(10)?;
+        assert_eq!(audits.len(), 2);
+        // 最新的在前。
+        assert_eq!(audits[0].generation, 2);
+        assert!(!audits[0].auto, "/evolve 是人工触发");
+        assert!(audits[1].auto, "后台进化是自动触发");
+        Ok(())
+    }
+
+    #[test]
+    fn the_audit_survives_reopening_the_store() -> anyhow::Result<()> {
+        // 审计账的意义在于「事后可查」——
+        // 进程重启后必须还在，否则查不到上一轮到底改了什么。
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("evolve.db");
+        {
+            let store = EvolutionStore::open(path.to_str().unwrap())?;
+            store.record_activation(&audit(7, true))?;
+        }
+        let store = EvolutionStore::open(path.to_str().unwrap())?;
+        let audits = store.list_activation_audit(10)?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].generation, 7);
+        assert!(audits[0].auto);
+        Ok(())
+    }
+
+    #[test]
+    fn the_last_activation_audit_is_the_most_recent_one() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = EvolutionStore::open(dir.path().join("evolve.db").to_str().unwrap())?;
+        assert!(store.last_activation_audit()?.is_none());
+        store.record_activation(&audit(1, true))?;
+        store.record_activation(&audit(5, true))?;
+        assert_eq!(store.last_activation_audit()?.unwrap().generation, 5);
         Ok(())
     }
 }
