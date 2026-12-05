@@ -57,6 +57,8 @@ AI Agent framework in Rust.
 | 六维进化基因组 | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路 | `src/evolution/genome.rs` |
 | 回放实验     | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标 | `src/evolution/experiment.rs`、`metrics.rs` |
 | 多目标门槛   | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar | `src/evolution/gate.rs` |
+| 提升审计     | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看 | `src/evolution/store.rs`、`src/app/commands.rs` |
+| 单轮预算     | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见** | `src/evolution/budget.rs` |
 | 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
 | 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
 | 进化持久化   | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段 | `src/evolution/store.rs` |
@@ -204,6 +206,7 @@ cargo run
 #   /evolve            查看当前基因组与最近评估
 #   /evolve run        立即跑一轮（证据 → 候选 → 回放 → 门槛 → 自动生效）
 #   /evolve rollback   回滚到上一代内容（生成新代数）
+#   /evolve-log        查看提升审计账（谁改的、为什么改、质量变化）
 
 # 本地 MCP Server（wikipedia）
 cargo run --bin wikipedia_mcp_server
@@ -1564,6 +1567,7 @@ cargo test --all-targets（跳过 3 个网络用例）
 | 12 | 一条用例从第 4 代起**永远过不了门槛** | 工具入参匹配从「完全相等」放宽为「覆盖」（结构化值仍严格相等） | 42 次连续失败（答案全对、工具全 0）→ 3 次通过；该用例不再锁死进化 |
 | 13 | 修复后的候选仍被门槛拒绝 | 无需修复——McNemar 样本量不足，**如实报 needs_more_evidence** | 最佳候选 15/18（基线 14/18），修复 1 条 / p=1.000，门槛诚实拒绝 |
 | 14 | 门槛只有两档，「变好了但证据不足」被误报成「没变好」 | 门槛补齐三档，与 `promotion_gate.py` 逐条对齐；加跨语言一致性守卫 | 「拒绝」拆成「拒绝 / 证据不足」两档；Rust 与 Python 对同一组输入结论一致（5 条 parity 测试） |
+| 15 | 进化循环离「真的自我进化」还差什么？没有外部基准 | 对照 2026 年 RSI 共识做差距分析；落地 P0（提升审计账）与成本分母（token 预算） | 新增 `activation_audit` + `/evolve-log`；`ZEPHYR_EVOLUTION_MAX_TOKENS` 预算；差距分析文档列出 8 条共识的逐条对照 |
 
 **第 12 轮：一条被措辞锁死的用例**。数据库里 42 条连续失败记录，每一条都长这样：
 
@@ -1668,6 +1672,101 @@ Python 侧（`eval/promotion_gate.py`）本来就是三档，**漂移的是 Rust
 > 这条守卫**确实会失败**——把 `NeedsMoreEvidence` 改回 `Reject`，
 > 正好两条覆盖该档的测试转红。不是摆设。
 
+**第 15 轮：对照 2026 年 RSI 共识做差距分析，并落地 P0**。
+
+第 14 轮之后停在一个问题上：**这个进化循环离「真的自我进化」还差什么？**
+仓库的设计文档 `docs/design/rsi-self-improvement.md` 是**照两篇综述写的**
+（阿里综述的五级标尺 + RSI 综述的状态继承判据），
+但没有回答「2026 年一线团队实际形成了什么共识」。
+
+于是对照 [《看懂 RSI：2026 年 AI 自我进化的 8 个主流共识》](https://mp.weixin.qq.com/s/T_Z1d-2vvl42JYvtbEnGdw)
+逐条比了一遍，结论写进 `docs/design/rsi-gap-vs-2026-consensus.md`：
+
+| # | 文章共识                                    | Zephyr 状态    | 严重度 |
+| - | ------------------------------------------- | -------------- | ------ |
+| 1 | 狭义 RSI 已发生，离奇点还远                  | ✅ 达成（L4）   | —      |
+| 2 | 五级阶梯，别把脚本重试当自进化               | ⚠️ **用的另一套阶梯** | 中  |
+| 3 | 冻结底座模型，先改外围 Harness              | ✅ 强项         | —      |
+| 4 | 实证演化取代数学证明                         | ⚠️ **缺沙箱**  | **高**  |
+| 5 | 天花板卡在「裁判」手里                       | ⚠️ **缺隐藏测试集** | **高** |
+| 6 | 只加记忆不裁剪会变蠢；只看提分不算账         | ❌ **两个都缺** | **高**  |
+| 7 | 执行可自动化，但「主厨品味」仍是人类瓶颈      | ❌ **违反**     | **最高** |
+| 8 | 内部高权限 Agent 的安全边界                 | ❌ **无**       | **高**  |
+
+**最严重的是第 7 条**。文章说「AI 是不知疲倦的帮厨，主厨还得是人」，
+而仓库的自动进化**不需要任何人工确认**就热替换生效版本：
+
+```rust
+// src/app/mod.rs —— 后台自动进化
+activate: true,      // → run() 末尾直接 self.live.activate(genome)?
+```
+
+后台路径只往 stderr 打一行 `evolution: activated generation N`——
+用户在 REPL 里**完全看不见**自己跑的是哪个版本、为什么换的。
+
+这违反了三处约定：文章第 7、8 条；仓库**自己的**设计文档
+（「`auto_promote` 默认 `false`，提升是人的决定」）；
+以及仓库既有约定（「改配置一律需重启生效」——热替换恰恰绕过了它）。
+
+**但不能简单改成「不许自动提升」**——门槛已经在守不越权的门：
+退化即拒、持平即拒、目标用例没改善即拒、McNemar 不显著即 `needs_more_evidence`。
+文章批评的不是「自动」，是「自动**且不可见**」。
+
+**所以做法是：自动提升保留，但每次提升都记账。**
+
+新增 `activation_audit` 表，记录维度 / 理由 / 门槛判定原文 / 质量前后 /
+自动还是人工；新增 `/evolve-log` 命令查看：
+
+```text
+== 提升审计（最新的在前）==
+g7 [自动] prompt -> 质量 0.825 -> 0.925：质量 0.825 -> 0.925，修复 6 / 退化 0
+    理由：把工具结果先总结再回答
+    genome：g7-prompt-... @ 2026-12-05T...
+```
+
+「变了什么、依据是什么」随时可查，发现变差能**精确退回**出问题的那一次，
+而不是靠记忆猜。
+
+**顺带补上第 6 条的「成本分母」**：单轮 token 硬上限
+（`ZEPHYR_EVOLUTION_MAX_TOKENS`，设计见 `docs/design/evolution-token-budget.md`）。
+
+结构上限（用例条数 / 重复次数 / 候选数 / 代数）管的是「跑多少条用例」，
+管不住「花了多少 token」——单条用例的 token 用量不是常数，
+且进化循环自己就能把成本推上去（提示词变长抬高每轮输入 token，
+`max_steps` 维度还能合法调大步数）。
+
+实测（`ZEPHYR_EVOLUTION_MAX_TOKENS=1000`）：
+
+```text
+本轮 token 用量：7896 / 预算 1000（跳过 5 个候选）
+```
+
+基线评估本身就超了（3948 × 2 trials = 7896），5 个候选全被跳过，
+且**可见**——用户能区分「没找到改进」（已收敛）与「预算掐断了」（该加预算）。
+超限是**跳过**而不是报错：超限不是故障，是正常的停止条件；
+报错会让整轮进化消失，用户只看到「没找到改进」。
+
+**剩下的差距**（按收益/风险排序，见差距分析文档）：
+
+| 优先级 | 动作                              | 对应文章条目 |
+| ------ | --------------------------------- | ------------ |
+| P1     | **进化层遗忘机制**（版本/提案淘汰）  | #6          |
+| P1     | **隐藏测试集**（提案可见集 ≠ 判分集） | #5          |
+| P2     | 进化评估沙箱                       | #4 #8       |
+| P2     | 成本与能力并列报告（默认单价表）    | #6          |
+| P3     | 并列记录两套五级阶梯               | #2          |
+
+其中 **P1 的遗忘机制**是最实质的缺口：仓库的**记忆层**有淘汰
+（`src/memory/strategy_store.rs`：TTL 90 天 + 上限 50 条），
+但**进化层完全没有**——`.zephyr/evolution.db` 的 `proposals` / `evaluations`
+只增不减，提示词版本一个一个叠上去，没有「这个版本试过了、没用、忘掉」的机制。
+
+这正是文章说的 Contextual Drag：进化每轮往提示词里加一条规则，
+加了几十轮之后提示词里堆着一堆「曾经试过但没用的补丁」，
+既拖慢推理（token 涨）又互相稀释（规则冲突）。
+**边际收益随代数静默递减**——用户看到的是「每轮质量涨一点」，
+看不到提示词在膨胀。
+
 **顺带一个发现**：`regression:structured-output` 的模型**幻觉了一次工具调用**——
 它没调 `search_knowledge`，而是直接把一段伪造的 `<tool_output name="search_knowledge">`
 写进回答里（内容里的 `retrieval_design.md` 在仓库里根本不存在）。
@@ -1736,13 +1835,16 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 | Judge 路由工具纠错 + 归属单一来源 | `5e9b68a` |
 | 工具入参匹配放宽为「覆盖」 | `4162f84` |
 | 门槛三档对齐 + 跨语言 parity 守卫 | `81f0b14` |
+| 格式化只作用于 Rust 文件 | `9bf04c5` |
+| 单轮 token 预算 + 提升审计账 | `0fd448c` |
 
 ```text
-cargo fmt --check                          通过
-cargo clippy --all-targets -D warnings     零警告
-cargo test --lib                          43 条 evolution 测试通过
-cargo test --test evolution_gate_parity    5 条跨语言一致性测试通过
-最终进化轮                                 12/12，capability 3/3
+make fmt-check                          通过（只查 .rs，不动 markdown）
+cargo clippy --all-targets -D warnings  零警告
+cargo test --lib                        75 条 evolution 测试通过
+cargo test --test evolution_gate_parity 6 条跨语言一致性测试通过
+cargo test                              460 条全部通过
+最终进化轮                               12/12，capability 3/3
 ```
 
 **取舍与边界**：
@@ -5649,6 +5751,8 @@ docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
 
 docs/design/                 设计决策（先说清取舍，再实施代码）
 ├── rsi-self-improvement.md  早期 RSI 设计（已被 src/evolution 取代）
+├── rsi-gap-vs-2026-consensus.md  对照 2026 年 RSI 共识的逐条差距分析
+├── evolution-token-budget.md      单轮 token 预算的设计取舍
 ├── eval-decoupling.md       采集层与评判层解耦
 ├── core-refactor.md         核心封装重构
 └── web3-agent-tauri.md      Tauri 2.0 控制台（设计草案，未实施）
@@ -6287,8 +6391,12 @@ cargo run --bin gaia               # GAIA 评测
 | 本地只有 JSONL 文本，没有 trace 索引与逐步事件步号                     | `LocalTraceStore` + `LiveObserver` + `step_markers`               |
 | 准确率只有 `evaluations` 表的两个裸数字，缺少逐轮逐用例的指标快照      | `metric_snapshots` 表 + 分项对比（只落库，不重算判定）            |
 | capability 仍有偶发波动：temperature=0 也不完全消除模型随机性          | 增加 trials / 更强规则，或引入可复现的模型采样参数                |
-| 自动进化每轮会消耗真实 token，没有单轮预算硬上限                       | 增加 `ZEPHYR_EVOLUTION_MAX_TOKENS` 预算并在超限时中止              |
-| 模型注册表未内置价格，成本参与门槛需要手工配置单价                     | 提供默认价格表或从网关账单拉取                                    |
+| 自动进化每轮会消耗真实 token，没有单轮预算硬上限                       | ✅ 已解决——`ZEPHYR_EVOLUTION_MAX_TOKENS`，超限跳过候选并可见（`src/evolution/budget.rs`） |
+| 自动提升会直接热替换生效版本，用户看不见、也无法否决                     | ✅ 已解决——`activation_audit` 审计账 + `/evolve-log` 命令（`src/evolution/store.rs`）   |
+| 进化层**没有遗忘机制**：版本/提案只增不减，提示词越叠越长                 | 加淘汰：无效版本清理、提示词规则去重、跨代状态收敛（Contextual Drag）                   |
+| 提案可见的用例与判分用的用例**同源**，过拟合与真变好不可区分               | 分离提案输入集与判分 holdout 集（reward hacking 防线）                                 |
+| 进化评估**没有沙箱**，评估期 `bash_tool` / `execute_python` / `delete_file` 全可用 | 进化期工具白名单 / 容器内评估（安全边界）                                    |
+| 模型注册表未内置价格，成本参与门槛需要手工配置单价                     | 提供默认价格表或从网关账单拉取；或用 token 预算替代（已部分解决）                      |
 | 热替换只覆盖 genome 中的维度；新增工具/agent 拓扑仍需重启              | 把工具注册表与拓扑也纳入可版本化配置                              |
 | 目标守卫目前只要求 capability 用例改善，exploratory 失败不驱动进化     | 按 tier/权重配置目标集合                                          |
 | 自动回滚只在样本口径一致且退化超过保守阈值时触发                       | 引入更稳定的监控样本与在线漂移检测                                |
