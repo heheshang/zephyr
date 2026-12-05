@@ -6,7 +6,7 @@
 //! 完全自动：门槛返回 `Accept` 时直接 `LiveTree::activate`。回滚通过
 //! `LiveTree::rollback`（或重新激活历史基因组）完成。
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crate::agent::model::Agent;
 
@@ -19,6 +19,7 @@ use super::{
     gate::{Decision, decide_holdout, decide_with_targets, should_rollback},
     genome::Genome,
     holdout::split_cases,
+    isolation,
     live::LiveTree,
     meta::PROPOSAL_TEMPLATE_TARGET,
     metrics::{AggregateMetrics, pareto_best},
@@ -124,6 +125,33 @@ pub struct EvolutionCycle {
 }
 
 impl EvolutionCycle {
+    /// 评估期允许使用的工具集合。
+    ///
+    /// 从用例的 `expected_tools` 推导 + 保留控制流工具。
+    /// 推导不出来时退回「非危险工具」兜底。
+    ///
+    /// 见 [`super::isolation`] 与 `docs/design/evolution-isolation.md`。
+    pub fn allowed_tools(&self) -> BTreeSet<String> {
+        let derived = isolation::allowed_tools(&self.cases);
+        if !derived.is_empty() {
+            return derived;
+        }
+        // 兜底：保留全部非危险工具。
+        // 拿不到基线的完整工具清单时，退回「控制流工具 + 只读常用工具」——
+        // 至少 agent 还能用计算器和检索，否则评估完全失能。
+        let mut fallback = derived;
+        for tool in [
+            "calculator",
+            "search_knowledge",
+            "web_search",
+            "memory_search",
+            "add_knowledge",
+        ] {
+            fallback.insert(tool.to_owned());
+        }
+        fallback
+    }
+
     /// 跑一轮进化：先做自动回滚检查，再进行最多 `max_generations` 代搜索。
     pub async fn run(&self) -> anyhow::Result<CycleOutcome> {
         if self.cases.is_empty() {
@@ -149,6 +177,14 @@ impl EvolutionCycle {
                 config.model_prices.insert(spec.id.clone(), (input, output));
             }
         }
+
+        // 评估隔离：白名单从**全部**用例推导（含 holdout——
+        // holdout 也要参与评估，工具必须一样，否则指标不可比）。
+        //
+        // 推导不出来（用例集为空或都没有 expected_tools）时退回
+        // 「非危险工具」兜底——宁可多给几个只读工具，
+        // 也不能让评估失去意义。
+        config.tool_allowlist = Some(self.allowed_tools());
 
         let baseline_metrics = evaluate_genome(
             &base_genome,

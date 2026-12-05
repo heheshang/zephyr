@@ -508,6 +508,45 @@ fn print_evolution_status(app: &App) -> anyhow::Result<()> {
         println!("  token 明细：{}", breakdown_text(&metrics.token_breakdown));
     }
 
+    print_evolution_isolation();
+
     println!("  用 `/evolve run` 跑一轮：证据 → 候选 → 回放 → 门槛 → 自动生效。");
     Ok(())
+}
+
+/// 打印评估隔离状态。
+///
+/// **必须可见**——用户要能确认「这次进化没有在我的机器上乱跑东西」。
+/// 静悄悄的隔离一旦失效，没人知道。
+fn print_evolution_isolation() {
+    let cases = match crate::evolution::load_default_cases() {
+        Ok(cases) => cases,
+        Err(error) => {
+            println!("  评估隔离：用例加载失败（{error}），本轮退回「非危险工具」兜底。");
+            return;
+        }
+    };
+
+    let allowlist = crate::evolution::allowed_tools(&cases);
+    if allowlist.is_empty() {
+        println!("  评估隔离：用例未声明期望工具，本轮退回「非危险工具」兜底。");
+        println!(
+            "           危险工具（{}）已隔离。",
+            crate::evolution::DANGEROUS_TOOLS.join("、")
+        );
+        return;
+    }
+
+    println!(
+        "  评估隔离：仅 {} 个工具可用（白名单），危险工具已隔离。",
+        allowlist.len()
+    );
+    println!(
+        "           可用：{}",
+        allowlist.iter().cloned().collect::<Vec<_>>().join("、")
+    );
+    println!(
+        "           已隔离：{}",
+        crate::evolution::DANGEROUS_TOOLS.join("、")
+    );
 }

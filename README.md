@@ -60,6 +60,7 @@ AI Agent framework in Rust.
 | 提升审计     | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看 | `src/evolution/store.rs`、`src/app/commands.rs` |
 | 遗忘机制     | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界 | `src/evolution/forgetting.rs` |
 | 隐藏测试集   | 提案者看不到 holdout 的失败证据；holdout 仍参与判分；劣化即硬否决 | `src/evolution/holdout.rs` |
+| 评估隔离     | 评估期工具**白名单**；危险工具（删文件/跑代码/传文件）不在工具箱里；`/evolve` 可见 | `src/evolution/isolation.rs` |
 | 单轮预算     | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见** | `src/evolution/budget.rs` |
 | 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
 | 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
@@ -1689,11 +1690,11 @@ Python 侧（`eval/promotion_gate.py`）本来就是三档，**漂移的是 Rust
 | 1 | 狭义 RSI 已发生，离奇点还远                  | ✅ 达成（L4）   | —      |
 | 2 | 五级阶梯，别把脚本重试当自进化               | ⚠️ **用的另一套阶梯** | 中  |
 | 3 | 冻结底座模型，先改外围 Harness              | ✅ 强项         | —      |
-| 4 | 实证演化取代数学证明                         | ⚠️ **缺沙箱**  | **高**  |
-| 5 | 天花板卡在「裁判」手里                       | ⚠️ **缺隐藏测试集** | **高** |
-| 6 | 只加记忆不裁剪会变蠢；只看提分不算账         | ❌ **两个都缺** | **高**  |
-| 7 | 执行可自动化，但「主厨品味」仍是人类瓶颈      | ❌ **违反**     | **最高** |
-| 8 | 内部高权限 Agent 的安全边界                 | ❌ **无**       | **高**  |
+| 4 | 实证演化取代数学证明                         | ✅ **已补齐**（隔离沙箱） | — |
+| 5 | 天花板卡在「裁判」手里                       | ✅ **已补齐**（隐藏测试集） | — |
+| 6 | 只加记忆不裁剪会变蠢；只看提分不算账         | ✅ **已补齐**（遗忘 + 预算） | — |
+| 7 | 执行可自动化，但「主厨品味」仍是人类瓶颈      | ✅ **已修正**（可审计可回滚） | — |
+| 8 | 内部高权限 Agent 的安全边界                 | ✅ **已补齐**（工具白名单） | — |
 
 **最严重的是第 7 条**。文章说「AI 是不知疲倦的帮厨，主厨还得是人」，
 而仓库的自动进化**不需要任何人工确认**就热替换生效版本：
@@ -1754,7 +1755,7 @@ g7 [自动] prompt -> 质量 0.825 -> 0.925：质量 0.825 -> 0.925，修复 6 /
 | ------ | --------------------------------- | ------------ |
 | P1     | ~~**进化层遗忘机制**~~ ✅ 已完成   | #6          |
 | P1     | ~~**隐藏测试集**~~ ✅ 已完成       | #5          |
-| P2     | 进化评估沙箱                       | #4 #8       |
+| P2     | ~~**进化评估沙箱**~~ ✅ 已完成（工具白名单） | #4 #8 |
 | P2     | 成本与能力并列报告（默认单价表）    | #6          |
 | P3     | 并列记录两套五级阶梯               | #2          |
 | P3     | 进化课程排序（按失败率排学习数据）  | #2          |
@@ -1957,6 +1958,62 @@ cargo test                              496 条全部通过
 - 模型替换依赖 `ZEPHYR_MODEL_REGISTRY` 提供单价；未配置时成本为 `null`。
 - 自动进化每 N 回合触发一次，回放会消耗真实 token；`ZEPHYR_EVOLUTION_TRIALS / MAX_CASES / MAX_CANDIDATES / EVERY_TURNS` 可控制成本。
 - 只热替换 genome 覆盖的维度（提示词、模型、步数、token、温度、工具集、链路）；新增工具/agent 拓扑仍需重启。
+
+---
+
+**第 16 轮：补上进化评估的隔离边界**（文章第 4、8 条）。
+
+原状是**黑名单**（`blocked_tools` 默认只挡 `add_knowledge`）——
+评估期 agent 的工具箱里照样挂着 `bash_tool` / `execute_python` /
+`delete_file` / `upload_file`。一次「进化」= 一次不受限的代码执行。
+
+第一反应是「把评估搬进 Podman 容器」。**但那是错的**：
+
+```text
+评估用例实际用到的工具：calculator / search_knowledge / reflection
+                          └── 没有一条需要跑代码、删文件或上传文件
+```
+
+危险工具之所以在评估期可用，只是因为「agent 有这个工具箱」——
+它们是**被顺带挂上去的**，不是被**需要的**。
+
+而危险工具真正的风险是**对外部状态的副作用**：
+`delete_file` 删的是宿主工作区的真实文件，`upload_file` 读的是宿主任意文件。
+**容器化解决不了这两个**——文件工具走的是宿主路径。
+
+所以正确的解法不是「在笼子里跑危险工具」，而是「**不给它危险工具**」：
+副作用**物理上不可能发生**，复杂度几乎为零（`enabled_tools` 是既有机制）。
+
+白名单**从用例自己推导**（`expected_tools` ∪ 控制流工具），加新用例不用改代码：
+
+```text
+用例 c1.expected_tools = ["calculator"]
+用例 c2.expected_tools = ["search_knowledge"]
+  ↓
+白名单 = {calculator, search_knowledge}
+       ∪ {transfer_to_agent, reflection, final_answer}   ← 控制流工具
+  ↓
+评估期工具箱：只剩这 5 个
+```
+
+三条硬约束（`Genome::apply_isolation`）：
+
+1. **只留工具箱里真有的工具**——白名单里的 `reflection` 如果这个 agent 没有，
+   留着会让 `validate` 报 "enables unknown tool"；
+2. **受保护工具必须留下**（`transfer_to_agent` / `final_answer`）——
+   隔离也不能禁它们，否则 `validate` 报 "cannot disable protected tool"；
+3. **工具箱为空时不做限制**——保留「未限制」，
+   否则 agent 连工具都没有，评估直接失能。
+
+`/evolve` **显示**隔离状态——静悄悄的隔离一旦失效没人知道：
+
+```text
+评估隔离：仅 5 个工具可用（白名单），危险工具已隔离。
+         可用：calculator、final_answer、reflection、search_knowledge、transfer_to_agent
+         已隔离：delete_file、bash_tool、execute_python、upload_file
+```
+
+设计文档：[`docs/design/evolution-isolation.md`](docs/design/evolution-isolation.md)。
 
 ---
 

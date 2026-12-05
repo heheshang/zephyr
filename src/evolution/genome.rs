@@ -176,6 +176,96 @@ impl Genome {
         derive_tree_with(baseline, &self.overrides(), session_manager)
     }
 
+    /// 把**评估隔离**规则应用到本基因组的每个 agent。
+    ///
+    /// 只改基因数据，不派生树——`apply_isolation` 在此之上做校验与派生。
+    ///
+    /// `enabled_tools` 是 `Option<BTreeSet>`：
+    /// - `None` = 未限制（工具箱里的全部工具）
+    /// - `Some(集)` = 白名单
+    ///
+    /// 两种情况语义不同，都要处理：
+    /// - 基因组已有限制：取交集（既保留进化策略的禁用，也加上隔离）
+    /// - 基因组没有限制：直接用隔离白名单——
+    ///   这里若写成「None → 空集」，agent 一个工具都没有，评估直接失能。
+    ///
+    /// # 三条硬约束
+    ///
+    /// 1. **只留工具箱里真有的工具**——白名单里的 `reflection` 如果这个
+    ///    agent 的工具箱里没有，留着会让 `validate` 报
+    ///    "enables unknown tool"。
+    /// 2. **受保护工具必须留下**（`PROTECTED_TOOLS`）——
+    ///    `transfer_to_agent` / `final_answer` 不允许被禁用，
+    ///    隔离也不能禁（否则 `validate` 报 "cannot disable protected tool"）。
+    /// 3. **工具箱里一个工具都没有时不做限制**——保留 `None`
+    ///    （= 未限制），否则 agent 连工具都没有，评估直接失能。
+    pub fn apply_isolation_to_genes(
+        &mut self,
+        baseline: &Arc<Agent>,
+        allowlist: &BTreeSet<String>,
+    ) {
+        let mut toolboxes: HashMap<String, BTreeSet<String>> = HashMap::new();
+        collect_toolboxes(baseline, &mut toolboxes);
+
+        for (name, gene) in self.agents.iter_mut() {
+            let available = toolboxes.get(name).cloned().unwrap_or_default();
+
+            // 工具箱里没有工具 → 保持「未限制」。
+            // 这通常是子 agent 的工具箱本来就空（工具都在根节点上）。
+            if available.is_empty() {
+                continue;
+            }
+
+            // 白名单 ∩ 工具箱实际内容 ∪ 受保护工具。
+            let mut allowed: BTreeSet<String> = available
+                .iter()
+                .filter(|tool| allowlist.contains(*tool))
+                .cloned()
+                .collect();
+            for tool in PROTECTED_TOOLS {
+                if available.contains(*tool) {
+                    allowed.insert((*tool).to_owned());
+                }
+            }
+
+            // 基因组已有的限制与隔离求交集——进化策略的禁用要保留。
+            if let Some(existing) = &gene.enabled_tools {
+                allowed.retain(|tool| existing.contains(tool));
+                // 受保护工具不受进化策略影响，隔离也不能删。
+                for tool in PROTECTED_TOOLS {
+                    if available.contains(*tool) {
+                        allowed.insert((*tool).to_owned());
+                    }
+                }
+            }
+
+            gene.enabled_tools = Some(allowed);
+
+            // 工具链同理：链上出现白名单外的工具，
+            // 意味着「模型被要求调用一个它没有的工具」。
+            gene.tool_chain.retain(|tool| allowlist.contains(tool));
+        }
+    }
+
+    /// 应用**评估隔离**：工具箱只剩白名单里的工具。
+    ///
+    /// 危险工具（删文件 / 跑代码 / 传文件）根本不在工具箱里——
+    /// 模型看不到也就不会调，副作用物理上不可能发生。
+    ///
+    /// 与 [`crate::evolution::isolation`] 的白名单配合使用，
+    /// 见 `docs/design/evolution-isolation.md`。
+    pub fn apply_isolation(
+        &self,
+        baseline: &Arc<Agent>,
+        allowlist: &BTreeSet<String>,
+        session_manager: Option<Arc<dyn SessionManager>>,
+    ) -> anyhow::Result<Arc<Agent>> {
+        let mut isolated = self.clone();
+        isolated.apply_isolation_to_genes(baseline, allowlist);
+        isolated.validate(baseline)?;
+        isolated.apply(baseline, session_manager)
+    }
+
     /// 校验基因组是否可安全应用。
     pub fn validate(&self, baseline: &Arc<Agent>) -> anyhow::Result<()> {
         let mut baseline_agents = BTreeMap::new();

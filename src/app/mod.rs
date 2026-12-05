@@ -190,6 +190,9 @@ pub fn evolution_experiment_config(model: &str) -> crate::evolution::ExperimentC
         max_cases: Some(crate::env::env_usize(crate::constant::EVOLUTION_MAX_CASES_ENV, 6).max(2)),
         capture_outcome: true,
         blocked_tools: vec!["add_knowledge".to_owned()],
+        // 白名单由 `EvolutionCycle` 按用例推导后填入——
+        // 这里构造时还没有用例集，填 `None` 走黑名单路径。
+        tool_allowlist: None,
         model_prices: HashMap::new(),
         temperature_override: Some(temperature),
     }
