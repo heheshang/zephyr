@@ -89,8 +89,19 @@
   - **CI 门禁回写**：`zephyr-improve write-back <report.json> <proposal-id>` 把 CI 判定转成 `EvaluationRecord` 写进 `evaluations`，让改进历史与 CI 历史**对得上账**。三档口径与 promotion 门槛一致（全过 `accept` / 有失败 `reject` / pass^k 样本不足 `needs_more_evidence`）。Makefile 目标 `make eval-writeback REPORT=... PROPOSAL=...`。
   - ⚠️ **`eval/test_deepeval_gate.py` 的 `--json` 输出必须只有 JSON**——之前有三条 print 混进 stdout（"已加载 N 条回归用例"、"跳过不存在的用例文件"、"门禁通过。"），导致 `json.load` 根本解析不了，CI 回写注定失败。提示信息一律走 **stderr**；"没有轨迹"那条路径改为输出**合法的空报告 JSON**。有集成测试 `the_gate_json_output_is_machine_parseable` 锁定 stdout 纯净性。
   - ⚠️ **通过率必须从 `metric.passed` 算，不是从 `case.success` 算**：`success` 是采集层记录的**事实**，指标才是门禁断言的**判定结果**；回归用例里 `success` 常为空（记录"期望"而非"实际"）。实测 22 条用例 `success=true` 仅 18 条但**无一条指标失败**——按 `success` 算得 0.82，按指标算是 1.00，后者才对。**没有指标的用例不算失败**（与门禁 `any(not metric.passed ...)` 在空列表为假的逻辑一致）。
-- **重规划控制流**（`src/execution.rs` + `src/agent/runtime/act.rs` + `src/agent/runtime.rs`，`tests/replan_control_flow.rs`）：
-  - `ReflectionTool` 的 `need_replan` 以前被解析出来却**无人消费**——reflection 是装饰性工具。现在它有**控制流后果**。
+- **进化层的安全边界、成本与课程**（`src/evolution/`，第 18~20 轮，`docs/design/evolution-isolation.md` / `evolution-pricing.md` / `evolution-curriculum.md`）：
+  - **评估隔离用工具白名单，不用容器沙箱**：全部评估用例只用到 `calculator` / `search_knowledge` / `reflection`——**没有一条需要跑代码、删文件或上传文件**。危险工具之所以在评估期可用，只是因为"agent 有这个工具箱"，它们是**被顺带挂上去的**，不是被**需要的**。而危险工具真正的风险是**对外部状态的副作用**（`delete_file` 删宿主工作区真实文件、`upload_file` 读宿主任意文件）——**容器化解决不了**，文件工具走宿主路径。所以正确解法是"不给它危险工具"：副作用**物理上不可能发生**。
+  - 白名单**从用例自己推导**（`expected_tools` ∪ 控制流工具），加新用例不用改代码；`Genome::apply_isolation_to_genes` 有三条硬约束：**只留工具箱里真有的工具**（否则 `validate` 报 "enables unknown tool"）、**受保护工具必须留下**（否则报 "cannot disable protected tool"）、**工具箱为空时不做限制**（否则评估失能）。**推导不出来时退回"非危险工具"兜底**——宁可多给几个只读工具。
+  - **隔离必须可见**：`/evolve` 显示白名单与已隔离工具。静悄悄的隔离一旦失效没人知道。
+  - **成本维度默认可用**（`src/evolution/pricing.rs`）：原约定"不内置价格表"的意图是"**臆造**的价格比没有价格更坏"，但"不内置**无法核实**的价格"≠"不内置**任何**价格"——百炼托管模型的公开定价是**事实**，只是会漂移。内置默认价只覆盖仓库实际在用的模型（`qwen-plus` / `qwen-max` / `text-embedding-v3`），**每条带 `source`（公开定价页链接）与 `as_of`（生效月份）**。三级优先级：内置默认价 < 模型注册表 < 环境变量；**内置表未命中 → 成本仍是 `None`，不编数字**。
+  - 内置表是**人民币**（与百炼计价单位一致），对外一律**美元**，换算走 `ZEPHYR_CNY_USD_RATE`（默认 `0.14`，**显式可配**——汇率同样是会漂移的事实）。**成本不进门槛指标**——它不是能力，只能做硬约束；**两个量纲不能求平均**。
+  - **课程排序**（`src/evolution/curriculum.rs`）：用例选择从 `max_cases` **纯位置截断**（`&cases[..min(limit)]`）改成**按课程排序取前 N 条**。排序键与 CI 侧 `eval/case_tiers.py::order_curriculum` **逐项一致**（阻塞 → tier → 失败率降序 → `case_id` 兜底）——两处口径不一致，CI 与进化就会对"先跑哪条"有不同答案，而 CI 的失败不可复现就等于没有门禁。
+  - ⚠️ **tier 必须排在失败率之前**：tier 是**定性**重要性，失败率是**定量**容易挂，**定量不该压过定性**。回归用例哪怕从没挂过，也该先于能力用例跑。这条最初在 CI 侧写反了，是 `test_the_curriculum_puts_blocking_cases_first` 抓出来的。
+  - 失败率用 **`1 - pass_k`** 而非 `1 - pass_at_1`——"k 次里失败过一次"对用户就是"时好时坏"，那是真正的不稳定。
+  - ⚠️ **没有评估记录的用例不算失败**（`failing_cases` 与 `order_curriculum` 口径必须一致：都按 `0.0` 处理）——它没被评估过，没有证据说它坏。
+  - **排序只排一次**：两处各排一次会得出不同结果（提案看"先修哪条"，评估看"先测哪条"），不一致时指标与证据对不上。`ExperimentConfig::case_order` 传给评估侧。
+  - ⚠️ **holdout 绝不因排序被挤出评估集**——那样"隐藏测试集"就名存虚亡了。
+- **重规划控制流**（`src/execution.rs` + `src/agent/runtime/act.rs` + `src/agent/runtime.rs`，`tests/replan_control_flow.rs`）：  - `ReflectionTool` 的 `need_replan` 以前被解析出来却**无人消费**——reflection 是装饰性工具。现在它有**控制流后果**。
   - 沿用 `transfer_to_agent` 的既有模式：**工具表达意图，运行时落实意图**。`Tool::execute` 收到的是 `&ExecutionContext`（只读），所以状态修改集中到 `runtime/act.rs` 的 `act_reflection()`。
   - `ExecutionContext` 新增 `replan_requested` / `replan_count` / `request_replan()` / `replan()`；工具名常量为 `REFLECTION_TOOL_NAME`（会出现在控制流判断里，不能散成字面量）。
   - **重规划 = 清空 assistant/tool 轨迹，但保留 `role == "user"` 的原始请求**。留着旧轨迹模型只会在旧思路上打补丁——那是修订不是重规划；但用户请求是任务定义，丢掉就变成"重新编一个任务"。
