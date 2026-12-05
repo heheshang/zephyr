@@ -1,161 +1,105 @@
 # AGENTS.md
 
-## Learned User Preferences
+## 工作方式
 
-- 使用简体中文进行提问和交流，回复也应使用简体中文。
-- 常要求为具体源码文件添加详细的中文代码注释，并在合适处补充模块职责说明与 ASCII 流程图；此类任务应保持纯注释增量，不要改动既有代码逻辑。
-- 需求描述往往简短且口语化，期望参照仓库现有代码设计与分层习惯自行补全实现。
-- 期望模型名、端点等易漂移配置集中在 `src/constant.rs` 等常量处管理，不要在业务代码里硬编码字符串。
-- 倾向用 git tag 记录阶段性学习/迭代进度，tag 名称采用 `epNN` 或 `NN-主题` 形式。
-- 接受并期望较大的结构性改动（如按参照仓库结构整体覆盖代码树），只要有明确参照来源和验证结果。
-- 期望 README 持续补充架构图、代码流程图、调用流程图、脑图等可视化说明，以加深对代码的理解。
-- 期望「技术演进流程」章节有理有据、清晰明了，每阶段给出对应实现细节与可核对的提交信息。
-- 习惯分阶段推进并要求每轮给出可验证结论（测试通过数、clippy 零警告、实际运行验证）。
-- 倾向于把过大的单文件拆成子模块目录（如 `src/a2a/card/`、`src/a2a/task_store/`），并保持 import 集中在文件顶部。
-- 期望整体通读代码后做「减法」式重构：删除死代码与重复实现、修复被绕过的字段，遵循简洁代码之道，而非堆叠新抽象。
-- 偏好先在 `docs/design/` 写清设计决策与取舍，再按设计文档实施代码改造。
-- 认可「一个字段一个方法」的封装风格，但要求**不新增徒增间接的别名层**——只有字段的方法等于 `Option::is_some()` 的别名，应直接用标准库方法；只有真正需要组合判断（如 `a2a_auth && a2a_addr.is_some()`）时才值得收进类型。
-- 实现新功能前**先提交当前代码，再单独开一个分支**做实现（不要在已有未提交改动的工作区上叠加新特性）。
+- 简体中文交流与回复；需求常简短口语化，按现有分层自行补全。
+- 先通读再「减法」重构：删死代码与重复、修被绕过的字段；不堆新抽象。
+- 分阶段推进，每轮给可验证结论（测试数 / clippy 零警告 / 实际运行）。
+- 新功能前先提交当前代码，再单独开分支。
+- 阶段性进度用 `epNN` / `NN-主题` tag；结构性大改须有参照来源与验证。
+- 新需求先写 RFC（`docs/rfcs/`），实现后沉淀到 `docs/design/`。
+- 文档持续补架构 / 流程 / 时序 / 节点流转图；演进章节给可核对提交。
 
-## Learned Workspace Facts
+## 编码规范
 
-- Rust 项目，crate 名为 `zephyr`，edition 2024；`Cargo.toml` 中 `default-run = "zephyr"`，主入口 `src/main.rs`，另有 `src/bin/gaia.rs`。
-- LLM 走百炼（DashScope）OpenAI 兼容网关，`.env` 中 `OPENAI_BASE_URL` 指向 `cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1`，另有 `OPENAI_API_KEY`、`HF_TOKEN`、`TAVILY_API_KEY`；该网关只接受不带厂商前缀的模型名（`qwen-plus`/`qwen-max`/`qwen-turbo`/`qwen-vl-max`/`qwen-plus-latest`，embedding 用 `text-embedding-v3`），`provider/model` 形式会返回 `Model not exist` 或 404。embedding 接口单批请求条目不得超过 10 条（`EMBEDDING_BATCH_SIZE = 10` 定义在 `src/search/embedding.rs`，`embed_texts()` 内部已自动分批）。
-- 启动时通过 `dotenv::dotenv()` 加载 `.env`（embedding、向量检索模块内部也会自行加载）；布尔型开关统一走 `src/env.rs` 的 `env_flag()` 解析，env 名常量集中在 `src/constant.rs`。
-- 目录结构：共享内核为 `src/conversation.rs`（事件模型）、`src/execution.rs`（执行上下文/终态/观测上下文载体）、`src/observation.rs`（观测契约）、`src/session`（会话与工具审批）；能力层为 `src/tool`、`src/llm`、`src/eval`、`src/search`、`src/memory`、`src/knowledge`、`src/planning`、`src/sandbox`；编排层为 `src/agent/{callback,runtime}/*`、`src/improve`、`src/a2a`、`src/multi_agent`、`src/gaia`；应用层为 `src/app`（终端组装，`main.rs` 只管进程生命周期）。分层规则见 `src/lib.rs` 模块文档；设计决策文档在 `docs/design/`。
-- git remote：`origin` 为 `heheshang/zephyr`；里程碑 tag 以 `epNN` 形式命名。
-- 本仓库的里程碑 tag（`ep04`~`ep19`、`interactive-terminal`、`refactor-after-ep10`、`refactor-simplify-core`）**指向本项目自己的提交**——本地 `main` 是重写过的孤儿历史（根提交 `21a73df`）。tag 与阶段总览表的映射关系记录在 `docs/guides/evolution/README.md`。
-- 记忆持久化使用 SQLite（`rusqlite` bundled）。主程序用 `.zephyr/memory.db` 与 `.zephyr/knowledge.db`（启动时 `create_dir_all`，**不清空**，数据跨会话保留）；`examples/memory_demo.rs` 仍用 `memory_test.db` 并在启动时清空以保证结果可复现。记忆注入顺序为先 `MemoryInjectionCallback` 再 `ContextOptimizer`（后者按 token 阈值触发上下文压缩）。
-- 会话与 A2A 任务同样持久化：`SqliteSessionManager`（`.zephyr/sessions.db`）与 `SqliteTaskStore`（`.zephyr/a2a_tasks.db`）分别是 `build_app` / `start_server` 的默认实现；打开失败只 warning 并回退内存实现。`Session` / `PendingToolCall` / `AgentEvent` 都实现了 serde，存储层直接序列化 JSON；损坏数据返回错误而不是静默当空会话。
-- LLM 可靠性统一走 `src/llm/retry.rs`：超时 `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS`（默认 120）、最大尝试 `ZEPHYR_LLM_MAX_ATTEMPTS`（默认 3），只对网络错误 / 429 / 5xx 退避重试。主循环 `think` 支持 SSE 流式（`ExecutionContext.token_sink`）；流式在**未吐字前**失败会自动回退到一次性请求，已吐字后失败则直接报错（避免终端重复文本）。终端默认流式（`ZEPHYR_STREAMING=1`），流式直接打印增量、不做 Markdown 后处理；需要 termimad 完整渲染时设 `ZEPHYR_STREAMING=0`。
-- `src/constant.rs` 内的模型常量被下游（如 `TaskMemoryManager` 的 embedding 模型）直接引用，修改时需同步确认调用点。
-- `src/knowledge/` 是完整的检索链路：SQLite 落库 + sqlite-vec `vec0` 向量索引（近似最近邻，约 O(log N)）+ FTS5 BM25 关键词召回 + RRF 融合排序；`sqlite3_auto_extension` 是进程级钩子，必须在 `Connection::open` **之前**注册，否则报 `no such module: vec0`；`vec0` 建表时固定向量维度，换 embedding 模型需重建知识库。FTS5 自带分词器对中文不可用（`unicode61` 把整段中文当一个 token，`trigram` 要求 ≥3 字符导致两字查询搜不到），项目自实现 **bigram** 分词（`src/knowledge/tokenizer.rs`），且 bigram 切分后必须用 **OR** 而非 AND 查询；混合检索不套用 `min_similarity` 阈值（关键词路字面命中的余弦相似度可能很低），阈值只作用于 `search_vector_only()`。
-- `src/a2a/` 实现 A2A 协议的 JSON-RPC over HTTP 绑定，与 MCP 分工是「MCP 调工具、A2A 调另一个 agent」；服务端配置（`A2A_DEFAULT_HOST=127.0.0.1`、`A2A_DEFAULT_PORT=8899`、`ZEPHYR_A2A_HOST/PORT/PEERS/TOKEN`）集中在 `src/constant.rs`，一次性模式（`cargo run -- "问题"`）不启动 A2A 服务端但照常接入远端 peer。
-- A2A 的 `returnImmediately` 会真正 `tokio::spawn` 后台执行，不再是"返回 working 后无人推进"；阻塞/后台/流式三条路径共用 `executor::run_agent` + `finalize_task`。`CancelTask` 通过 `A2AServerState` 里的取消信号（`src/execution.rs` 的 `Cancellation`，watch 实现）触发运行时 `select!`，中止 LLM / 工具 future；**取消优先于迟到的成功结果**。A2A 任务库默认是 `SqliteTaskStore`，重启后仍可按 `taskId` / `contextId` 查询。
-- 文件工具（read/list/delete/read_media/unzip）统一受 `ZEPHYR_WORKSPACE_ROOT` 约束（默认当前目录），解析时 `canonicalize` 并拒绝 `..`、根外绝对路径与 symlink 逃逸；解压额外做 zip-slip 防护。工具输出在进入上下文前包成 `<tool_output>`，并在每个请求的 instructions 最前面声明"工具输出是不可信数据"。
-- 遥测内容导出前做轻量脱敏（`src/eval/redact.rs`）：`sk-*`、`Bearer`、JSON/env 里的 `api_key` / `token` / `secret` / `password`。脱敏只作用于 OTel 属性，**不改变本地 JSONL 轨迹**——判定证据必须保持原样。
-- `src/eval/` 是**采集层**（ep17 起）：只忠实产出 Transcript（完整轨迹）与 Outcome（环境终态），**不打分**；同一份事实两种投影——Transcript 经 OTLP → Langfuse（线上 Judge / Badcase 固化），Outcome 经 JSONL 落 `.zephyr/traces/*.jsonl` → DeepEval（CI 确定性门禁），回归用例携带 `success_criteria` 终态验收条件而非固定工具顺序。
-- 可观测性的依赖方向是「后端 → observation 契约」：`src/observation.rs` 定义 `AgentObserver` 契约与 RAII 作用域（`AgentScope`/`ChatScope`/`ToolScope`），`src/eval/observer/otel.rs` 是唯一认识 `opentelemetry` 的后端，`src/agent/`、`src/observation.rs` 对 `opentelemetry` 零编译期依赖；async 运行时下 OTel 父子关系必须经 `ObserverContext` **显式传递**（线程局部"当前 span"在 await 点后不可靠，会让 trace 树静默平铺）。`ObserverContext` 定义在 `src/execution.rs`（执行上下文的字段），contract 层 re-export，避免 `execution <-> observation` 循环。Langfuse 只接受 **OTLP over HTTP**（不支持 gRPC），且必须携带 `x-langfuse-ingestion-version: 4` 头，否则摄入延迟可达 10 分钟；相关开关/端点常量为 `ZEPHYR_OTEL_ENABLED`、`ZEPHYR_OTEL_RECORD_CONTENT`、`ZEPHYR_OTEL_TRACE_ID`、`ZEPHYR_EVAL_TRACE_ENABLED`、`LANGFUSE_HOST`、`LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`。
-- 采集层**默认开启**（`ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` 默认 `1`，设 `0` 才关闭）；缺凭据时**静默降级**为「不记录」只打一条 warning，不让主进程起不来。凭据来源顺序：进程环境变量 → 回退读 `docker/langfuse/.env`（`LANGFUSE_INIT_PROJECT_PUBLIC_KEY`/`_SECRET_KEY` + `NEXTAUTH_URL`），因此 `cargo run` 裸跑也能送到本地 Langfuse。
-- OTel exporter 用 **async reqwest**（`opentelemetry-otlp` 的 `reqwest-client` feature），重试退避靠 `tokio::time::sleep`，所以批量处理器必须是 `span_processor_with_async_runtime` 版（线程版在裸线程上调用 async exporter 会 panic）。`Telemetry::init` 是公开 API 且可能在**同步上下文**里被调用，故在检测不到 Tokio runtime 时自建一个 **多线程** runtime（不能用 `current_thread`——它只在 `block_on` 期间驱动任务，`block_on` 返回后 worker 不再推进，`provider.shutdown()` 会永久卡死）。
-- **Agent 装配策略**在 `src/app/profiles.rs`：`AgentProfile` 声明每个 agent 的名字/描述/步数/默认模型/从共享池搬走的工具名；`take_tools` 保持"搬运而非复制"语义。模型可用 `ZEPHYR_MODEL_{ASSISTANT,RESEARCHER,MATH,CODER}` 覆盖（默认都走 `GPT_6_LUNA_PRO_MODEL`），实现简单的成本路由。新增 agent 时必须同步 `PROFILES` 与提示词/策略规则归因。
-- **轨迹与成本**：`ExecutionContext` 累计 `input_tokens` / `output_tokens` / `total_steps` / `model`（`think` 拿到 usage 后 `record_usage`）；`TraceRecord` 落 `model`、token、`steps`、`transfer_history`、`estimated_cost_usd`。成本只在设置 `ZEPHYR_PRICE_INPUT_PER_MTOK` 与 `ZEPHYR_PRICE_OUTPUT_PER_MTOK` 时估算，不内置价格表。
-- **RAG 重排**：`KnowledgeBaseManager::search` 先取 `top_k * 2` 候选，再交给可插拔 `Reranker`（默认 `TermOverlapReranker`：查询词覆盖率 70% + 相似度 30%，零额外调用），最后截断。`src/knowledge/rerank.rs` 同时提供 `recall@k` / `MRR` 的 `evaluate_ranking`，重排效果可用小语料回归验证。
-- **核心类型已封装**（阶段 ㉑）：`Agent` 的字段全部私有，只提供只读访问器（`name()` / `description()` / `toolbox()` / `observer()` / `session_manager()` / `before_llm_callbacks()` 等）；`ToolBox` 已从 `type` 别名改为 `struct`（提供 `insert` / `insert_if_absent` / `remove` / `get` / `contains` / `names` / `len` / `is_empty`），**键取自 `tool.name()`** 而非调用点手写字符串，`names()` 已内建排序。新增代码应遵守这些封装，不要绕过访问器直接改字段。
-- `ToolBox::insert` 是**后写覆盖**语义；远端 A2A peer 工具名不可覆盖本地工具，必须用 `insert_if_absent`（`src/app/a2a.rs` 已按此实现）。
-- 会话里的工具审批结果通过 `session.state` 传递，键名与读写封装集中在 `src/session/tool_confirmation.rs`（`TOOL_CONFIRMATIONS_KEY` / `set_tool_confirmations` / `take_tool_confirmations` / `has_tool_confirmations`）；`PendingToolCall` 定义在 `src/session/model.rs`（属于会话状态）；`take` 是"取出即清除"的一次性语义，禁止再写裸字符串 `"tool_confirmations"`。
-- `Features`（`src/app/mod.rs`）只保留 `App` 里推不出来的四项：`mcp` / `code` / `skills` / `a2a_auth`；记忆、知识库、A2A 服务端与 peer 数一律从 `App::memory` / `App::knowledge` / `App::a2a_addr` / `App::a2a_peer_names` 按需推导，避免两份状态不一致。
-- 库层（`src/agent/`）**不打印**任何东西；终端回显由 `src/app/turn.rs` 的 `run_turn` 负责，终端输入读取在 `src/app/input.rs`（`main.rs` 只管进程生命周期）。
-- 演示用的必然失败工具 `AlwaysFailingWikipediaTool` **不在** `build_basic_toolbox()` 里（生产路径不该带上它），需要它的示例显式插入（见 `examples/planning.rs`）。
-- callback 按**注册顺序**执行；`src/app/builder.rs` 的 `Callbacks::decorate` 固定为 **策略注入 → 记忆注入 → `ContextOptimizer`**（指令先于参考；两者都必须计入 token 阈值）。策略回调按 `agent.name()` 逐 agent 构造，单元测试同时锁定顺序与按 agent 分桶。
-- **RSI 改进层**（`src/improve/`，分支 `feature/rsi-improve-loop`，ep20 起）：实现「可编辑目标 → 状态继承 → 提升/回滚」的骨架，是 RSI 综述里 Proposal→Feedback→Optimization 循环的落地。
-  - `src/improve/target.rs`：可编辑目标抽象（**目前只支持提示词 τ1**）+ 候选校验（**强制要求证据引用，且理由中必须提及所引证据**）。
-  - `src/improve/store.rs`：状态继承载体，`.zephyr/improve.db` 三张表——`proposals`（提案 + `parent_version` provenance）/ `evaluations`（评估证据 + `baseline_value`）/ `active_versions`（当前生效版本）。满足 RSI 综述对继承状态 _explicit / reloadable / versioned / traceable_ 的四项要求。
-  - `src/improve/prompt_store.rs`：提示词磁盘读写（`.zephyr/prompts/<agent>.md`）。
-  - **提示词三级优先级：内置常量 < 磁盘 < 被接受的改进版本**。生效版本最高——未经评估的手工编辑**不应**覆盖有证据的继承状态，否则改进循环随时会断。
-  - **依赖方向**：`src/improve/` 站在 `src/eval/` **上层**（消费者），对 `opentelemetry` 零依赖、**不自己埋点**。否则改进前后会出现两套轨迹口径，「改进到底有没有用」就永远无法回答。
-  - 改进层是**可选能力**：不可用只 warning，提示词回退内置常量；`ZEPHYR_IMPROVE_ENABLED=0` 可完全关闭（常量在 `src/constant.rs`，开关走 `src/env.rs` 的 `env_flag()`）。
-  - `/status` 显示 `customized prompts:`，让「当前跑的不是内置提示词」这件事可见。
-  - `src/app/prompts.rs` 的常量**必须保留**——它们是提示词的兜底值。
-  - `App` **没有** `improvement` 字段：改进层只在组装期读一次生效提示词，运行时不需要持有 store（少一处两份状态可能不一致的地方，与 `Features` 的设计意图一致）。
-- **RSI 第二期**（`src/improve/{evidence,proposal,feedback,cycle}.rs` + `eval/feedback_gate.py`）：三阶段编排 Proposal→Feedback→Optimization。
-  - **证据只来自带 `success_criteria` 的用例**（`eval/cases/regression.jsonl` + `eval/cases/examples/known_bad.jsonl`），**不来自 `.zephyr/traces/*.jsonl`**——实时轨迹只有「实际发生了什么」，没有「应该发生什么」，不构成失败的证据。常量在 `src/constant.rs`（`EVAL_REGRESSION_CASES` / `EVAL_KNOWN_BAD_CASES` / `IMPROVE_GATE_SCRIPT`）。
-  - **判定口径只有一份**：`eval/feedback_gate.py` 复用 `eval/deterministic_metrics.py`，Rust 侧通过 stdin/stdout JSON 调用，**不重写任何判定逻辑**。否则会出现「改进门禁说通过、CI 说失败」。
-  - **三条硬规则**：没有证据就没有提案 → 提案必须带证据（且拒绝幻觉引用，即引用输入里没有的 id）→ 只有通过评估才生效。改进循环不可能在没有依据的情况下改变系统行为。
-  - **`auto_promote` 默认 `false`**：提升是人的决定。几条 badcase 不足以支撑自动提升，真正的 L4 递归需要的是**判定门槛**（第三期：pass^k Wilson 下界）。
-  - **候选提示词必须整树替换**：`src/agent/tree.rs::derive_tree` 保留父子关系与工具箱/模型/步数/callback（变量隔离）。只替换根节点会得到**断链的树**——子 agent 消失、转移能力静默失效，这类 bug 编译与测试都通过、运行时才显形。
-  - `Agent::toolbox()` 改返回 `Arc<ToolBox>`（原为 `&ToolBox`），让派生树与基线**共享**同一工具箱。
-  - `/improve` 命令**只读**（展示生效版本与证据数量），**不触发**改进循环——改进要调 LLM、要跑评估，不该被随手敲的命令触发。
-- **RSI 第三期**（`src/improve/replay.rs` + `src/improve/gate.rs` + `eval/promotion_gate.py`）：
-  - ⚠️ **第二期的致命缺陷（已修复）**：`FeedbackRunner` 曾把**历史失败轨迹**直接喂给判定器，而历史轨迹里的工具调用是**已发生的事实**，重新判定它与候选提示词**完全无关**——判定结果恒为 `passed=false, score=0.0`，等于一盏**永远亮的红灯**，Feedback 阶段形同虚设。修复靠**回放**（`replay.rs`）：用候选提示词**真的跑一遍** agent，采集新的 Transcript 再判定。判定器本身一直是对的，错的是喂给它的东西。回归测试 `the_gate_verdict_depends_on_the_candidate_not_just_the_history` 锁定该性质。
-  - **回放必须整树派生**（`derive_tree`），只换目标 agent 的 instructions，工具箱/模型/步数/callback 全部继承——否则差异会混入别的东西，指标不可比。
-  - **promotion 门槛三档**（`eval/promotion_gate.py`，复用 `eval/pass_k.py` 的 Wilson 下界与 McNemar 配对检验）：`accept` / `needs_more_evidence` / `reject`。判定顺序：样本量不足 → `needs_more_evidence`；候选引入退化 → `reject`；持平（无修复）→ `reject`（"不比原来差"≠"更好"）；修复数经 McNemar 不显著 → `needs_more_evidence`。
-  - **「样本不足」必须单列一档**：当成「通过」→ 用噪音改系统，循环变成随机游走；当成「拒绝」→ 证据永远攒不够，循环永远不前进。正确做法是**明确承认"不知道"**。
-  - **统一到 pass^k 口径**（k 次全对才算可靠），不是 pass@k（k 次里好一次）。面向用户一致性，与 `pass_k.py` 的 `pass_k()` 一致；"一条用例在 k 次里失败过一次"对用户就是"时好时坏"。
-  - **McNemar 的统计学事实**：修复 3 条不够显著（p=0.25），需 6 条（p=0.031）才达 5% 显著性。这不是 bug——修复 3 条本就难与运气区分，门槛因此诚实报 `needs_more_evidence`。
-  - `src/improve/gate.rs` 是**薄壳**（只编排调用 + 解析 + 落库），判定逻辑只在 Python 一份，与 CI 门禁同源，避免"改进说显著、CI 说没证据"。
-- **RSI 第四期**（`src/improve/meta.rs` / `meta_store.rs` / `meta_cycle.rs` + `src/improve/meta_prompt.txt`）：
-  - **只开放 \(P_k\)（提案提示词）与 \(B_k\)（预算）**，\(V_k\)（promotion 门槛）/ \(E_k\) / \(U_k\) **不开放**——改门槛 = 改裁判，裁判能自己改自己就会自己给自己发奖牌。`MetaTargetKind` 只有两个变体，`from_str("meta.promotion_gate")` 返回 `None`（有测试锁定）。
-  - **元改进一律不自动生效**：`MetaTargetKind::allows_auto_promote()` 对所有种类返回 `false`；`MetaStore::promote` 必须显式传 `confirmed: true`，让"谁批准了这个改动"成为调用点必须回答的问题。
-  - **元状态与普通状态分表存**（`meta_proposals`/`meta_evaluations`/`meta_active_versions` vs `proposals`/`evaluations`/`active_versions`），同一个 `.zephyr/improve.db` 文件内并存。两类状态安全等级不同，分表则由表本身承担区分，而非容易漏掉的运行时判断。
-  - **元改进必须跑过普通改进才能评估**：用新提案模板跑一整轮普通改进，与基线模板的候选质量对比，**只有结果指标**（回放是否通过）才能作为"机制变好了"的证据——过程指标（`validate` 是否通过）变好但结果没变好，说明只是提案更花哨了。
-  - **预算目标不参与提案质量评估**，如实返回 `NeedsMoreEvidence`（预算影响的是成本，需要独立成本指标，不编数字）。
-  - **非法预算回退默认值，不 clamp**——预算为 0 会让门槛永远无法下结论，那不是"更保守"是"坏了"。
-  - 默认提案模板从 `build_prompt` 里的内联字符串提取到 `src/improve/meta_prompt.txt`（`include_str!`），使代码基线与可替换模板共用**同一份**内容；模板占位符 `{evidence_text}` / `{current_instructions}` 缺失时不 panic（最坏是提案质量下降而非循环崩溃）。
-  - `ImprovementCycle`/`ProposalGenerator`/`FeedbackRunner`/`ReplayRunner` 都实现了 `Clone`——元改进对照实验需要基线循环与候选循环**并存**。
-- **RSI 集成层**（`src/app/improve_cli.rs` + `src/bin/zephyr-improve.rs` + `src/app/gate_writeback.rs`）：
-  - **查看在 REPL，动作在 CLI**：`/improve` 只读；提升/回滚走独立二进制 `zephyr-improve`。原因是提升改的是**生效的提示词**，但**已构造的 agent 不会变**，必须重启才生效——在 REPL 里做会造成"执行了却看不到变化"的困惑。
-  - CLI 命令：`propose` / `list` / `show` / `promote` / `rollback` / `run` / `write-back`。`run` 跑完**只记录**判定结果，**不自动提升**（即使门槛判 `accept`），提升必须再单独执行 `promote`。
-  - **CI 门禁回写**：`zephyr-improve write-back <report.json> <proposal-id>` 把 CI 判定转成 `EvaluationRecord` 写进 `evaluations`，让改进历史与 CI 历史**对得上账**。三档口径与 promotion 门槛一致（全过 `accept` / 有失败 `reject` / pass^k 样本不足 `needs_more_evidence`）。Makefile 目标 `make eval-writeback REPORT=... PROPOSAL=...`。
-  - ⚠️ **`eval/test_deepeval_gate.py` 的 `--json` 输出必须只有 JSON**——之前有三条 print 混进 stdout（"已加载 N 条回归用例"、"跳过不存在的用例文件"、"门禁通过。"），导致 `json.load` 根本解析不了，CI 回写注定失败。提示信息一律走 **stderr**；"没有轨迹"那条路径改为输出**合法的空报告 JSON**。有集成测试 `the_gate_json_output_is_machine_parseable` 锁定 stdout 纯净性。
-  - ⚠️ **通过率必须从 `metric.passed` 算，不是从 `case.success` 算**：`success` 是采集层记录的**事实**，指标才是门禁断言的**判定结果**；回归用例里 `success` 常为空（记录"期望"而非"实际"）。实测 22 条用例 `success=true` 仅 18 条但**无一条指标失败**——按 `success` 算得 0.82，按指标算是 1.00，后者才对。**没有指标的用例不算失败**（与门禁 `any(not metric.passed ...)` 在空列表为假的逻辑一致）。
-- **进化层的安全边界、成本与课程**（`src/evolution/`，第 18~20 轮，`docs/design/evolution-isolation.md` / `evolution-pricing.md` / `evolution-curriculum.md`）：
-  - **评估隔离用工具白名单，不用容器沙箱**：全部评估用例只用到 `calculator` / `search_knowledge` / `reflection`——**没有一条需要跑代码、删文件或上传文件**。危险工具之所以在评估期可用，只是因为"agent 有这个工具箱"，它们是**被顺带挂上去的**，不是被**需要的**。而危险工具真正的风险是**对外部状态的副作用**（`delete_file` 删宿主工作区真实文件、`upload_file` 读宿主任意文件）——**容器化解决不了**，文件工具走宿主路径。所以正确解法是"不给它危险工具"：副作用**物理上不可能发生**。
-  - 白名单**从用例自己推导**（`expected_tools` ∪ 控制流工具），加新用例不用改代码；`Genome::apply_isolation_to_genes` 有三条硬约束：**只留工具箱里真有的工具**（否则 `validate` 报 "enables unknown tool"）、**受保护工具必须留下**（否则报 "cannot disable protected tool"）、**工具箱为空时不做限制**（否则评估失能）。**推导不出来时退回"非危险工具"兜底**——宁可多给几个只读工具。
-  - **隔离必须可见**：`/evolve` 显示白名单与已隔离工具。静悄悄的隔离一旦失效没人知道。
-  - **成本维度默认可用**（`src/evolution/pricing.rs`）：原约定"不内置价格表"的意图是"**臆造**的价格比没有价格更坏"，但"不内置**无法核实**的价格"≠"不内置**任何**价格"——百炼托管模型的公开定价是**事实**，只是会漂移。内置默认价只覆盖仓库实际在用的模型（`qwen-plus` / `qwen-max` / `text-embedding-v3`），**每条带 `source`（公开定价页链接）与 `as_of`（生效月份）**。三级优先级：内置默认价 < 模型注册表 < 环境变量；**内置表未命中 → 成本仍是 `None`，不编数字**。
-  - 内置表是**人民币**（与百炼计价单位一致），对外一律**美元**，换算走 `ZEPHYR_CNY_USD_RATE`（默认 `0.14`，**显式可配**——汇率同样是会漂移的事实）。**成本不进门槛指标**——它不是能力，只能做硬约束；**两个量纲不能求平均**。
-  - **课程排序**（`src/evolution/curriculum.rs`）：用例选择从 `max_cases` **纯位置截断**（`&cases[..min(limit)]`）改成**按课程排序取前 N 条**。排序键与 CI 侧 `eval/case_tiers.py::order_curriculum` **逐项一致**（阻塞 → tier → 失败率降序 → `case_id` 兜底）——两处口径不一致，CI 与进化就会对"先跑哪条"有不同答案，而 CI 的失败不可复现就等于没有门禁。
-  - ⚠️ **tier 必须排在失败率之前**：tier 是**定性**重要性，失败率是**定量**容易挂，**定量不该压过定性**。回归用例哪怕从没挂过，也该先于能力用例跑。这条最初在 CI 侧写反了，是 `test_the_curriculum_puts_blocking_cases_first` 抓出来的。
-  - 失败率用 **`1 - pass_k`** 而非 `1 - pass_at_1`——"k 次里失败过一次"对用户就是"时好时坏"，那是真正的不稳定。
-  - ⚠️ **没有评估记录的用例不算失败**（`failing_cases` 与 `order_curriculum` 口径必须一致：都按 `0.0` 处理）——它没被评估过，没有证据说它坏。
-  - **排序只排一次**：两处各排一次会得出不同结果（提案看"先修哪条"，评估看"先测哪条"），不一致时指标与证据对不上。`ExperimentConfig::case_order` 传给评估侧。
-  - ⚠️ **holdout 绝不因排序被挤出评估集**——那样"隐藏测试集"就名存虚亡了。
-  - **目标口径必须三处一致**（第 21 轮）：「提案证据」/「必须修的」/「门槛判定」对"什么叫失败、什么叫修好"必须有**同一份定义**——`pass_k < 1.0`（全部 tier），门槛判定用 `pass_k` 上升。原状三处口径不同（`required_cases` 只取 `capability` 且用 `pass_at_1`，门槛也用 `pass_at_1`），留下两个空隙：**① 回归用例失败不在"必须修"清单里，候选可以绕开它过门槛**（`regression_pass_k` 是均值口径，掩盖单条退化）；**② 候选把 `pass_at_1` 从 0.67 提到 0.75 就能过，而用例依然时好时坏**。
-  - ⚠️ **门槛偏严是安全的方向**：少提升几个候选但不会变坏；偏松则用噪音改系统、循环变成随机游走。代价是"更稳定但仍不稳定"的候选（`0/3 → 2/3`）会被拒——这**是有意的**，"更稳定"不等于"修好了"。
-- **重规划控制流**（`src/execution.rs` + `src/agent/runtime/act.rs` + `src/agent/runtime.rs`，`tests/replan_control_flow.rs`）： - `ReflectionTool` 的 `need_replan` 以前被解析出来却**无人消费**——reflection 是装饰性工具。现在它有**控制流后果**。
-  - 沿用 `transfer_to_agent` 的既有模式：**工具表达意图，运行时落实意图**。`Tool::execute` 收到的是 `&ExecutionContext`（只读），所以状态修改集中到 `runtime/act.rs` 的 `act_reflection()`。
-  - `ExecutionContext` 新增 `replan_requested` / `replan_count` / `request_replan()` / `replan()`；工具名常量为 `REFLECTION_TOOL_NAME`（会出现在控制流判断里，不能散成字面量）。
-  - **重规划 = 清空 assistant/tool 轨迹，但保留 `role == "user"` 的原始请求**。留着旧轨迹模型只会在旧思路上打补丁——那是修订不是重规划；但用户请求是任务定义，丢掉就变成"重新编一个任务"。
-  - **重规划优先于转移**：反思是思路问题，转移是分工问题——思路不对时换个专家多半还是不对。
-  - `MAX_REPLANS = 2`：没有上限会无限循环；达上限后继续走完当前路径（走不通但能出结果的答案优于永远走不到的答案）。
-  - **边界**：参数解析失败**不**触发重规划（坏参数不该造成行为改写）；待审批工具调用不受影响（那是用户的事）。解析规则只有一份，在 `ReflectionArgs::parse` / `needs_replan` / `analysis_or_placeholder`。
-- **用例分层（tier）**（`eval/case_tiers.py` + `eval/trace_case.py` + `src/improve/evidence.rs`）：
-  - 三档：`regression`（曾坏过，两个模式都阻塞）/ `capability`（新能力，收敛期阻塞、探索期不阻塞）/ `exploratory`（只观测，从不阻塞）。
-  - 门禁有两个模式：`--gate-mode converging`（默认，全部 tier 必须通过）/ `--gate-mode exploring`（只要求 regression 档）。**不阻塞 ≠ 不判定**——所有用例照常判定记录，被豁免的失败显示为 `[WAIVED]`（必须可见，否则探索期静悄悄坏掉）。
-  - **缺省 tier 是 `regression`（最严）**——Python 侧与 Rust 侧（`Evidence::tier`）口径一致。理由：宁可把用例当回归用例，也不要因漏写字段让它变成"允许失败"；门禁失效的代价远大于多挡一次 CI。
-  - **课程排序** `--curriculum`：阻塞优先 → 失败率高的优先 → `case_id` 兜底保证**可复现**（否则 CI 的失败不可复现）。
-  - 分层贯通到改进循环：`filter_by_tier` + `DEFAULT_IMPROVEMENT_TIERS = ["regression", "capability"]`——`exploratory` 的失败**不驱动**提示词改动（那是噪音）。
-  - 回写层把被豁免的失败单独记成 `metric_name = "waived"`——**不混进 deterministic 通过率**，否则那个数字语义不明。
-  - **课程排序的 tier 必须排在失败率之前**（`order_curriculum` 的 key 顺序）：tier 是**定性**的重要性，失败率是**定量**的容易挂——定量不该压过定性。回归用例哪怕从没挂过，也该先于能力用例跑。这条最初写反了，是 `test_the_curriculum_puts_blocking_cases_first` 抓出来的。
-- **Badcase 回流**（`eval/badcase_to_regression.py`）：
-  - **只增不减**——原来用 `output.open("w")` 会**覆盖整个回归集**，手写夹具全部消失。那是让门禁**静悄悄变弱**的故障：夹具没了门禁还在跑，只是断言的东西少了。现在是 `append_cases()`：追加 + 按 `case_id` 去重（重复用例会���同一个缺陷计多次，掩盖真实失败率）。
-  - **`case_id` 用 `trace_id`（这一次运行）而不是 `conversation_id`（会话）**——同一会话里多次运行会让多条坏例撞成同一 id，去重时后一条悄悄覆盖前一条。格式 `badcase:<trace_id[:12]>`。
-  - 生成物必须带 `tier`（默认 `regression`）与 `agent_name`（提示词按 agent 分，改进循环靠它归因）。
-  - **候选用例写 `eval/cases/candidates.jsonl`，刻意排除在默认门禁外**（`CANDIDATES_FILE_NAME`）——它们缺 `success_criteria` 与 `expected_tools`，断言会被**跳过**、直接显示 PASS。进默认门禁 = 掺"永远绿"的用例。显式 `--cases` 指定时仍可加载。
-  - CI 新增 `badcase-refill` job：`schedule`（每 6 小时）+ 手动，只追加候选并**开 PR 让人复核**（不自动合并——候选缺验收条件，自动合会让断言不到位）。本地 `make badcase-refill`。
-- **领域泛化**（`src/improve/evidence.rs` 的 `EvidenceSource`）：
-  - L5 的「改进机制能迁移到新领域」在代码上的精确含义是：**机制不认识任何具体领域**。机制只认 `Evidence` 这个数据结构——不认 "math agent"、"calculator 工具"、"sqlite-vec"。
-  - 真正绑死领域的是**证据从哪来**。所以关键抽象是 `EvidenceSource`：`with_files(...)` + `with_provider(...)`（按 **agent 名**被调用，因为归因需要 agent 名，而 agent 名是领域概念）。`zephyr_evidence_source()` 是**唯一**知道"Zephyr 的证据在哪"的地方——换领域只改它。
-  - **两个刻意的"不是错误"**：文件不存在 = 跳过（"还没有"不是"坏了"）；provider 返回 `None` = 正常（新手领域没证据是常态）。让缺文件卡死迁移反而违背泛化目的。
-  - `EvidenceProvider` 是 type 别名（clippy 的 `type_complexity` 要求）——别退回内联的 `Box<dyn Fn(&str) -> Option<Vec<Evidence>> + Send + Sync>`。
-  - 验收：`tests/domain_generalization.rs`（11 条）用**客服工单**领域（`support_agent` / `refund_lookup`）跑机制，证明可迁移；但这**不等于**「部署到另一个真实系统跑通了」——那需要别的系统真实的 badcase 语料。
-- **策略规则记忆**（`src/memory/strategy*.rs`，对齐 Expel，建议 8）：
-  - 事实与规则是**两种东西**：事实记「这次做了什么」，注入 `<PAST_EXPERIENCES>` 参考片段；规则记「下次该怎么做」，注入 **instructions**。规则**不包标签**——包起来模型会当成"别人的做法"而不是"我要遵守的规则"。
-  - **关键区别**：事实过时只是"参考错了"，**规则过时是"行为错了"**（规则注入 instructions，直接改变行为）。所以规则需要更严的治理：TTL（90 天）+ 条数上限（50）+ 淘汰最旧。
-  - 四态更新语义（Mem0）：`Add` / `Skip` / `Update`（标记 `superseded_by`，**不删**——保留历史才能回答"规则怎么演化的"）/ `Delete`（彻底移除）。**被取代的规则不再注入**——注入两条矛盾版本比只注入旧的更糟。
-  - 判优失败按 `Add` 处理（**保守**）：跳过会让新规则永远进不来，覆盖会误删正确的旧规则——前者损失小得多。
-  - 相似度不够（< 0.7）的旧规则**不给 LLM 看**——那只是浪费一次调用，还可能得到乱结论。
-  - 规则检索**不用 sqlite-vec 的 ANN**（近似排序不保证精确，会漏掉卡在阈值边界的那条）；规则数有上限，全量算余弦成本可忽略。
-  - 规则按 `agent_name` 分桶；库文件 `.zephyr/strategy.db`（与 `memory.db` 同目录不同文件）。
-  - `created_at` 用**毫秒**精度——秒级精度下同一批规则时间戳相同，淘汰顺序变不确定（测试 `the_oldest_rule_is_evicted_first` 抓过这个）。
-- **提示词热替换**（`src/agent/tree.rs` 的 `derive_tree` + `src/app/runner.rs` 的 `run_with_instructions`）：
-  - `derive_tree` **递归**派生子节点，让父节点指向**派生后的副本**。只派生一个节点会让 coordinator 仍指向旧 agent，转移调用跑到旧提示词上——**静默失效**。
-  - 变量隔离：工具箱、观察器、callbacks 都是**同一份**（callbacks 逐个复制时共享同一个 `Arc` 实例）——否则差异会混入 callback 的行为变化，归因失效。
-  - `run_with_instructions`（通用，可换**任意多个** agent）与 `ReplayRunner`（判定专用，只换一个 agent）分工不同。
-  - **基线也走派生路径**（`run_baseline`，overrides 为空）——保证基线与候选除了 instructions 以外完全一致；否则差异里会混入「非 prompt 因素」。
-- **人工审批是工具级声明，不是回调扩展点**：`Tool::requires_confirmation()` 默认 `false`，只有 4 个会改变外部状态的工具覆写为 `true`（`delete_file` / `bash_tool` / `execute_python` / `upload_file`）。原 `BeforeToolCallback` / `ApprovalCallback` 已在提交 `120efee` 删除——那是一份**从未被实例化**的旁路（硬编码工具名白名单），不是活功能；不要以「恢复审批」为名把它加回来。
-- **A2A 目前只接入 Trace 投影，没接入 Outcome 投影**：`Evaluator::finish_turn()` 的调用点只有 `src/app/turn.rs` 两处，而 A2A 服务端路径（`server/dispatch.rs` / `server/streaming.rs` → `server/executor.rs::run_agent` → `agent.run_in_context`）**完全绕开 `app/turn.rs`**，因此 A2A 请求不产生 `.zephyr/traces/*.jsonl`，DeepEval 确定性门禁也看不到 A2A 流量（`eval/cases/` 无 A2A 用例）。同时全仓**没有 W3C `traceparent` 传播**，跨进程调用时远端 agent 会另起一棵独立 trace 树，客户端侧只能看到 `execute_tool` span 的入参/出参，看不到远端内部的思考与工具调用。
-- **`Makefile` 是任务编排的单一入口**（`.DEFAULT_GOAL := help`，`make help` 列全部目标）。关键链路：`make ask Q="问题"` 一键完成「载入 `docker/langfuse/.env` 的 Langfuse 密钥 → 开启 `ZEPHYR_OTEL_ENABLED`/`ZEPHYR_EVAL_TRACE_ENABLED` → 清空并重建轨迹目录 → 运行 agent → 用 `eval/show_trace.py` 回看 Langfuse span 树 → 跑 DeepEval 确定性门禁」；`make pipeline` 再加上 `langfuse-up`/`langfuse-ready`、契约校验与 pass^k 稳定性门禁，`make pipeline-local` 是无 Docker 的本地版。轨迹目录变量 `TRACE_DIR ?= .zephyr/traces`，与 Rust 侧 `constant::EVAL_TRACE_DIR` 保持一致。
-- **Tauri 2.0 控制台设计**（`docs/design/web3-agent-tauri.md`，**仅设计未实施**）：把 Zephyr 从「终端里的一个 agent」升级为「可观察 / 可编辑 / 可度量 / 可自我迭代的 agent 平台」。核心结论：
-  - **复用为主，不重写**：提示词版本化（`src/improve/store.rs`）、RAG 全链路（`src/knowledge/`）、RSI 三阶段循环（`src/improve/cycle.rs`）、回放评估（`src/improve/replay.rs`）、promotion 门槛（`eval/promotion_gate.py`）都已完备，缺的只是「控制面」与「度量面」的贯通。`src-tauri/` **不碰业务逻辑**，只做命令路由 + 事件广播 + 状态快照。
-  - **GUI 判定必须与 CLI 同源**：判定逻辑只有一份（`eval/*.py`），GUI 只调脚本、只解析 JSON，**不重写任何判定**——否则会出现「GUI 说通过、CI 说失败」。GUI 也**不提供一键自动提升**（`auto_promote` 默认 `false`），元改进保持 `allows_auto_promote()` 全 `false`。
-  - **已核实的三个真实数据缺口**（做调用流程可视化前必须补）：① `ExecutionContext.transfer_history` 存在但 `Evaluator::finish_turn` **没写进** `TraceRecord` → JSONL 里只有最终发言 agent，无转移路径，画不出调用树；② token usage 在 `src/agent/runtime/think.rs` 被捕获但**只流向 OTel**，`TraceRecord` 与 `AgentEvent` 都无 token 字段 → 成本面板无数据源；③ `AgentEvent` 无步号，同一 `execution_id` 下多事件**无法区分属于哪一步** → 只能靠 transcript 保序在前端分组。
-  - **「准确率」不是单一数字**：指标分五组——A 工具正确性 / B 终态达成 / C 可靠性（`pass^k`）/ D 成本 / E 语义 Judge。**D 组是成本、不进门禁**（成本降≠能力升，否则会优化出更便宜但更蠢的 agent）；**E 组是 Judge、标注为参考**；**禁止把不同量纲求平均**。首屏显示 `pass^k`，其余展开。
-  - **分项对比需要新落库**：`EvaluationRecord` 只有一行一个裸 `metric_value`/`baseline_value`，且 `run_gated` 的多轮逐轮结果**跑完即丢** → 需加 `metric_snapshots` 表（每轮每用例每指标一行）。但**落库只是保存已算出的数，不在 Rust 侧重算判定**。
-  - **改配置一律「需重启生效」**：与既有约定一致（提升改的是生效提示词，但已构造的 agent 不会变）。不要为此给 `Agent` 加可变接口——会破坏 `derive_tree` 的变量隔离。
-  - **GUI 手改提示词写磁盘层**（`.zephyr/prompts/<agent>.md`），**不直接写 `active_versions`**——后者是「评估通过后生效」的，有证据链；直写会绕过评估。GUI 必须显示提示词**来源**（内置/磁盘/改进版 vN），否则「改了不生效」会被误判为 bug。
-  - **工具启用从硬编码装配改为 `ToolRegistry` + `ToolPolicy`**：分配逻辑现在写死在 `src/app/builder.rs`（搬运式），改一次要改一次代码。`ToolPolicy` 落 JSON（人类可读可 diff），沿用 `insert` / `insert_if_absent` 规则（远端 A2A 工具名不可覆盖本地）。
-  - **RAG 配置要如实呈现**：Hybrid 模式**不套用** `min_similarity`（字面命中的余弦相似度可能只有 0.2，套阈值会误杀最精准命中），只有 VectorOnly 套用——GUI 必须显示该阈值在当前模式下**是否生效**，否则是误导性 UI。`vec0` 向量维度建表即固定，换 embedding 模型**必须重建知识库**。
-  - **实时事件用 `LiveObserver`**（`src/eval/observer/` 下新增实现）：`AgentObserver` 已是「后端 → observation 契约」的反向依赖设计，`start_tool` 拿到 `call_id`/`name`/`arguments`、scope `finish` 拿到 `result`——正好是前端要的，且**零侵入** `src/agent/`。
-  - **唯一需触碰 `src/agent/` 的改动**是 token 回流（`ExecutionContext` 加字段 + `think.rs` 加一行）；严格洁癖的替代方案是成本指标只从 Langfuse 取，GUI 需标注数据来源。
+### 七大设计原则（落到本项目）
+
+- **单一职责**：一个模块 / 结构体 / 函数只有一个变化原因；文件过长按概念拆子目录（如 `src/a2a/card/`）。
+- **开闭**：新增能力通过 trait / callback / 新模块扩展，不改运行时主循环；只有修 bug 才动核心。
+- **里氏替换**：trait 实现必须可互换（`AgentObserver` / `Embedder` / `Reranker` / `SessionManager`），调用方不得感知具体实现。
+- **依赖倒置**：策略依赖抽象（`Tool` / `SessionManager` / `observation.rs` 契约），基础设施反过来实现契约；禁止下层 `use` 上层。
+- **接口隔离**：trait 小而专；不要给无关实现塞空方法。
+- **迪米特法则**：只通过公开 API / 访问器访问对象；`Agent` 字段私有，禁止绕过去。
+- **合成复用**：优先组合（`Arc<ToolBox>`、回调、共享快照），避免深继承和无谓包装；不加只做 `is_some()` 转发的别名层。
+
+### 整洁代码
+
+- 命名说人话；函数短小、只做一件事；优先早返回，减少嵌套。
+- 先删后加：无死代码、无重复实现、无未使用字段；不为一两个调用点造抽象。
+- 错误显式传播；非测试路径避免 `unwrap` / `expect`，确需 panic 时写明不变量。
+- 无魔法值：模型名 / 工具名 / env 名 / 路径集中 `src/constant.rs`；控制流工具名必须引用常量。
+- 类型优于字符串：能用枚举 / struct / newtype 就不传裸 `String`。
+- 确定性：需要稳定顺序用 `BTreeMap` / `BTreeSet`；纯逻辑可单测，IO 在边界隔离。
+- 提交前：`cargo fmt`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets -- --skip search::embedding --skip search::vector_search`。
+
+### 注释规范
+
+- 模块用 `//!` 写职责、边界、关键流程（必要时 ASCII / Mermaid）；公共 API 用 `///` 写参数、错误与不变量。
+- 注释解释「为什么」、失败模式、安全边界；不要复述代码。
+- 中文注释；标识符 / 术语保留原文；改代码时同步改注释。
+- 注释类任务保持纯增量，不改既有逻辑。
+
+### 目录与模块划分
+
+- 严格分层：共享内核 → 能力层 → 编排层 → 应用层；跨层共享类型放内核，不放能力层。
+- 一个概念一个文件；大文件拆子目录；模块根 `xxx.rs` + `xxx/`；import 置顶。
+- 单元测试放模块内 `#[cfg(test)]`；跨模块 / 安全不变量放 `tests/`。
+- 新文件放对层；新增外部依赖前先确认是否真的必要。
+
+### 数据库设计
+
+- SQLite + `rusqlite`；连接前注册 `sqlite3_auto_extension`（`vec0` 必需）。
+- 表用 `CREATE TABLE IF NOT EXISTS`；改表必须写迁移（先查列再 `ALTER`），禁止无迁移的破坏性变更。
+- 主键 / 唯一约束 / 索引显式声明；查询参数绑定，不拼 SQL；多写操作放在事务里。
+- 时间戳统一 UTC：对外 / 序列化用 RFC3339；需要排序与淘汰的字段用毫秒，禁止秒 / 毫秒混用。
+- `NULL` 只表示未知，不表示空串 / 0；JSON 字段只存稳定结构，损坏数据返回错误而不是静默当空。
+- FTS5 / vec0 等外部索引用触发器或幂等写入同步；重复入库先删旧切片。
+- 测试用 `:memory:`；可选能力打开失败只 warning 并回退内存，数据目录启动时 `create_dir_all` 且不清空。
+
+## 项目速览
+
+- Rust 2024，crate `zephyr`；入口 `src/main.rs`，另有 `gaia` / `wikipedia_mcp_server` bin。
+- LLM 走百炼 OpenAI 兼容网关；模型名不带厂商前缀；embedding `text-embedding-v3`，单批 ≤ 10。
+- 分层：共享内核（`conversation` / `execution` / `observation` / `session`）→ 能力层（`tool` / `llm` / `eval` / `search` / `memory` / `knowledge` / `planning` / `sandbox`）→ 编排层（`agent` / `evolution` / `a2a` / `multi_agent` / `gaia`）→ 应用层（`app`，`main.rs` 只管生命周期）。下层不得 `use` 上层，`tests/layer_boundaries.rs` 守护。
+- 持久化 `.zephyr/*.db` 与 `traces/*.jsonl`；启动 `create_dir_all`，不清空；打开失败 warning 回退内存。
+- 文档：`docs/architecture` / `docs/modules` / `docs/guides` 描述当前实现；
+  `docs/design` 与 `docs/guides/evolution/` 是已完成事项的历史记录；
+  `docs/rfcs` 是未实施提案。`Makefile` 是任务入口。
+
+## 不可违反的约束
+
+- `Agent` 字段私有，只通过访问器读取；`ToolBox` 是 `struct`，键取 `tool.name()`；`insert` 后写覆盖，远端 A2A 工具用 `insert_if_absent`。
+- Agent 装配在 `src/app/profiles.rs`；`take_tools` 是搬运而非复制；模型可用 `ZEPHYR_MODEL_*` 覆盖。
+- callback 顺序：**策略注入 → 记忆注入 → `ContextOptimizer`**；按 `agent.name()` 分桶。
+- 库层（`src/agent/`）不打印；终端回显在 `src/app/turn.rs`。
+- 生产提示词在 `src/app/prompts.rs`；`constant::SYSTEM_INSTRUCTION` 只被示例使用。
+- 审批是工具级声明：`requires_confirmation()` 默认 `false`；只有 `delete_file` / `bash_tool` / `execute_python` / `upload_file` 为 `true`；用 `set_tool_confirmations` / `take_tool_confirmations`，不写裸字符串；不要恢复已删除的 `BeforeToolCallback` / `ApprovalCallback`。
+- 文件工具受 `ZEPHYR_WORKSPACE_ROOT` 约束：canonicalize、拒绝 `..` / 根外绝对路径 / symlink；解压防 zip-slip。
+- 工具结果包 `<tool_output>` 并声明不可信；遥测只脱敏 OTel 属性，不改本地 JSONL。
+- `Features` 只留 `mcp` / `code` / `skills` / `a2a_auth`。
+- `derive_tree` 递归整树派生；基线也派生；工具箱 / observer / callbacks 共享。
+- 重规划 `MAX_REPLANS=2`，只清 assistant/tool、保留 user；优先级 **重规划 → 审批 → 转移**；`MAX_TRANSFERS=8`。
+
+## 能力模块要点
+
+- **记忆**：策略规则独立 `strategy.db`，TTL 90 天、上限 50 条、按 agent 分桶；`Add / Skip / Update / Delete`，被取代的规则不再注入。
+- **知识库**：`sqlite3_auto_extension` 必须在 `Connection::open` 前；`vec0` 维度固定，换模型需重建库；中文 bigram + OR；Hybrid 不套 `min_similarity`。
+- **A2A / LLM**：A2A 取消优先于迟到的成功结果，一次性模式不启动服务端；LLM 超时 / 429 / 5xx 重试，流式未吐字失败回退一次性请求。
+
+## 评测与进化
+
+- `src/eval/` 只采集不打分：Transcript → OTLP/Langfuse，Outcome → JSONL/DeepEval；回归用例写 `success_criteria`。
+- 观测契约：后端 → `observation.rs`；OTel 后端唯一；`ObserverContext` 显式传递；Langfuse OTLP HTTP + ingestion v4；默认开启、缺凭据静默降级；exporter async。
+- 用例 tier 缺省 `regression`；`exploratory` 只观测并标 `WAIVED`；Badcase 只追加去重，候选用例默认不进门禁。
+- A2A 无 Outcome 投影与 W3C `traceparent`。
+- `evolution`：7 类候选；证据 = 全部 tier 的 `pass_k < 1.0`；门槛三档，样本不足单列，`pass^k`；holdout 隐藏但判分、劣化否决；评估白名单且 `/evolve` 可见；单轮 token 预算；课程 `tier → 失败率 → case_id`；遗忘机制；元改进不自动生效。
+- 成本：轨迹需显式 `ZEPHYR_PRICE_*`；进化报告用内置价 + 模型注册表 + env 三级覆盖；成本不进门槛。
+- `LiveTree` 在回合 / A2A 任务边界快照；回滚生成新代数。
+- Tauri 控制台是 RFC 0003（Draft，未实施）：GUI 判定复用 `eval/*.py`，不重写判定；改配置重启生效。
+
+## 细节文档
+
+- 架构与集成：`docs/architecture/{overview,runtime-flow,integration,modules}.md`
+- 模块：`docs/modules/`（回调 / 工具 / A2A / 记忆 / RAG / 会话 / 评估…）
+- 配置、限制与 Makefile：`docs/guides/{configuration,limitations}.md`
+- 演进历史、已结束设计记录与 RFC 提案：`docs/guides/evolution/`、`docs/design/`、`docs/rfcs/`
