@@ -63,6 +63,26 @@ LANGFUSE_DIR := docker/langfuse
 # 轨迹输出目录（与 Rust 侧 constant::EVAL_TRACE_DIR 保持一致）
 TRACE_DIR ?= .zephyr/traces
 
+# 交给 rustfmt 的 Rust 源码清单。
+#
+# 显式列出来而不是用 `cargo fmt --all`，是因为 `--all` 会把
+# README.md 与 docs/**/*.md 也交给 rustfmt，而 rustfmt 会重排
+# markdown 表格的分隔符，产生**几百行纯空白改动**：
+#
+# ```text
+#  README.md | 870 +++++++++++++++++++++++++++++++-------------------------------
+#  1 file changed, 435 insertions(+), 435 deletions(-)
+# ```
+#
+# 这类噪音会把真正的代码改动淹没在 `git diff` 里。
+# rustfmt 的 `ignore` 选项是 nightly-only，stable 上不可用，
+# 所以这里改用「只传 Rust 文件」的方式达到同样效果。
+#
+# 新增源码目录时要同步更新这里——漏一个目录等于那个目录不被格式化。
+#
+# 用 `find` 展开成文件列表：rustfmt 不接受目录，只接受文件路径。
+RUST_SOURCES := $(shell find src tests examples benches -name '*.rs' 2>/dev/null)
+
 # 是否在 ask 之后回看链路与跑门禁（0 = 只跑 agent）
 OBSERVE ?= 1
 
@@ -233,13 +253,25 @@ ask: build
 check:
 	$(CARGO) check --all-targets
 
-## fmt: 格式化全部代码
+## fmt: 格式化全部 Rust 代码（**不含 markdown**）
+#
+# 不能直接用 `cargo fmt --all`：它会连带重排 README 与 docs 里的
+# 表格分隔符，产生**几百行纯空白改动**：
+#
+# ```text
+#  README.md | 870 +++++++++++++++++++++++++++++++-------------------------------
+#  1 file changed, 435 insertions(+), 435 deletions(-)
+# ```
+#
+# 这类噪音会把真正的代码改动淹没在 `git diff` 里，review 时容易漏看。
+# rustfmt 的 `ignore` 选项是 nightly-only，stable 上用不了，
+# 所以这里显式列出 Rust 源码目录——格式化的对象只有 `.rs` 文件。
 fmt:
-	$(CARGO) fmt --all
+	$(CARGO) fmt --all -- $(RUST_SOURCES)
 
-## fmt-check: 检查格式合规性
+## fmt-check: 检查格式合规性（只查 Rust 代码）
 fmt-check:
-	$(CARGO) fmt --all -- --check
+	$(CARGO) fmt --all -- --check $(RUST_SOURCES)
 
 ## clippy: 静态检查（零警告才算通过）
 clippy:
