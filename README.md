@@ -128,7 +128,7 @@ flowchart TB
 | 长期记忆       | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                                      | `src/memory/`                                                        |
 | 策略规则记忆   | 与事实分开存储：规则注入 instructions、按 agent 分桶、TTL 90 天 + 上限 50 条                | `src/memory/strategy*.rs`                                            |
 | 进化基因组     | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路 / 成本配置              | `src/evolution/genome.rs`                                            |
-| 回放实验       | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标               | `src/evolution/experiment.rs`、`metrics.rs`                          |
+| 回放实验       | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标               | `src/evolution/experiment.rs`、`metrics/`                            |
 | 多目标门槛     | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar                                       | `src/evolution/gate/`                                                |
 | 提升审计       | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看                  | `src/evolution/store.rs`、`src/app/commands.rs`                      |
 | 遗忘机制       | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界                            | `src/evolution/forgetting.rs`                                        |

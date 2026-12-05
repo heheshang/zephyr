@@ -231,7 +231,16 @@ Zephyr/
 │   │   ├── mod.rs                       # 模块入口与基因组总览
 │   │   ├── genome.rs                    # 基因组捕获 + 全维度整树派生
 │   │   ├── case.rs                      # capability / regression 用例加载
-│   │   ├── metrics.rs                   # 工具/链路/回答/延迟/token/成本
+│   │   ├── metrics/                     # 工具 / 链路 / 回答 / 延迟 / token / 成本
+│   │   │   ├── mod.rs                   # 公共导出
+│   │   │   ├── model.rs                 # ToolCall / RunOutcome / RunMetrics / 聚合类型
+│   │   │   ├── aggregate.rs             # 逐用例聚合 + Pareto 选择
+│   │   │   ├── evaluate.rs              # 单次运行打分
+│   │   │   ├── tools.rs                 # 工具正确性 + 入参覆盖
+│   │   │   ├── chain.rs                 # 链路 LCS
+│   │   │   ├── answer.rs                # 回答准确率
+│   │   │   ├── paired.rs                # 配对通过标记
+│   │   │   └── tests.rs                 # 指标计算测试
 │   │   ├── judge.rs                     # 回答准确率 LLM Judge
 │   │   ├── candidate/                   # 7 类候选生成（工具归属感知）
 │   │   │   ├── mod.rs                   # 编排 + Dimension / Candidate / 共享工具

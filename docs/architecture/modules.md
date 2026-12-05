@@ -81,7 +81,7 @@ pub trait AgentObserver: Send + Sync {
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `genome.rs`          | 进化基因组：instructions / model / max_steps / max_tokens / temperature / enabled_tools / tool_chain + cost；捕获 / 校验 / 整树派生  |
 | `case.rs`            | 从 `eval/cases/capability.jsonl` 与 `regression.jsonl` 加载用例；capability 优先                                                     |
-| `metrics.rs`         | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与多次试验交集                                                           |
+| `metrics/`           | 指标：`evaluate`（单次打分）、`aggregate`（逐用例/基因组聚合）、`tools` / `chain` / `answer`、`paired`（McNemar）                    |
 | `judge.rs`           | LLM Judge 评 `success_criteria`；明确“Tools called 是工具调用要求的权威事实”                                                         |
 | `candidate/`         | 7 类候选生成：`prompt` / `tools`（策略+链路）/ `model` / `budget` / `temperature` / `no_failure`；工具归属感知                       |
 | `budget.rs`          | 单轮进化的 token 硬上限；超限时跳过候选并显式报告                                                                                    |

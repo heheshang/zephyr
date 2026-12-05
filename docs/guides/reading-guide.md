@@ -96,7 +96,7 @@ flowchart LR
 | 顺序 | 文件                          | 读它是为了知道                               |
 | ---- | ----------------------------- | -------------------------------------------- |
 | 21   | `src/evolution/genome.rs`     | 基因组如何从基线树捕获、校验与全维度派生     |
-| 22   | `src/evolution/metrics.rs`    | 工具/链路/回答/延迟/token/成本如何计算与聚合 |
+| 22   | `src/evolution/metrics/`      | 工具/链路/回答/延迟/token/成本如何计算与聚合 |
 | 23   | `src/evolution/candidate.rs`  | 候选从哪来；工具归属与“至少两条失败证据”规则 |
 | 24   | `src/evolution/experiment.rs` | 回放为什么必须独立会话、固定温度、整树派生   |
 | 25   | `src/evolution/gate/`       | 多目标门槛 + 目标用例守卫 + McNemar          |
