@@ -1,7 +1,11 @@
 # 控制台与平台化（设计草案）
 
-> 状态：**设计已定稿，代码未实施**。完整设计、取舍与一手资料见
-> [`docs/design/web3-agent-tauri.md`](../design/web3-agent-tauri.md)。
+> 状态：**RFC Draft，代码未实施**。完整设计、取舍与一手资料见
+> [RFC 0003](../rfcs/0003-tauri-agent-console.md)。
+>
+> 说明：本草案写于 `src/improve/` 时期。当前 RSI 已由 `src/evolution/`
+> 实现，基因组、逐次指标与激活历史都在 `.zephyr/evolution.db`；
+> 目前没有独立提示词文件层或 `zephyr-improve` CLI。
 
 终端 REPL 已经能驱动完整的 agent 树，但它只解决「能跑」。当需要回答
 「这次为什么慢了」「提示词改完到底有没有用」「哪个工具该关掉」时，
@@ -15,7 +19,7 @@
 
 | 缺口       | 现状                                                              | 控制台要补的                                |
 | ---------- | ----------------------------------------------------------------- | ------------------------------------------- |
-| 提示词编辑 | 只能改 `.zephyr/prompts/<agent>.md` 或跑 CLI                      | 编辑 / diff / 版本历史 / 回滚 / 试跑        |
+| 提示词编辑 | 只能改 `src/app/prompts.rs` 的内置常量，或由 `/evolve` 的基因组改     | 编辑 / diff / 版本历史 / 回滚 / 试跑        |
 | 工具启用   | `src/app/builder.rs` 硬编码，进程启动后不可改                     | 工具注册表 + JSON 策略 + 重启生效           |
 | RAG 语料   | 只能靠 agent 调 `add_knowledge`                                   | 上传 / 切片预览 / 向量重建 / 检索试跑       |
 | 调用流程   | Langfuse 有 span 树但需离开本地；本地只有 JSONL 文本              | 本地内嵌 trace 树（agent → LLM → 工具结果） |
@@ -58,6 +62,6 @@
 - **判定逻辑只有一份**：GUI 只调用 `eval/*.py` 并解析 JSON，**不重写任何判定**——否则会出现「GUI 说通过、CI 说失败」。
 - **提升是人的决定**：`auto_promote` 默认 `false`，元改进 `allows_auto_promote()` 全为 `false`；GUI 不提供一键自动提升。
 - **改配置一律「重启生效」**：与提示词提升的既有语义一致，不给 `Agent` 加可变接口——那会破坏 `derive_tree` 的变量隔离。
-- **手改提示词写磁盘层**（`.zephyr/prompts/`），不直写 `active_versions`。后者是「评估通过后生效」的，带证据链；直写会绕过评估。
+- **手改提示词写磁盘层**（目标态 `.zephyr/prompts/`），不直写生效版本。后者是「评估通过后生效」的，带证据链；直写会绕过评估。
 - **指标不混量纲**：工具正确性 / 终态达成 / `pass^k` / 成本 / Judge 分组呈现；成本不进门禁，Judge 标注为参考，禁止把不同量纲求平均。
 - **RAG 阈值如实呈现**：Hybrid 模式**不套用** `min_similarity`，只有 VectorOnly 套用；GUI 必须显示当前模式下阈值是否生效。

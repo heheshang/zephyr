@@ -1,11 +1,16 @@
-# Zephyr 的 RSI（Recursive Self-Improvement）改造建议
+# RFC 0001: Zephyr 的 RSI（Recursive Self-Improvement）改造建议
 
+> RFC：0001
+> 状态：**Superseded**（被 `src/evolution/` 六维进化引擎取代）
+> 类型：设计提案
+> 创建：2026-12-04
+>
 > 基于 2025 年 RSI 综述族的三篇核心工作，结合本仓库现状给出可落地的改造路线。
 >
 > - _Towards AI That Improves Itself: A Survey of Recursive Self-Improvement_（哈工大(深圳)/港大/国大，2025）
 > - _The Path to Recursive Self-Improving Agents_（阿里巴巴，2025）
 > - _A Survey of Self-Evolving Agents_（港科大广 / CMU / UCSD，2025）
-
+>
 > **状态更新（2026-12-04）**：本文件描述的 `src/improve/` 已被 `src/evolution/` 六维进化引擎替换。
 > 本文保留作为**早期 RSI（仅提示词单维）设计记录**；当前实现与真实进化结果见 README「阶段 ㉖ RSI 进化引擎 v2」
 > 以及 `src/evolution/`。
@@ -259,7 +264,7 @@ badcase 语料与评测集，本仓库没有。当前做到的是**机制层可�
   （tier → 失败率 → `case_id`）搬进**进化循环**，
   用例选择从 `max_cases` **纯位置截断**改成**按课程排序取前 N 条**，
   提案证据也按同一顺序。
-  详见 `docs/design/evolution-curriculum.md`。
+  详见 [`docs/design/evolution-curriculum.md`](../design/evolution-curriculum.md)。
 
 ### 1.3 自演化 agent 综述的「改什么」四支柱
 
@@ -1439,7 +1444,7 @@ pass^k 样本不足 `needs_more_evidence`）。
 **机制本身不认识任何具体领域**。
 
 机制住在 `src/improve/` 里（提案 → 验证 → 落地），
-它只认 [`Evidence`](../../src/improve/evidence.rs) 这个数据结构——
+它只认 `Evidence` 这个数据结构——
 不认 "math agent"、"calculator 工具"、"sqlite-vec 向量库"。
 
 真正绑死领域的是**证据从哪来**。所以泛化的关键是**证据源可插拔**：

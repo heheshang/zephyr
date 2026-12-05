@@ -1,5 +1,9 @@
 # 技术演进流程
 
+> 定位：本目录是**已完成的演进历史**，用于理解项目如何走到今天；**不是路线图**。
+> 未完成事项见 `docs/guides/limitations.md` 与 `docs/rfcs/`；
+> 当前行为以 `src/` 与 `docs/architecture/` 为准。
+
 本节按 git tag 记录的真实提交顺序，梳理 Zephyr 从"能调用 LLM"到"可运营的多智能体终端"的全过程。每个阶段都说明三件事：**当时要解决什么问题**、**代码上怎么落地**、**留下了什么可复用的结构**。
 
 ### 演进主线
@@ -35,7 +39,7 @@ timeline
         ep18 评测解耦 : Rust 只采集，Python 只评判
         ep19 A2A 模块化 : 按概念拆子模块，统一阻塞/流式
     section 自我进化
-        六维基因组 : prompt / model / budget / tools / chain / temperature
+        进化基因组 : prompt / model / budget / tools / chain / temperature / cost
         回放与目标守卫 : 只在目标用例改善时提升
         热替换与诊断 : LiveTree + actual_output / judge_reason
         真实进化 : capability 0/3 → 3/3
@@ -81,7 +85,7 @@ timeline
 | ㉓ 简洁化重构      | `refactor-simplify-core`      | `120efee`                                     | 2026-11-30 | —          | 怎么修复被绕过的字段、删死代码、消重复                       | `Agent::model` 修复、锁中毒不 panic                                                                     |
 | ㉔ 核心封装重构    | `refactor-core-encapsulation` | `8401bac`                                     | 2026-12-02 | 38 文件    | 怎么让"已经写好的意图"真正落到代码里                         | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs`                                              |
 | ㉕ 生产级加固      | PR #1（无新 tag）             | `6f75892` / `58ad50f` / `93e8221` / `98a72a8` | 2026-12-04 | 约 80 文件 | 怎么从"能跑"走到"可生产"：分层、取消、持久化、成本、安全边界 | `conversation` / `execution` / `observation` 内核、SQLite 会话/任务、`AgentProfile`、RAG 重排、轨迹成本 |
-| ㉖ RSI 进化引擎 v2 | 无新 tag                      | `a95159c` / `8f695d4` / `a525a11` 等          | 2026-12-04 | 约 30 文件 | 怎么让 Agent 在六个维度上用证据改进自己，并热替换生效        | `src/evolution/`、六维基因组、目标守卫、`LiveTree`、诊断落库                                            |
+| ㉖ RSI 进化引擎 v2 | 无新 tag                      | `a95159c` / `8f695d4` / `a525a11` 等          | 2026-12-04 | 约 30 文件 | 怎么让 Agent 在多个维度上用证据改进自己，并热替换生效        | `src/evolution/`、进化基因组、目标守卫、`LiveTree`、诊断落库                                            |
 
 > **tag 与提交的对应关系说明**：
 >

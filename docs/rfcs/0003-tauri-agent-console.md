@@ -1,8 +1,10 @@
-# Zephyr Control Deck —— Tauri 2.0 综合 Agent 控制台设计
+# RFC 0003: Zephyr Control Deck —— Tauri 2.0 综合 Agent 控制台设计
 
-> 状态：**设计草案（未实施）**
+> RFC：0003
+> 状态：**Draft**（设计草案，未实施）
+> 类型：产品 / 架构提案
 > 目标版本：Tauri 2.0
-> 相关文档：`docs/design/rsi-self-improvement.md`（RSI 主线）、本文件（控制台与综合 Agent）
+> 相关文档：RFC 0001（RSI 主线）、本文件（控制台与综合 Agent）
 
 ---
 
@@ -420,7 +422,7 @@ pub struct StepRecord {
 
 这也顺带暴露一个既有缺口：**A2A 路径不产生 Outcome 投影**（`app/turn.rs` 是 `finish_turn()` 的唯一调用点，A2A 服务端路径完全绕开它）。GUI 若要覆盖 A2A 流量，需要在 `server/executor.rs` 也补一次 `finish_turn()`。这属于**独立议题**，本设计只标注，不顺手改。
 
-**前端渲染：调用流程树**
+#### 前端渲染：调用流程树
 
 ```text
 ▾ assistant                                   [12 steps]
@@ -474,7 +476,7 @@ pub struct StepRecord {
 > 原因：成本降低**不等于**能力提升。候选提示词如果让 agent「少调工具、直接瞎编答案」，D 组会大幅改善，A/B/C 组会退化 —— 门槛必须挡住这种情况。
 >
 > **所以 D 组在 GUI 里是「成本视图」，不是「效果视图」。** 混在一起会诱导用户「优化」出一个更便宜但更蠢的 agent。
-
+>
 > **⚠️ 关于 E 组（语义 Judge）的严肃提醒**
 >
 > E 组**依赖 Langfuse 在线 Judge**，需要凭据、耗时秒级、且是 LLM 判定（会误判）。因此：

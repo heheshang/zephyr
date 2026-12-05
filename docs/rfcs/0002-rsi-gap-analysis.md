@@ -1,5 +1,10 @@
-# 对照《看懂 RSI：2026 年 AI 自我进化的 8 个主流共识》的差距分析
+# RFC 0002: 对照《看懂 RSI：2026 年 AI 自我进化的 8 个主流共识》的差距分析
 
+> RFC：0002
+> 状态：**Informational**（差距分析与路线图；部分条目已实现）
+> 类型：研究与路线图
+> 创建：2026-12-04
+>
 > 文章：[看懂 RSI：2026 年 AI 自我进化的 8 个主流共识](https://mp.weixin.qq.com/s/T_Z1d-2vvl42JYvtbEnGdw)
 > （作者 AI贺贺；引用 METR 2026.11、RAND 2026.10、《The Last AI Built by Humans》2026.09、
 > AlphaEvolve、Darwin Gödel Machine、AIDE²、SEAL、Contextual Drag 等）
@@ -61,7 +66,7 @@ Zephyr 的对应：自动进化**默认开启**（`ZEPHYR_EVOLUTION_AUTO`），
 | L4   | 上线后根据真实环境持续更新记忆和技能 |
 | L5   | 改写搜索算法、评估机制和训练逻辑本身 |
 
-仓库 `docs/design/rsi-self-improvement.md` 用的是**阿里综述**的阶梯：
+仓库 `0001-rsi-improve-loop.md` 用的是**阿里综述**的阶梯：
 
 | 级别 | 仓库的定义     | 判据列              |
 | ---- | -------------- | ------------------- |
@@ -74,7 +79,7 @@ Zephyr 的对应：自动进化**默认开启**（`ZEPHYR_EVOLUTION_AUTO`），
 **两套阶梯的轴完全不同**：仓库按「自主性维度数」分，文章按「**改什么**」分
 （流程 → 目标 → 数据/课程 → 记忆/技能 → 搜索与评估机制本身）。
 
-**两套阶梯并列记录**：`docs/design/rsi-self-improvement.md` §1.2b
+| **两套阶梯并列记录**：`0001-rsi-improve-loop.md` §1.2b |
 「第二套阶梯：按『改什么』分（并列记录，不替换）」。
 
 **按文章的阶梯，仓库有两个缺口**（第二个是刻意的）：
@@ -107,12 +112,12 @@ Zephyr 的对应：自动进化**默认开启**（`ZEPHYR_EVOLUTION_AUTO`），
   返回 `None`）。
 
   这一条**是刻意的、也是对的**——改门槛 = 改裁判，裁判能自己改自己就自己发奖牌。
-  仓库的取舍比文章更保守，但理由成立（见 `rsi-self-improvement.md` 第四期）。
+  仓库的取舍比文章更保守，但理由成立（见 [RFC 0001](0001-rsi-improve-loop.md) 第四期）。
 
 **建议**：把文章的阶梯作为**第二维度**记进设计文档，与现有阶梯并列，
 而不是替换——两套阶梯各自有用，仓库现有那套更精确地刻画了「自主性」。
 
-**✅ 已落地**：`docs/design/rsi-self-improvement.md` 新增 §1.2b
+**✅ 已落地**：`0001-rsi-improve-loop.md` 新增 §1.2b
 「第二套阶梯：按『改什么』分（并列记录，不替换）」，
 把文章的五级与仓库对应物逐级对照，并标出两个 ⚠️：
 
@@ -170,7 +175,7 @@ Zephyr 已有：
 危险工具**根本不在工具箱里**，模型看不到也就不会调。
 
 **为什么是白名单而不是容器沙箱**（关键取舍，详见
-[`evolution-isolation.md`](evolution-isolation.md)）：
+[`evolution-isolation.md`](../design/evolution-isolation.md)）：
 
 1. 全部 9 条评估用例只用到 `calculator` / `search_knowledge` / `reflection`
    ——**没有一条需要跑代码、删文件或上传文件**。危险工具之所以在评估期可用，
@@ -208,7 +213,7 @@ Zephyr 的裁判设计**方向是对的**：
 「针对评估集过拟合」和「真的变好」在指标上不可区分。
 
 **已实现**（`src/evolution/holdout.rs`，设计见
-[`evolution-holdout.md`](evolution-holdout.md)）：
+[`evolution-holdout.md`](../design/evolution-holdout.md)）：
 
 - **「隐藏」= 不参与提案**，不是不参与判定——
   holdout 仍参与基线与候选的评估，否则两者不在同一批上，指标不可比；
@@ -241,7 +246,7 @@ Zephyr 的裁判设计**方向是对的**：
 而它们来自**被拒绝**的候选——正是 Contextual Drag 的现场。
 
 **实现**（`src/evolution/forgetting.rs`，设计见
-[`evolution-forgetting.md`](evolution-forgetting.md)）：
+[`evolution-forgetting.md`](../design/evolution-forgetting.md)）：
 
 - `AgentGenome::evolved_hints` 显式记账「哪些是进化加的」；
 - 只淘汰**明确拒绝**（持平 / 退化）的规则，`needs_more_evidence` 不触发
@@ -278,7 +283,7 @@ Zephyr 的裁判设计**方向是对的**：
 百炼托管模型的公开定价是**事实**，只是会漂移。
 
 `src/evolution/pricing.rs` 的做法（详见
-[`evolution-pricing.md`](evolution-pricing.md)）：
+[`evolution-pricing.md`](../design/evolution-pricing.md)）：
 
 - 内置默认价只覆盖**仓库实际在用的**模型
   （`qwen-plus` / `qwen-max` / `text-embedding-v3`）；
@@ -332,7 +337,7 @@ evolution: activated generation N (gN-...)
 这与三处约定冲突：
 
 1. 文章第 7、8 条（人工审批是硬规定）；
-2. 仓库自己的设计文档 `rsi-self-improvement.md`：
+2. 仓库自己的设计文档 [RFC 0001](0001-rsi-improve-loop.md)：
    「**`auto_promote` 默认 `false`**。提升是人的决定——
    几条 badcase 不足以支撑自动提升」；
 3. 仓库既有约定（README「已知限制」也写着改配置一律「需重启生效」，
@@ -381,7 +386,7 @@ Zephyr 的现状：
 | 多轮放大防护           | 无代数上限的硬约束（`max_generations` 默认 1，但可配大）                       | 中   |
 
 **实现**（`src/evolution/isolation.rs`，设计见
-[`evolution-isolation.md`](evolution-isolation.md)）：
+[`evolution-isolation.md`](../design/evolution-isolation.md)）：
 
 - 白名单**从用例的 `expected_tools` 推导** ∪ 控制流工具
   （`transfer_to_agent` / `reflection` / `final_answer`）；
@@ -426,7 +431,7 @@ Zephyr 的现状：
 | 评估隔离        | `src/evolution/isolation.rs`（白名单推导）+ `genome.rs::apply_isolation`（落地） |
 | 隔离可见性      | `src/app/commands.rs`（`/evolve` 显示白名单与已隔离工具）                        |
 | 成本单价        | `src/evolution/pricing.rs`（内置可核实价 + 三级覆盖）                            |
-| 成本并列报告    | `src/app/commands.rs`（`/evolve` 能力与成本并列 + 价格来源）                    |
-| 课程排序        | `src/evolution/curriculum.rs`（排序）+ `cycle.rs`（接入提案与评估）             |
+| 成本并列报告    | `src/app/commands.rs`（`/evolve` 能力与成本并列 + 价格来源）                     |
+| 课程排序        | `src/evolution/curriculum.rs`（排序）+ `cycle.rs`（接入提案与评估）              |
 | 目标口径统一    | `src/evolution/gate.rs`（`pass_k` 判定）+ `curriculum.rs`（`failing_case_ids`）  |
-| 两套阶梯并列    | `docs/design/rsi-self-improvement.md` §1.2b                                      |
+| 两套阶梯并列    | `0001-rsi-improve-loop.md` §1.2b                                                 |

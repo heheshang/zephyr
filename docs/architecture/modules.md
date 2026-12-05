@@ -74,16 +74,22 @@ pub trait AgentObserver: Send + Sync {
 
 ### `src/evolution/` — RSI 进化引擎
 
-进化引擎回答：Agent 能不能在**六个维度**上基于证据改进自己，并自动热替换生效？
+进化引擎回答：Agent 能不能在**多个维度**上基于证据改进自己，并自动热替换生效？
 它站在采集层 `src/eval/` 的**上层**，只消费轨迹、用例与指标，不自己埋点。
 
 | 文件                 | 职责                                                                                                                                 |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `genome.rs`          | 六维基因组：instructions / model / max_steps / max_tokens / temperature / enabled_tools / tool_chain；从基线树捕获、校验、全维度派生 |
+| `genome.rs`          | 进化基因组：instructions / model / max_steps / max_tokens / temperature / enabled_tools / tool_chain + cost；捕获 / 校验 / 整树派生  |
 | `case.rs`            | 从 `eval/cases/capability.jsonl` 与 `regression.jsonl` 加载用例；capability 优先                                                     |
 | `metrics.rs`         | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与多次试验交集                                                           |
 | `judge.rs`           | LLM Judge 评 `success_criteria`；明确“Tools called 是工具调用要求的权威事实”                                                         |
 | `candidate.rs`       | 候选生成：提示词拆成工具/链路/答案三类；工具缺失按归属生成 txfer 提示或直接调用提示                                                  |
+| `budget.rs`          | 单轮进化的 token 硬上限；超限时跳过候选并显式报告                                                                                    |
+| `holdout.rs`         | 隐藏测试集切分：提案者看不到 holdout 失败证据，但 holdout 仍参与判分                                                                 |
+| `isolation.rs`       | 评估期工具白名单：从用例的 `expected_tools` ∪ 控制流工具推导，危险工具物理不可用                                                     |
+| `curriculum.rs`      | 课程排序：tier → 失败率 → `case_id`，与 CI 侧 `order_curriculum` 逐项一致                                                            |
+| `forgetting.rs`      | 淘汰被明确证伪的进化规则；`evolved_hints` 记账，原始提示词不受影响                                                                   |
+| `pricing.rs`         | 内置可核实默认单价（带来源/生效月份）+ 环境变量/模型注册表三级覆盖 + 人民币汇率                                                      |
 | `experiment.rs`      | 同批用例、k 次、独立会话回放；评估温度固定并落库                                                                                     |
 | `gate.rs`            | 多目标门槛 + **目标用例守卫** + McNemar + 延迟/token/成本预算                                                                        |
 | `live.rs`            | `LiveTree`：不可变 baseline + 快照原子替换；回滚生成新代数                                                                           |
@@ -97,7 +103,7 @@ pub trait AgentObserver: Send + Sync {
 
 ```mermaid
 flowchart TD
-    E["失败用例<br/>capability + regression"] --> C["候选生成<br/>六维；提示词拆分"]
+    E["失败用例<br/>capability + regression"] --> C["候选生成<br/>7 类维度；提示词拆分"]
     C --> R["回放<br/>同批用例 × k 次 × 独立会话"]
     R --> G["多目标门槛<br/>目标守卫 + 回归/工具/链路/延迟/token"]
     G -->|accept| L["LiveTree 热替换<br/>下一回合/任务生效"]
@@ -106,14 +112,42 @@ flowchart TD
     L --> D[".zephyr/evolution.db<br/>genome / metrics / activation"]
 ```
 
-**六维基因组**：提示词、模型、步数、max_tokens、temperature、工具集、工具链路。
+**在系统中的调用时序**：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as turn / A2A executor
+    participant L as LiveTree
+    participant A as Agent runtime
+    participant E as Evaluator
+    participant C as EvolutionCycle
+    participant S as EvolutionStore
+
+    T->>L: refresh() / current()
+    L-->>T: snapshot(root, agents, genome)
+    T->>A: run_in_context
+    A-->>T: AgentResult
+    T->>E: finish_turn → JSONL
+    T->>C: schedule_evolution_if_due()
+    C->>S: 读取基线与历史失败率
+    C->>C: 生成候选 → 回放 → 门槛
+    alt accept
+        C->>L: 激活新 genome（下一回合/任务生效）
+    else reject / needs_more_evidence
+        C->>S: 记录判定、审计与待淘汰规则
+    end
+```
+
+**基因组字段**：提示词、模型、步数、max_tokens、temperature、工具集、工具链路，外加成本配置（`CostConfig`）。
+候选生成按 `Dimension` 枚举的 7 类来源：`prompt` / `model` / `budget` / `tool-policy` / `tool-chain` / `temperature` / `cost`。
 每次候选只允许改变目标维度，其余继承 baseline，保证指标可归因。
 
-**三条硬规则**：回归集不得退化 → 目标 capability 用例通过率必须提升 →
+**三条硬规则**：回归集不得退化 → 本轮失败证据（全部 tier 的 `pass_k < 1.0`）通过率必须提升 →
 提升必须是数据显著或成本改善，否则拒绝。
 
-**目标用例守卫**：如果本轮由失败的 capability 用例触发，候选必须让该用例
-通过率高于基线；否则即使总体质量更高也拒绝。这防止“靠其他用例提升”的假进化。
+**目标用例守卫**：如果本轮由失败用例触发，候选必须让这些用例的 `pass_k`
+高于基线；否则即使总体质量更高也拒绝。这防止“靠其他用例提升”的假进化。
 
 **热替换**：`LiveTree` 保留启动时的 baseline，新树从 baseline 全维度派生；
 REPL 每回合、A2A 每个任务取一次快照，任务中途不换版本；回滚生成新代数。
@@ -127,6 +161,7 @@ REPL 每回合、A2A 每个任务取一次快照，任务中途不换版本；�
 /evolve            查看当前基因组与最近评估
 /evolve run        立即跑一轮（会调用 LLM，消耗真实 token）
 /evolve rollback   回滚到上一代内容（生成新代数）
+/evolve-log        查看提升审计账（谁改的、为什么改、质量变化）
 ```
 
 自动调度默认开启：每 `ZEPHYR_EVOLUTION_EVERY_TURNS` 个回合后台评估一次；
@@ -723,7 +758,5 @@ To use a skill:
 | `turn.rs`           | `run_turn`：回合状态机、工具审批询问与恢复、终端流式输出与答案渲染                           |
 | `commands.rs`       | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
 | `evaluation.rs`     | `Evaluator`：组装采集层 + 回合收尾（Transcript / Outcome → JSONL）                           |
-| `gate_writeback.rs` | 把 CI 门禁报告回写成 `EvaluationRecord`，让改进历史与 CI 历史对账                            |
-| `runner.rs`         | `run_with_instructions`：整树派生 agent 并替换任意多个 agent 的提示词（试跑用）              |
 | `render.rs`         | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
 | `help.rs`           | `HELP` 常量：`/help` 与 `--help` 的内容                                                      |

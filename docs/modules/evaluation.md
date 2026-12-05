@@ -1,5 +1,7 @@
 # 评估与可观测性架构
 
+## 总览
+
 ### 核心分工：采集层只做一件事，评判层承担全部智能
 
 这条路线成立的前提是一个清晰的分工判断：
@@ -26,6 +28,47 @@ Grader 的职责是对 Transcript 或 Outcome 打分，而不是让采集层去�
 | ------------ | --------------- | ------------------------------ |
 | OTLP span 树 | 人 / Langfuse   | "哪里慢？""哪一步错了？"       |
 | JSONL 行     | 机器 / DeepEval | "工具调对了吗？""终态对了吗？" |
+
+整体数据流：
+
+```mermaid
+flowchart TB
+    subgraph RUST["Rust 采集层 src/eval/"]
+        RT["Agent runtime"] --> OBS["AgentObserver 契约"]
+        OBS --> TR["Transcript<br/>完整轨迹"]
+        OBS --> OUT["Outcome<br/>环境终态"]
+        TR --> OTLP["OTLP HTTP exporter"]
+        OUT --> JSONL[".zephyr/traces/*.jsonl"]
+    end
+    OTLP --> LF["Langfuse<br/>Judge / Badcase"]
+    JSONL --> PY["eval/*.py<br/>确定性指标 / pass^k"]
+    PY --> CI["CI 门禁 / 回归"]
+    LF -. 失败 trace 固化 .-> PY
+```
+
+### 一次回合的采集时序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as app/turn.rs
+    participant A as Agent runtime
+    participant O as OTelObserver
+    participant E as Evaluator
+    participant W as JsonlTraceWriter
+    participant X as OTLP exporter
+
+    T->>A: run_in_context(context)
+    A->>O: start_agent / start_chat / start_tool
+    Note over O: scope Drop 时结束 span（RAII）
+    A-->>T: AgentResult
+
+    T->>E: finish_turn(context, speaker, success)
+    E->>E: Transcript::from_events + OutcomeSnapshot
+    E-->>W: TraceRecord → JSONL
+    O-->>X: 已结束的 span 批量导出
+    Note over E: 失败轨迹同样落盘；<br/>A2A 服务端路径目前不经过 finish_turn
+```
 
 ### 第 1 层：Rust 采集 —— 严格遵循 OpenTelemetry GenAI 语义约定
 
@@ -195,6 +238,19 @@ CI 门禁的执行顺序必须是**先用确定性指标拦截硬失败，再让
 三个理由：**可靠**（断言工具名和入参不会误判，Judge 会）、
 **快**（毫秒级 vs 秒级）、**便宜**（不烧 token）。
 一条"模型选错了工具"的失败，不该花一次 LLM 调用和几十秒才能发现。
+
+```mermaid
+flowchart LR
+    TRACE[".zephyr/traces/*.jsonl"] --> LOAD["trace_case.py<br/>加载 TraceCase"]
+    LOAD --> DET["deterministic_metrics.py<br/>工具 / 终态 / schema"]
+    DET -->|失败| FAIL["门禁失败"]
+    DET -->|通过| PK["pass_k.py<br/>Wilson 下界"]
+    PK --> GATE{"--gate-mode"}
+    GATE -->|converging| ALL["全部 tier 必须通过"]
+    GATE -->|exploring| REG["只要求 regression"]
+    ALL --> REPORT["退出码 / JSON 报告"]
+    REG --> REPORT
+```
 
 > **为什么 Outcome 断言不能被 Judge 替代**：
 > `outcome_snapshot` 断言的是**环境终态**——"数据库里是否真的多了一条记录"。
@@ -502,7 +558,7 @@ CI 的 `badcase-refill` job 把候选用例写到 `eval/cases/candidates.jsonl` 
 > 确定性门禁刻意**不装 deepeval**：它是 CI 的地基，必须在任何环境下都能跑；
 > 装了 deepeval 反而引入一堆传递依赖的失败面。
 > DeepEval 原生断言见 `eval/test_deepeval_native.py`（需 `pip install -r eval/requirements.txt`）。
-
+>
 > `observability` 用 `continue-on-error: true`：观测报告是**给人看的现状快照**，
 > 它的价值在于让人主动发现退化，而不是在 PR 上硬拦。
 
@@ -515,7 +571,10 @@ src/eval/                    Rust 采集层
 ├── transcript.rs            Transcript / TranscriptMessage / TranscriptPart
 ├── outcome.rs               OutcomeSnapshot / OutcomeSource
 ├── jsonl.rs                 TraceRecord / JsonlTraceWriter
-└── telemetry.rs             Telemetry / TelemetryConfig（OTLP HTTP 导出器装配）
+├── cost.rs                  token → 成本估算（显式配置单价时）
+├── redact.rs                遥测内容脱敏
+├── telemetry.rs             Telemetry / TelemetryConfig（OTLP HTTP 导出器装配）
+└── observer/otel.rs         唯一认识 opentelemetry 的观测后端
 
 eval/                        外部评估层（Python）
 ├── trace_case.py            TraceCase 数据契约 + JSONL 加载
@@ -533,6 +592,7 @@ eval/                        外部评估层（Python）
 ├── requirements.txt         Python 依赖（可选）
 └── cases/                   回归用例
     ├── regression.jsonl     CI 回归集（全绿）
+    ├── capability.jsonl     能力用例
     └── examples/            示例（含已知坏例，不参与门禁）
 
 docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
@@ -540,13 +600,21 @@ docker/langfuse/             Langfuse 本地部署（第 2 层落地面）
 ├── generate-env.sh          生成随机密钥的 .env（不入库）
 └── .env                     实际凭据（.gitignore 已排除）
 
-docs/design/                 设计决策（先说清取舍，再实施代码）
-├── rsi-self-improvement.md  早期 RSI 设计（已被 src/evolution 取代）
-├── rsi-gap-vs-2026-consensus.md  对照 2026 年 RSI 共识的逐条差距分析
-├── evolution-token-budget.md      单轮 token 预算的设计取舍
-├── evolution-forgetting.md        进化层遗忘机制的设计取舍
-├── evolution-holdout.md          隐藏测试集的设计取舍
-├── eval-decoupling.md       采集层与评判层解耦
+docs/design/                 已实现功能的设计记录（9 篇）
 ├── core-refactor.md         核心封装重构
-└── web3-agent-tauri.md      Tauri 2.0 控制台（设计草案，未实施）
+├── eval-decoupling.md       采集层与评判层解耦
+├── evolution-token-budget.md      单轮 token 预算
+├── evolution-forgetting.md        进化层遗忘机制
+├── evolution-holdout.md           隐藏测试集
+├── evolution-isolation.md         评估期工具白名单
+├── evolution-pricing.md           成本维度与内置单价
+├── evolution-curriculum.md        课程排序
+└── evolution-target-alignment.md 目标口径统一
+
+docs/rfcs/                   未实现 / 历史提案（RFC 流程）
+├── README.md                RFC 状态机、流程与索引
+├── TEMPLATE.md              RFC 模板
+├── 0001-rsi-improve-loop.md 早期 RSI 方案（Superseded）
+├── 0002-rsi-gap-analysis.md 对照 2026 RSI 共识的差距分析（Informational）
+└── 0003-tauri-agent-console.md Tauri 2.0 控制台（Draft）
 ```

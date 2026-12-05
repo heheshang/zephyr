@@ -59,10 +59,16 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_OTEL_RECORD_CONTENT_ENV`           | `ZEPHYR_OTEL_RECORD_CONTENT`   | 内容录制开关（默认开）                |
 | `LANGFUSE_LOCAL_ENV_FILE`                  | `docker/langfuse/.env`         | 本地 Langfuse 凭据回退来源            |
 
-阶段 ㉕ 新增的运行配置：
+运行配置（环境变量）：
 
 | 环境变量                                                      | 默认值                   | 说明                                                               |
 | ------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------ |
+| `CODE_EXECUTION`                                              | `off`                    | `off` / `podman` / `docker`；启用沙箱 Python / Bash                |
+| `SANDBOX_WORKSPACE`                                           | `./workspace`            | 宿主目录挂载为容器内 `/workspace`                                  |
+| `UPLOAD_ROOT`                                                 | 未设置                   | 上传白名单根目录；不设则不注册 `upload_file`                       |
+| `SKILLS_DIR`                                                  | 未设置                   | 技能目录，扫描其中的 `SKILL.md`                                    |
+| `GITHUB_TOKEN`                                                | 未设置                   | 提高 `github_stars` 的 GitHub API 速率限制                         |
+| `PDFIUM_LIB_PATH`                                             | 未设置                   | PDFium 动态库路径；读取 PDF 附件时使用                             |
 | `ZEPHYR_WORKSPACE_ROOT`                                       | `.`                      | 文件工具允许访问的工作区根；拒绝根外绝对路径、`..` 与 symlink 逃逸 |
 | `ZEPHYR_STREAMING`                                            | `1`                      | 终端流式输出；设 `0` 退回完整 Markdown 渲染                        |
 | `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS`                             | `120`                    | 单次 LLM 请求超时                                                  |
@@ -70,6 +76,7 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_LLM_MAX_TOKENS`                                       | `2048`                   | 单次回复 max_tokens（运行时夹到 1 ~ 32768）                        |
 | `ZEPHYR_MODEL_ASSISTANT` / `_RESEARCHER` / `_MATH` / `_CODER` | `qwen-plus`              | 按 agent 覆盖模型，实现简单成本路由                                |
 | `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_`                    | 未设置                   | 每百万 token 单价（美元）；两者都设置才写 `estimated_cost_usd`     |
+| `ZEPHYR_CNY_USD_RATE`                                         | `0.14`                   | 人民币→美元汇率，用于进化成本报告里的内置价格换算                  |
 | `ZEPHYR_EVOLUTION_AUTO`                                       | `1`                      | 自动进化开关；设 `0` 只保留手动 `/evolve run`                      |
 | `ZEPHYR_EVOLUTION_EVERY_TURNS`                                | `10`                     | 每 N 个用户回合后台评估一次                                        |
 | `ZEPHYR_EVOLUTION_TRIALS`                                     | `2`                      | 每条用例回放次数；`pass^k` 需要 k 次全对                           |
@@ -79,11 +86,20 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_EVOLUTION_AUTO_ROLLBACK`                              | `1`                      | 生效版本相对父版本显著退化时自动回滚                               |
 | `ZEPHYR_EVOLUTION_LLM_PROPOSALS`                              | `1`                      | 每代用失败证据生成一个额外提示词候选                               |
 | `ZEPHYR_EVOLUTION_TEMPERATURE`                                | `0.0`                    | 评估温度；会写入被提升的 genome，保证线上一致                      |
-| `ZEPHYR_MODEL_REGISTRY`                                       | 未设置                   | 模型注册表 JSON（含单价）；未配置时成本为 `null`                   |
+| `ZEPHYR_EVOLUTION_MAX_TOKENS`                                 | `0`（不限）              | 单轮进化 token 硬上限；超限跳过候选并显式报告                      |
+| `ZEPHYR_EVOLUTION_HOLDOUT_RATIO`                              | `0.2`                    | 隐藏测试集比例；设 `0` 关闭切分                                    |
+| `ZEPHYR_MODEL_REGISTRY`                                       | 未设置                   | 模型注册表 JSON **文件路径**（含单价）；未配置时成本走内置默认价   |
 | `ZEPHYR_EVOLUTION_MODELS`                                     | 内置 Qwen 备选           | 逗号分隔的候选模型名                                               |
+| `ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED`           | `1`                      | 设 `0` 分别关闭 OTLP 导出 / JSONL 轨迹落盘                         |
+| `ZEPHYR_OTEL_RECORD_CONTENT`                                  | `1`                      | 设 `0` 关闭输入/输出内容录制                                       |
 | `ZEPHYR_OTEL_TRACE_ID`                                        | 未设置                   | 32 位十六进制；把本次运行的 span 挂到**已存在**的上游 trace 上     |
-| `OTEL_EXPORTER_OTLP_HEADERS`                                  | 未设置                   | OTLP 请求头（如 `Authorization=...`）；与 traces 端点配合使用      |
+| `LANGFUSE_HOST` / `_PUBLIC_KEY` / `_SECRET_KEY`               | 回退本地 `.env`          | Langfuse 接入；缺省时读取 `docker/langfuse/.env`                   |
+| `OTEL_EXPORTER_OTLP_*`                                        | 未设置                   | 显式指定 traces 端点（`TRACES_ENDPOINT`）与请求头（`HEADERS`）     |
 | `ZEPHYR_CLICKHOUSE_HOST`                                      | `http://localhost:58123` | `eval/observe.py` 从 ClickHouse 聚合指标时使用的地址（Python 侧）  |
+
+> **成本的两套口径**：轨迹里的 `estimated_cost_usd` 只在显式设置 `ZEPHYR_PRICE_*` 时计算；
+> 进化报告的成本维度走 `src/evolution/pricing.rs` 的三级优先级
+> （环境变量 > 模型注册表 > 内置可核实默认价），内置表未命中时仍返回 `None`，不编数字。
 
 持久化文件：
 
@@ -92,7 +108,6 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `.zephyr/sessions.db`                                                                         | `SqliteSessionManager` 会话历史；打开失败回退内存                    |
 | `.zephyr/a2a_tasks.db`                                                                        | `SqliteTaskStore` A2A 任务；重启后仍可按 `taskId` / `contextId` 查询 |
 | `.zephyr/memory.db` / `.zephyr/strategy.db` / `.zephyr/knowledge.db` / `.zephyr/evolution.db` | 记忆、策略规则、知识库、进化状态                                     |
-| `.zephyr/prompts/<agent>.md`                                                                  | 手工提示词（磁盘层，优先级低于被接受的改进版本）                     |
 | `.zephyr/traces/*.jsonl`                                                                      | JSONL 轨迹（每行一个 `TraceRecord`）                                 |
 
 > **命名说明**：常量名沿用了"角色代号"风格（`GPT_6_LUNA_PRO` 等），但实际值是百炼网关的 Qwen 系列。修改时注意 `TaskMemoryManager` 的 embedding 模型也引用了 `TEXT_EMBEDDING_3_SMALL_MODEL`，改动需同步调用点。

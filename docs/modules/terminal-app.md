@@ -6,6 +6,24 @@
   解析参数 ──▶ 组装应用 ──▶ REPL 循环 ──▶ 退出
 ```
 
+对应的装配依赖：
+
+```mermaid
+flowchart TD
+    MAIN["main.rs"] --> BUILD["build_app"]
+    BUILD --> TOOL["build_toolbox<br/>MCP 失败 → 基础工具箱"]
+    TOOL --> OPT["记忆 / 策略 / 知识库<br/>失败只 warning"]
+    OPT --> PROFILE["profiles 工具搬运 + github_stars"]
+    PROFILE --> CODE["register_code_tools<br/>沙箱工具与技能"]
+    CODE --> PEER["discover_peers / attach_peers"]
+    PEER --> EVAL["Evaluator::init → observer"]
+    EVAL --> AGENTS["专家 agent + 根 agent + callbacks"]
+    AGENTS --> LIVE["EvolutionStore + LiveTree"]
+    LIVE --> SRV["A2A Server<br/>一次性模式跳过"]
+    SRV --> APP["App"]
+    APP --> REPL["run_turn / commands"]
+```
+
 具体逻辑按职责拆进 `src/app/`：
 
 | 文件            | 职责                                        |
@@ -53,6 +71,18 @@
 一个 agent 框架不该因为记忆库建不起来就整个不能用。
 
 ### 一个回合的状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running: 用户输入
+    Running --> Complete: 成功 Complete
+    Running --> Pending: PendingConfirmation
+    Pending --> Running: 写回 confirmations 后续跑
+    Running --> Error: 错误 Error
+    Complete --> [*]
+    Error --> [*]
+    note right of Pending: MAX_APPROVAL_ROUNDS = 5
+```
 
 ```
   用户输入

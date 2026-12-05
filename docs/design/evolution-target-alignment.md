@@ -1,6 +1,6 @@
 # 进化目标口径统一：`required_cases` 与门槛判定
 
-> 状态：**已实施**
+> 状态：**已实现**（本文是设计记录，不是新需求提案）
 > 关联：`src/evolution/cycle.rs` / `src/evolution/gate.rs` / `src/evolution/curriculum.rs`
 
 ## 1. 问题

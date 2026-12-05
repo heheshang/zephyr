@@ -251,3 +251,49 @@ flowchart LR
     style A7 fill:#fff4e6
     style B4 fill:#f0e8ff
 ```
+
+### 6. Agent 节点流转（转移 / 重规划 / 取消）
+
+Agent 树是启动时固定的静态结构；运行时的「当前执行节点」由三类信号切换：
+`reflection` 触发的重规划、`transfer_to_agent` 触发的交接、以及取消信号。
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running
+    Running --> Running: think → act
+    Running --> Replan: reflection.need_replan
+    Replan --> Running: 清空 assistant/tool 轨迹，保留 user 消息
+    Running --> AwaitingApproval: 危险工具 requires_confirmation
+    AwaitingApproval --> Running: 审批结果写回 session.state
+    Running --> Transfer: transfer_to_agent
+    Transfer --> Running: 目标 agent 接手（同一会话）
+    Running --> Complete: final_answer / 纯文本回答
+    Running --> Canceled: Cancellation 信号
+    Running --> Failed: 超过 max_steps 或 MAX_TRANSFERS
+    Complete --> [*]
+    Canceled --> [*]
+    Failed --> [*]
+```
+
+**可转移目标**由树结构计算，不是任意 agent 名：
+
+```mermaid
+flowchart LR
+    CUR["当前 agent"] --> CHILD["子 agent"]
+    CUR --> PARENT["父 agent"]
+    CUR --> SIB["兄弟 agent"]
+    CUR --> SELF["自己（用于回退）"]
+```
+
+关键约束（对应 `runtime.rs` / `execution.rs`）：
+
+| 行为 | 上限 / 语义 | 代码位置 |
+| --- | --- | --- |
+| 重规划 | `MAX_REPLANS = 2`；只清空 assistant/tool 轨迹，保留原始 user 请求 | `ExecutionContext::replan` |
+| 审批 | 优先于转移；待审批时先返回 `PendingConfirmation` | `runtime.rs` 主循环 |
+| 转移 | `MAX_TRANSFERS = 8`；目标 = 子 + 父 + 兄弟；会话与事件共享，步数预算按 agent 复位 | `Agent::transfer_targets`、`record_transfer` |
+| 取消 | 循环顶部与 `step` 的 `select!` 各检查一次；**取消优先于迟到的成功结果** | `Cancellation` |
+
+> 顺序是「重规划 → 审批 → 转移」：先解决思路问题，再处理用户决策，
+> 最后才换执行者。反过来会留下「pending 挂在错误 agent 上」或
+> 「换了专家但思路还是错的」两类问题。

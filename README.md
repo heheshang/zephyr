@@ -2,24 +2,28 @@
 
 AI Agent framework in Rust.
 
-基于 Rust 从零实现的 AI Agent 框架：自带 ReAct 式运行时、工具系统、会话管理、长期记忆（RAG）、上下文优化器、MCP 客户端、代码沙箱、技能（Skill）加载、多智能体编排与 **A2A 协议**（Agent 间跨进程调用），并附带 GAIA 基准评测入口。
+基于 Rust 从零实现的 AI Agent 框架：自带 ReAct 式运行时、工具系统、会话管理、长期记忆、文档知识库（RAG）、上下文优化器、MCP 客户端、代码沙箱、技能（Skill）加载、多智能体编排与 **A2A 协议**（Agent 间跨进程调用），并附带 GAIA 基准评测入口与 RSI 进化引擎。
 
 - crate 名：`zephyr`（edition 2024）
 - LLM 网关：百炼 DashScope 的 OpenAI 兼容接口（`async-openai`）
-- 技术演进路线：[技术演进流程](docs/guides/evolution/README.md)（ep04 → ep19 + 2 个重构里程碑，共 24 个 tag，全部指向本项目自己的提交；2026-12 在 PR #1 中完成生产级加固；另有 4 个 `rsi-*` tag 记录早期改进主线（已被 evolution 引擎替换））
-- 当前生产级能力：分层共享内核、LLM 超时/重试、SSE 流式输出、SQLite 会话与 A2A 任务持久化、文件工作区边界、工具输出不可信标记、OTel 脱敏、RAG 重排与 `recall@k` / `MRR` 评估、轨迹 token/成本记录、CI Rust 门禁
-- 自我进化主线：`src/evolution/` 六维基因组（提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路）——证据 → 候选 → 回放 → 多目标门槛 + 目标用例守卫 → `LiveTree` 热替换；状态落在 `.zephyr/evolution.db`
-- 下一步（设计草案）：Tauri 2.0 综合 Agent 控制台——把已有的库层能力接成「可观察 / 可编辑 / 可度量 / 可自我迭代」的产品，见 [`docs/design/web3-agent-tauri.md`](docs/design/web3-agent-tauri.md)
+- 技术演进路线：[技术演进流程](docs/guides/evolution/README.md)（ep04 → ep19 及交互/重构里程碑，共 23 个 tag，全部指向本项目自己的提交；2026-12 在 PR #1 中完成生产级加固；另有 4 个 `rsi-*` tag 记录早期改进主线（已被 evolution 引擎替换））
+- 当前生产级能力：分层共享内核、LLM 超时/重试、SSE 流式输出、SQLite 会话与 A2A 任务持久化、文件工作区边界、工具输出不可信标记、观测契约与 OTel GenAI 采集、OTel 脱敏、RAG 重排与 `recall@k` / `MRR` 评估、轨迹 token/成本记录、CI Rust 门禁
+- 自我进化主线：`src/evolution/` 多维基因组（提示词 / 模型 / 预算 / 工具策略 / 工具链路 / temperature / 成本）——证据 → 候选 → 回放 → 多目标门槛 + 目标用例守卫 + holdout → `LiveTree` 热替换；评估期工具白名单、单轮 token 预算、课程排序与可核实默认单价；状态落在 `.zephyr/evolution.db`
+- 下一步（RFC 提案）：Tauri 2.0 综合 Agent 控制台——把已有的库层能力接成「可观察 / 可编辑 / 可度量 / 可自我迭代」的产品，见 [RFC 0003](docs/rfcs/0003-tauri-agent-console.md)
 
 ---
 
 ## 文档导航
 
+> 状态约定：`architecture` / `modules` / `guides` 描述**当前实现**；
+> `design` 与 `evolution` 是**已完成事项的历史记录**，用于理解项目为什么是现在这样；
+> `rfcs` 是**未实施**的提案。
+
 ### 演进与阅读
 
 | 主题 | 文档 |
 | ---- | ---- |
-| 技术演进流程（ep04 → ep19 + 重构里程碑 + RSI 进化引擎） | [docs/guides/evolution/README.md](docs/guides/evolution/README.md) |
+| 技术演进历史（已完成：ep04 → ep19 + 重构 + RSI） | [docs/guides/evolution/README.md](docs/guides/evolution/README.md) |
 | 代码阅读路线 | [docs/guides/reading-guide.md](docs/guides/reading-guide.md) |
 
 ### 架构与流程
@@ -27,6 +31,7 @@ AI Agent framework in Rust.
 | 主题 | 文档 |
 | ---- | ---- |
 | 架构总览（图集 / 项目全景脑图 / 分层架构） | [docs/architecture/overview.md](docs/architecture/overview.md) |
+| 系统集成总览（启动装配 / 回合时序 / 集成点） | [docs/architecture/integration.md](docs/architecture/integration.md) |
 | Agent 运行主流程 | [docs/architecture/runtime-flow.md](docs/architecture/runtime-flow.md) |
 | 模块详解（`src/agent/`、`src/llm/`、`src/search/` …） | [docs/architecture/modules.md](docs/architecture/modules.md) |
 
@@ -40,11 +45,12 @@ AI Agent framework in Rust.
 | 终端应用组装层 | [docs/modules/terminal-app.md](docs/modules/terminal-app.md) |
 | 长期记忆系统 | [docs/modules/memory.md](docs/modules/memory.md) |
 | 文档知识库（RAG） | [docs/modules/knowledge.md](docs/modules/knowledge.md) |
+| 检索专题（向量 / FTS5 / RRF） | [docs/knowledge/zephyr-retrieval.md](docs/knowledge/zephyr-retrieval.md) |
 | 上下文优化器 | [docs/modules/context-optimizer.md](docs/modules/context-optimizer.md) |
 | 会话与事件模型 | [docs/modules/session.md](docs/modules/session.md) |
 | GAIA 基准评测 | [docs/modules/gaia.md](docs/modules/gaia.md) |
 | 评估与可观测性架构 | [docs/modules/evaluation.md](docs/modules/evaluation.md) |
-| 控制台与平台化（设计草案） | [docs/modules/console-platform.md](docs/modules/console-platform.md) |
+| 控制台与平台化（RFC 0003） | [docs/modules/console-platform.md](docs/modules/console-platform.md) |
 
 ### 开发与配置
 
@@ -55,7 +61,58 @@ AI Agent framework in Rust.
 | 开发约定与常用命令 | [docs/guides/development.md](docs/guides/development.md) |
 | 已知限制与改进方向 | [docs/guides/limitations.md](docs/guides/limitations.md) |
 | 重构记录：简洁代码之道 | [docs/guides/refactoring.md](docs/guides/refactoring.md) |
-| 设计决策文档 | [docs/design/](docs/design/) |
+| 已结束的设计记录（历史） | [docs/design/](docs/design/) |
+| 新需求 / 设计提案（RFC） | [docs/rfcs/](docs/rfcs/) |
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart TB
+    subgraph ENTRY["入口"]
+        REPL["终端 REPL"]
+        A2A["A2A Server / Client"]
+    end
+    subgraph APP["应用层 src/app"]
+        BUILD["build_app 装配"]
+        TURN["run_turn 回合"]
+    end
+    subgraph ORCH["编排层"]
+        AGENT["agent runtime / tree"]
+        EVOL["evolution 进化引擎"]
+    end
+    subgraph CAP["能力层"]
+        LLM["llm"]
+        TOOL["tool / MCP / sandbox"]
+        MEM["memory / knowledge"]
+        EVAL["eval 采集层"]
+    end
+    subgraph CORE["共享内核"]
+        SESS["session"]
+        EXEC["execution"]
+        OBS["observation 契约"]
+    end
+    REPL --> TURN
+    A2A --> AGENT
+    BUILD --> TURN
+    TURN --> AGENT
+    TURN --> EVOL
+    TURN --> EVAL
+    AGENT --> LLM
+    AGENT --> TOOL
+    AGENT --> MEM
+    AGENT --> SESS
+    AGENT --> EXEC
+    AGENT --> OBS
+    EVOL --> AGENT
+    EVOL --> EVAL
+    EVAL --> OBS
+    EVAL --> EXT["Langfuse / JSONL 门禁"]
+```
+
+启动装配顺序、一次回合的模块协作时序与集成点清单见
+[系统集成总览](docs/architecture/integration.md)。
 
 ---
 
@@ -70,7 +127,7 @@ AI Agent framework in Rust.
 | 事件溯源       | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                                       | `src/conversation.rs`                                                |
 | 长期记忆       | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                                      | `src/memory/`                                                        |
 | 策略规则记忆   | 与事实分开存储：规则注入 instructions、按 agent 分桶、TTL 90 天 + 上限 50 条                | `src/memory/strategy*.rs`                                            |
-| 六维进化基因组 | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路                         | `src/evolution/genome.rs`                                            |
+| 进化基因组     | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路 / 成本配置              | `src/evolution/genome.rs`                                            |
 | 回放实验       | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标               | `src/evolution/experiment.rs`、`metrics.rs`                          |
 | 多目标门槛     | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar                                       | `src/evolution/gate.rs`                                              |
 | 提升审计       | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看                  | `src/evolution/store.rs`、`src/app/commands.rs`                      |
@@ -81,7 +138,7 @@ AI Agent framework in Rust.
 | 进化课程排序   | 按 tier → 失败率 → `case_id` 排学习数据；与 CI 侧规则**逐项一致**                           | `src/evolution/curriculum.rs`                                        |
 | 目标口径统一   | 「必须修的」= 提案证据 = `pass_k < 1.0`（全部 tier）；门槛用 `pass_k` 判定                  | `src/evolution/gate.rs`                                              |
 | 单轮预算       | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见**                                | `src/evolution/budget.rs`                                            |
-| 目标用例守卫   | capability 失败用例必须提升通过率，否则拒绝“假进化”                                         | `src/evolution/gate.rs`、`cycle.rs`                                  |
+| 目标用例守卫   | 本轮失败证据（全部 tier）必须提升 `pass_k`，否则拒绝“假进化”                                | `src/evolution/gate.rs`、`cycle.rs`                                  |
 | 热替换 / 回滚  | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用                               | `src/evolution/live.rs`                                              |
 | 进化持久化     | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段                             | `src/evolution/store.rs`                                             |
 | 成本维度       | 上下文阈值 / 压缩开关 / 记忆 top_k / 工具结果压缩与硬截断                                   | `src/session/cost.rs`、`src/evolution/genome.rs`                     |
@@ -91,6 +148,7 @@ AI Agent framework in Rust.
 | 文档知识库     | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排**       | `src/knowledge/`                                                     |
 | 检索评估       | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                                     | `src/knowledge/rerank.rs`                                            |
 | 知识库工具     | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                                  | `src/tool/knowledge_tool.rs`                                         |
+| GitHub 数据    | `github_stars` 精确查询仓库 Star 数（可用 `GITHUB_TOKEN` 提升限额）                         | `src/tool/github_stars.rs`                                           |
 | 上下文优化     | token 计数、结果压缩、滑动窗口、增量摘要                                                    | `src/agent/callback/before_llm_callback/context_optimizer/`          |
 | 结构化输出     | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                                       | `src/llm/ask.rs`                                                     |
 | LLM 可靠性     | 统一超时 + 429/5xx 指数退避；流式失败且未吐字时自动回退到一次性请求                         | `src/llm/retry.rs`、`src/agent/runtime/think.rs`                     |
@@ -99,6 +157,8 @@ AI Agent framework in Rust.
 | 文件工具边界   | 读/列/删/解压受 `ZEPHYR_WORKSPACE_ROOT` 约束，拒绝 `..`、绝对路径与 symlink 逃逸            | `src/tool/file/policy.rs`                                            |
 | 工具输出安全   | 外部工具结果包进 `<tool_output>` 并声明为不可信数据，防止 prompt injection                  | `src/conversation.rs`、`src/agent/model.rs`                          |
 | 遥测脱敏       | OTel 内容属性导出前脱敏 `sk-*` / Bearer / JSON/env 里的 key、token                          | `src/eval/redact.rs`                                                 |
+| 观测契约       | `AgentObserver` + RAII scope；OTel 只是可插拔后端之一                                       | `src/observation.rs`、`src/eval/observer/otel.rs`                    |
+| 采集双投影     | Transcript → OTLP/Langfuse；Outcome → JSONL，采集与判定解耦                                 | `src/eval/transcript.rs`、`outcome.rs`、`jsonl.rs`                   |
 | A2A 协议       | Agent Card + JSON-RPC over HTTP：既能当服务端被调用，也能当客户端调远端                     | `src/a2a/`                                                           |
 | A2A 异步/取消  | `returnImmediately` 真正后台执行；`CancelTask` 通过取消信号中止 LLM/工具                    | `src/a2a/server/dispatch.rs`、`src/a2a/server/executor.rs`           |
 | A2A 任务持久化 | 任务 JSON 落 SQLite，重启后仍可按 `taskId` / `contextId` 查询与续接                         | `src/a2a/task_store/sqlite.rs`                                       |
@@ -110,7 +170,7 @@ AI Agent framework in Rust.
 | 终端组装层     | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                                   | `src/app/`                                                           |
 | 规划工具       | `create_tasks` 任务清单，供复杂多步任务使用                                                 | `src/tool/planning.rs`、`src/planning/`                              |
 | 反思工具       | `reflection` 显式暴露"是否需要重新规划"的决策点                                             | `src/tool/reflection.rs`                                             |
-| 代码沙箱       | Podman 容器内跑 Python / Bash，宿主工具经 bridge 回调                                       | `src/sandbox/`、`src/tool/code/`                                     |
+| 代码沙箱       | Podman / Docker 容器内跑 Python / Bash，宿主工具经 bridge 回调                              | `src/sandbox/`、`src/tool/code/`                                     |
 | 技能加载       | 扫描 `SKILL.md`，只把 name/description 注入提示词                                           | `src/skill.rs`                                                       |
 | 多智能体       | Agent 树 + `transfer_to_agent` 交接 + Agent-as-Tool                                         | `src/multi_agent/`、`src/tool/transfer.rs`、`src/tool/agent_tool.rs` |
 | 基准评测       | GAIA 数据集加载、附件下载、有/无工具对照评测                                                | `src/gaia/`                                                          |
@@ -141,6 +201,8 @@ cp .env.example .env
 | `OPENAI_API_KEY`                                    | 网关密钥          | 必填                                                                                                                                      |
 | `HF_TOKEN`                                          | HuggingFace Token | GAIA 数据集与附件下载用                                                                                                                   |
 | `TAVILY_API_KEY`                                    | Tavily 搜索 Key   | `web_search` 工具用                                                                                                                       |
+| `GITHUB_TOKEN`                                      | GitHub Token      | 可选，提高 `github_stars` 的 API 速率限制                                                                                                 |
+| `PDFIUM_LIB_PATH`                                   | PDFium 库路径     | 可选，读取 PDF 附件时指定动态库位置                                                                                                       |
 | `CODE_EXECUTION`                                    | 代码执行开关      | `off`（默认）/ `podman` / `docker`；设为后两者时启用沙箱内的 Python / Bash                                                                |
 | `SANDBOX_WORKSPACE`                                 | 沙箱工作区        | 宿主目录挂载为容器内 `/workspace`，默认 `./workspace`                                                                                     |
 | `UPLOAD_ROOT`                                       | 上传白名单根目录  | 仅该目录下的文件可被 `upload_file` 上传；不设则不注册上传工具                                                                             |
@@ -156,6 +218,9 @@ cp .env.example .env
 | `ZEPHYR_LLM_MAX_TOKENS`                             | 单次回复上限      | 默认 `2048`；运行时夹到 `1 ~ 32768`                                                                                                       |
 | `ZEPHYR_MODEL_ASSISTANT` 等                         | 按 agent 模型     | `ASSISTANT` / `RESEARCHER` / `MATH` / `CODER` 四个覆盖项，默认 `qwen-plus`                                                                |
 | `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_`          | 成本单价          | 每百万 token 美元价；两者都设置才在轨迹里估算成本                                                                                         |
+| `ZEPHYR_EVOLUTION_MAX_TOKENS`                       | 单轮进化预算      | 单轮 token 硬上限；`0` 或未设置表示不限                                                                                                   |
+| `ZEPHYR_EVOLUTION_HOLDOUT_RATIO`                    | 隐藏测试集比例    | 默认 `0.2`；设 `0` 关闭切分                                                                                                               |
+| `ZEPHYR_CNY_USD_RATE`                               | 人民币→美元汇率   | 默认 `0.14`，用于内置模型价格换算                                                                                                         |
 | `ZEPHYR_EVOLUTION_AUTO`                             | 自动进化开关      | 默认 `1`；设 `0` 只保留手动 `/evolve run`                                                                                                 |
 | `ZEPHYR_EVOLUTION_EVERY_TURNS`                      | 自动进化间隔      | 默认 `10` 个用户回合                                                                                                                      |
 | `ZEPHYR_EVOLUTION_TRIALS`                           | 每条用例试验次数  | 默认 `2`；越大越稳，成本越高                                                                                                              |
@@ -165,10 +230,12 @@ cp .env.example .env
 | `ZEPHYR_EVOLUTION_AUTO_ROLLBACK`                    | 自动回滚          | 默认 `1`；生效版本显著退化时回到父版本                                                                                                    |
 | `ZEPHYR_EVOLUTION_LLM_PROPOSALS`                    | LLM 提案          | 默认 `1`；每代用失败证据生成一个额外提示词候选                                                                                            |
 | `ZEPHYR_EVOLUTION_TEMPERATURE`                      | 评估温度          | 默认 `0.0`，并写入被提升的 genome                                                                                                         |
-| `ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS` | 模型注册表        | JSON 文件或逗号分隔模型名；配置单价后成本参与门槛                                                                                         |
+| `ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS` | 模型注册表        | 前者是 JSON 文件路径（含单价）；后者是逗号分隔的候选模型名                                                                                |
 | `ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` | 采集层开关        | 默认都开；设 `0` 关闭 OTLP 导出 / JSONL 轨迹落盘                                                                                          |
+| `ZEPHYR_OTEL_RECORD_CONTENT`                        | 内容录制开关      | 默认开；设 `0` 不记录输入/输出内容                                                                                                        |
 | `ZEPHYR_OTEL_TRACE_ID`                              | 上游 trace id     | 可选，32 位十六进制；把本次 span 挂到已存在的 trace 上                                                                                    |
-| `OTEL_EXPORTER_OTLP_HEADERS`                        | OTLP 请求头       | 可选，显式设置 traces 端点时一并使用                                                                                                      |
+| `LANGFUSE_HOST` / `_PUBLIC_KEY` / `_SECRET_KEY`     | Langfuse 接入     | 未设置时回退读取 `docker/langfuse/.env`                                                                                                   |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `_HEADERS`   | OTLP 端点/请求头  | 可选，显式指定 traces 端点与鉴权头                                                                                                        |
 
 > 注意：该网关只接受**不带厂商前缀**的模型名（例如 `qwen-plus`），`provider/model` 形式会返回 `Model not exist`。
 > 代码在启动时通过 `dotenv::dotenv()` 加载 `.env`；`src/search/embedding.rs` 与 `vector_search.rs` 内部也会自行加载。
@@ -208,6 +275,12 @@ cargo run --example hybrid_search_demo
 # 知识库工具端到端演示（examples/knowledge_tool_demo.rs）
 cargo run --example knowledge_tool_demo
 
+# 写入示例知识库（供知识库演示复用）
+cargo run --example seed_knowledge
+
+# 查看隐藏测试集（holdout）切分预览
+cargo run --example holdout_preview
+
 # A2A 协议端到端演示（examples/a2a_demo.rs）
 cargo run --example a2a_demo
 
@@ -234,11 +307,13 @@ cargo run
 cargo run --bin wikipedia_mcp_server
 ```
 
+> 采集、评测与门禁的一键流程见 `make help`（或 `make pipeline-local` 在无 Docker 环境跑完整闭环）。
+
 ### 4. 交互式主程序演示了什么
 
 `src/main.rs` 驱动一个行式 REPL：保留终端滚动与复制粘贴，助手回答用 Markdown 渲染（`termimad`）。真正的装配与回合逻辑在 `src/app/`，主程序启动后是一棵 Agent 树：
 
-```
+```text
 assistant（根，24 步）
 ├── researcher  联网检索 + github_stars（12 步）
 ├── math        calculator（6 步）
@@ -252,7 +327,7 @@ assistant（根，24 步）
 - `/agents`、`/tools`、`/history` 可查看 Agent 树、工具清单与事件流；
 - 启动时按需对外暴露 **A2A 服务端**（Agent Card + `/rpc`），并把远端 A2A agent 接成本地工具；`/a2a` 查看两端的现状。
 
-```
+```text
 /help        显示帮助
 /new         开始新会话
 /status      查看模型、会话与功能状态
@@ -264,6 +339,7 @@ assistant（根，24 步）
 /a2a         查看 A2A 服务端与已接入的远端 agent
 /eval        查看评估采集层状态
 /evolve      查看当前基因组与最近评估；/evolve run / rollback
+/evolve-log  查看提升审计账（谁改的、为什么改、质量变化）
 /clear       清屏
 /quit        退出
 ```

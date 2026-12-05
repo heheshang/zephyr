@@ -1,5 +1,7 @@
 # 进化预算：单轮 token 硬上限
 
+> 状态：**已实现**（本文是设计记录，不是新需求提案）
+
 ## 1. 问题
 
 自动进化循环每轮会消耗**真实 token**。当前没有任何硬上限：
@@ -72,8 +74,7 @@
 理由：
 
 - token 数是**直接观测到的**（每次 LLM 调用返回 usage）；
-- 钱需要单价表，而仓库**不内置价格表**（`ZEPHYR_PRICE_INPUT_PER_MTOK` /
-  `ZEPHYR_PRICE_OUTPUT_PER_MTOK` 要手工配），缺配置时成本维度不可用；
+- 钱需要单价表；本预算只约束 token，成本报告由 [`evolution-pricing.md`](evolution-pricing.md) 单独实现，未命中价格时不编数字；
 - 输入/输出单价不同，钱的口径要分两项算；token 是一个数，直接比。
 
 **单轮预算的语义**：`ZEPHYR_EVOLUTION_MAX_TOKENS` = 单轮进化允许消耗的 token 总数。
@@ -162,7 +163,7 @@ token 用量：12,345 / 预算 20,000（跳过 2 个候选）
 
 ## 5. 不做什么
 
-- **不做钱预算**——单价表不内置，token 已是直接观测量；
-- **不改门槛**——`V_k` 不开放（见 `rsi-self-improvement.md` 第四期）；
+- **不做钱预算**——内置单价与成本报告由 [`evolution-pricing.md`](evolution-pricing.md) 单独实现；
+- **不改门槛**——`V_k` 不开放（见 [RFC 0001](../rfcs/0001-rsi-improve-loop.md) 第四期）；
 - **不做全局预算**——只管单轮；跨轮的总账是另一个问题
   （自动进化是每 N 个回合跑一次，长跑会累积）。

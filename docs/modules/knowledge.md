@@ -27,6 +27,46 @@ search(query, top_k)              ← 默认：混合检索
   └─ RRF 融合 → SearchResult
 ```
 
+**入库流程**：
+
+```mermaid
+flowchart TD
+    DOC["document(title, source, content)"] --> CHUNK["chunking_with_offsets<br/>切片 + 原文偏移"]
+    CHUNK --> EMB["Embedder::embed<br/>分批调用（每批 ≤ 10）"]
+    EMB --> STORE[("SQLite<br/>documents / chunks")]
+    STORE -->|触发器| VEC[("vec0 向量索引")]
+    STORE -->|触发器| FTS[("FTS5 关键词索引")]
+    ID["add_document_with_id<br/>同 id 重新入库"] --> DEL["replace_chunks<br/>先删旧切片"]
+    DEL --> STORE
+```
+
+**检索流程**（向量 + BM25 → RRF → 重排）：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as search_knowledge 工具
+    participant KB as KnowledgeBaseManager
+    participant E as Embedder
+    participant V as vec0
+    participant F as FTS5
+    participant R as Reranker
+
+    T->>KB: search(query, top_k)
+    KB->>E: embed(query)
+    par 向量召回
+        KB->>V: 近似最近邻
+    and 关键词召回
+        KB->>F: bigram OR 查询 + BM25
+    end
+    V-->>KB: 排名列表
+    F-->>KB: 排名列表
+    KB->>KB: RRF 融合 → top_k × 2 候选
+    KB->>R: 词覆盖 70% + 相似度 30%
+    R-->>KB: 截断到 top_k
+    KB-->>T: SearchHit(title / source / score)
+```
+
 ### 三个已解决的问题
 
 **1. 全表扫描 + 内存算余弦** → 改为 **sqlite-vec 的 `vec0` 虚表**
@@ -107,6 +147,18 @@ toolbox.insert(
 ```
 
 `search_knowledge` 的 `top_k` 会被夹到 `[1, 20]`——LLM 可能给出离谱的值，不设防会一次拉回几十个片段撑爆上下文。
+
+它在系统中的挂载关系：
+
+```mermaid
+flowchart LR
+    ROOT["assistant"] --> SK["search_knowledge"]
+    ROOT --> AK["add_knowledge"]
+    RS["researcher"] --> SK
+    SK --> KB[("knowledge.db<br/>vec0 + FTS5")]
+    AK --> KB
+    SEED["examples/seed_knowledge.rs"] --> KB
+```
 
 交互模式里知识库是**可选能力**：初始化失败只打印 warning 并跳过工具注册，不影响对话。`/knowledge` 命令可以查看库里有哪些文档。
 

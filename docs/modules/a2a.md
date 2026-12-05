@@ -37,6 +37,38 @@
         └──► {result:{task:{...}}}               │
 ```
 
+对应的代码调用时序：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as A2AClient
+    participant H as handlers
+    participant D as dispatch
+    participant E as executor
+    participant R as Agent runtime
+    participant S as TaskStore
+
+    C->>H: GET /.well-known/agent-card.json
+    H-->>C: AgentCard
+    C->>H: POST /rpc SendMessage
+    H->>H: Bearer 鉴权 + JSON-RPC 校验
+    H->>D: 方法分派
+    D->>S: merge_or_create_task
+    D->>E: run_agent(task)
+    E->>S: 置 Working
+    E->>R: run_in_context
+    R-->>E: AgentResult
+    alt 成功
+        E->>S: finalize Completed
+    else 失败 / 取消
+        E->>S: finalize Failed / Canceled
+    end
+    E-->>C: Task(status, artifacts)
+
+    Note over C,S: 流式请求走 SendStreamingMessage，<br/>同一套 dispatch/executor，结果改为 SSE 事件
+```
+
 ### 快速上手
 
 服务端：
@@ -151,6 +183,29 @@ src/a2a/
 
 方法名用 **PascalCase**（JSON-RPC 绑定规范的要求），不是 REST 风格的 `send-message`。
 
+### 任务状态机
+
+`task_store/lifecycle.rs` 只用纯函数收拢状态转移，避免各处手写 `TaskState`
+漏掉时间戳或历史：
+
+```mermaid
+stateDiagram-v2
+    [*] --> Submitted
+    Submitted --> Working
+    Working --> Completed
+    Working --> Failed
+    Working --> Canceled
+    Working --> InputRequired
+    InputRequired --> Working
+    Completed --> [*]
+    Failed --> [*]
+    Canceled --> [*]
+```
+
+- `Completed` / `Failed` / `Canceled` 是终态，不可再取消（`ensure_cancelable`）；
+- `Canceled` 表示**调用方意图**，`Failed` 表示系统异常，两者不混用；
+- `Rejected` / `AuthRequired` / `Unspecified` 是规范保留状态，当前实现不主动产生。
+
 ### 鉴权
 
 服务端可开启 HTTP Bearer Token 鉴权：
@@ -196,6 +251,27 @@ flowchart LR
 ```
 
 关键约束：**peer 发现必须早于 agent 构造**。工具箱是 `Arc<HashMap>`，agent 一旦建好，工具就固定了，没法再往里塞远端 agent 工具。
+
+跨进程委派时的调用链：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as 本地 Agent
+    participant T as A2ATool
+    participant C as A2AClient
+    participant S as 远端 A2AServer
+    participant R as 远端 Agent runtime
+
+    A->>T: execute(args_json, ctx)
+    T->>C: send_text / send_streaming
+    C->>S: POST /rpc SendMessage
+    S->>R: run_in_context
+    R-->>S: AgentResult
+    S-->>C: Task(status, artifacts)
+    C-->>T: Task
+    T-->>A: 文本结果（外层仍包 tool_output）
+```
 
 远端 agent 的工具名取自对方 Agent Card 的 `name`，但**必须去重**：远端 agent 可能与本地 agent 同名（本项目根助手就叫 `assistant`），多个 peer 之间也可能同名。冲突时追加 `-2`、`-3` 后缀，且**不覆盖**已有工具——覆盖会让某个远端 agent 凭空消失，极难排查。
 

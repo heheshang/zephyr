@@ -2,6 +2,7 @@
 
 本文件汇总项目的图集、全景脑图与分层架构；逐模块说明见
 [模块详解](modules.md) 与 [模块文档](../modules/)。
+启动装配顺序、一次回合的模块协作与集成点清单见 [系统集成总览](integration.md)。
 
 ---
 
@@ -39,7 +40,8 @@
 | 26  | 一个回合的状态机              | [终端应用组装层](../modules/terminal-app.md)         | flowchart       | 审批挂起后怎么恢复？                |
 | 27  | A2A 与终端应用的集成          | [A2A 协议](../modules/a2a.md)          | flowchart       | 两个方向怎么接进来的？              |
 | 28  | 采集层双投影流向              | [评估与可观测性架构](../modules/evaluation.md) | flowchart       | 一份事实怎么变成两种投影？          |
-| 29  | RSI 改进循环                  | [模块详解](modules.md)                     | flowchart       | 证据如何驱动提示词变更？            |
+| 29  | RSI 进化循环                  | [模块详解](modules.md)                    | flowchart       | 证据如何驱动基因组变更？            |
+| 30  | 启动装配 / 回合协作时序       | [系统集成总览](integration.md)            | sequenceDiagram | 模块之间怎么接起来？                |
 
 > **图例约定**：
 > 🟦 蓝 = 入口/数据流　🟧 橙 = Agent 编排　🟪 紫 = 扩展点/回调　🟩 绿 = 能力模块　🟥 红 = 错误/失败路径
@@ -290,15 +292,21 @@ mindmap
         /eval 状态命令
     自我进化层
       src/evolution/
-        genome 六维基因组
+        genome 基因组捕获 / 整树派生
         metrics 工具 / 链路 / 延迟 / token
-        candidate 工具归属 + 三类提示
+        candidate 7 类候选 + 工具归属
         experiment 回放 + 固定温度
-        gate 目标守卫 + 多目标门槛
+        gate 目标守卫 + 多目标门槛 + holdout
+        isolation 评估期工具白名单
+        curriculum 课程排序
+        budget 单轮 token 上限
+        pricing 内置可核实单价
+        forgetting 淘汰已证伪规则
+        proposal / meta LLM 提案与元改进
         live 热替换 / 回滚
         store evolution.db + 诊断
       /evolve
-        status / run / rollback
+        status / run / rollback / log
     基础设施
       constant.rs
         模型名 / 工具名
@@ -307,7 +315,7 @@ mindmap
         DashScope 兼容模式
       SQLite 文件
       MCP stdio
-      Podman 容器
+      Podman / Docker 容器
       Tavily / HF / GitHub
 ```
 
@@ -443,7 +451,7 @@ flowchart TB
     end
 
     subgraph EVOLUTION["自我进化层 src/evolution/"]
-        EVO["genome / metrics / candidate<br/>experiment / gate / live / store"]
+        EVO["genome / metrics / candidate<br/>experiment / gate / live / store<br/>holdout / isolation / budget / pricing"]
     end
 
     subgraph EXT["外部服务"]
@@ -452,7 +460,7 @@ flowchart TB
         TAVILY["Tavily Search"]
         HF["HuggingFace Dataset"]
         DB[("SQLite 文件")]
-        PODMAN["Podman 容器"]
+        PODMAN["Podman / Docker 容器"]
         GH["GitHub API"]
         LANGFUSE["Langfuse<br/>Judge / 观测"]
     end

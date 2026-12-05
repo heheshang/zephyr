@@ -9,8 +9,8 @@ flowchart LR
     S3["③ 单步流程<br/>4 个文件"]
     S4["④ 扩展点<br/>2 个文件"]
     S5["⑤ 能力模块<br/>按需"]
-    S6["⑥ 采集层<br/>4 个文件"]
-    S7["⑦ 改进层<br/>5 个文件"]
+    S6["⑥ 采集层<br/>5 个文件"]
+    S7["⑦ 进化引擎<br/>9 个文件"]
     S1 --> S2 --> S3 --> S4 --> S5
     S5 --> S6 --> S7
 
@@ -88,20 +88,25 @@ flowchart LR
 | 19   | `src/eval/telemetry.rs`     | OTLP exporter 怎么装配、为什么关闭必须幂等 |
 | 20   | `src/eval/observer/otel.rs` | `AgentObserver` 契约怎么落到 OTel span 树  |
 
-> 读完这 4 个文件，就应该能画出"一次运行如何变成 span 树与 JSONL 行"的流程图，
+> 读完这 5 个文件，就应该能画出"一次运行如何变成 span 树与 JSONL 行"的流程图，
 > 并说清楚为什么内容回填发生在回合结束之后。
 
-### 阶段 ⑦ 改进层：理解「证据 → 候选 → 回放 → 判定」
+### 阶段 ⑦ 进化引擎：理解「证据 → 候选 → 回放 → 判定」
 
 | 顺序 | 文件                          | 读它是为了知道                               |
 | ---- | ----------------------------- | -------------------------------------------- |
-| 21   | `src/evolution/genome.rs`     | 六维基因组如何从基线树捕获、校验与全维度派生 |
+| 21   | `src/evolution/genome.rs`     | 基因组如何从基线树捕获、校验与全维度派生     |
 | 22   | `src/evolution/metrics.rs`    | 工具/链路/回答/延迟/token/成本如何计算与聚合 |
 | 23   | `src/evolution/candidate.rs`  | 候选从哪来；工具归属与“至少两条失败证据”规则 |
 | 24   | `src/evolution/experiment.rs` | 回放为什么必须独立会话、固定温度、整树派生   |
 | 25   | `src/evolution/gate.rs`       | 多目标门槛 + 目标用例守卫 + McNemar          |
+| 26   | `src/evolution/holdout.rs`    | 隐藏测试集：提案者看不到失败证据仍参与判分   |
+| 27   | `src/evolution/isolation.rs`  | 评估期工具白名单：危险工具物理不可用         |
+| 28   | `src/evolution/budget.rs`     | 单轮 token 预算；超限跳过候选并显式报告      |
+| 29   | `src/evolution/curriculum.rs` | 课程排序（tier → 失败率 → `case_id`）        |
 
-> 判定逻辑只有 `gate.rs` 一份；LLM Judge 只评回答语义，不决定是否提升。
+> 判定逻辑只有两份**同源**实现：Rust 的 `gate.rs` 负责编排，Python 的
+> `eval/promotion_gate.py` 负责三档判定；LLM Judge 只评回答语义，不决定是否提升。
 
 ### 容易踩坑的三个点
 
