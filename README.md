@@ -59,6 +59,7 @@ AI Agent framework in Rust.
 | 多目标门槛   | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar | `src/evolution/gate.rs` |
 | 提升审计     | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看 | `src/evolution/store.rs`、`src/app/commands.rs` |
 | 遗忘机制     | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界 | `src/evolution/forgetting.rs` |
+| 隐藏测试集   | 提案者看不到 holdout 的失败证据；holdout 仍参与判分；劣化即硬否决 | `src/evolution/holdout.rs` |
 | 单轮预算     | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见** | `src/evolution/budget.rs` |
 | 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
 | 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
@@ -1752,10 +1753,11 @@ g7 [自动] prompt -> 质量 0.825 -> 0.925：质量 0.825 -> 0.925，修复 6 /
 | 优先级 | 动作                              | 对应文章条目 |
 | ------ | --------------------------------- | ------------ |
 | P1     | ~~**进化层遗忘机制**~~ ✅ 已完成   | #6          |
-| P1     | **隐藏测试集**（提案可见集 ≠ 判分集） | #5          |
+| P1     | ~~**隐藏测试集**~~ ✅ 已完成       | #5          |
 | P2     | 进化评估沙箱                       | #4 #8       |
 | P2     | 成本与能力并列报告（默认单价表）    | #6          |
 | P3     | 并列记录两套五级阶梯               | #2          |
+| P3     | 进化课程排序（按失败率排学习数据）  | #2          |
 
 **第 15 轮续：补上进化层的遗忘机制**（文章第 6 条的 Contextual Drag）。
 
@@ -1802,6 +1804,68 @@ LLM 有采样随机性，同一条规则可能这次没生效、下次生效。
 关键不变量（集成测试 `tests/evolution_forgetting.rs` 锁定）：
 **连续 8 轮「加了又被证伪」，提示词长度必须回到原始状态**——
 而不是每轮 +1 无限增长。
+
+**第 15 轮续二：补上隐藏测试集**（文章第 5 条的 Reward Hacking 防线）。
+
+提案者（看失败证据）与门槛（判分）用**同一批用例**时，
+「针对这批用例过拟合」和「真的变好了」在指标上不可区分：
+
+```text
+提案者看到「用例 c1 期望调用 calculator」
+  → 写一条「遇到算术题必须调用 calculator」
+  → 这条规则只对 c1 有效，对别的算术题可能有害
+  → 门槛在 c1 上看到指标变好 → 提升
+  → 下一个算术用例上线，这条规则反而有害，但没人知道
+```
+
+**「隐藏」的准确含义**：不是「不参与判定」，是「**不参与提案**」。
+holdout **仍然**参与基线评估、候选评估与门槛判定——
+否则两者不在同一批上，指标根本不可比。
+
+效果是**自我强化**的：真正通用的规则（对 holdout 也有效）→ 通过；
+只对可见集有效的规则 → 在 holdout 上劣化 → 被拒。
+
+切分规则（`src/evolution/holdout.rs`）：
+
+- **只从回归用例切**——capability 是「新能力」，本来就要驱动进化，
+  从里面切走等于把新能力藏起来，那是**削弱**进化，不是隔离过拟合；
+- **上限 1/3**——判分集太小则指标方差大到「修复 1 条」与「修复 0 条」
+  分不出来；
+- **归属只由 `case_id` 自身决定**——「排序后取前 N 个」「每隔 K 个取一个」
+  都依赖池子的大小或顺序，新增一条用例后面所有用例的归属都会变，
+  历史指标全部作废。
+
+门槛侧加**硬否决**（`decide_holdout`）：**只在 holdout 上单独判**。
+一个「可见集大胜、holdout 完败」的候选会被总体提升掩盖（可见集占 80%）。
+口径是「**不得劣化**」而不是「必须改善」——holdout 的作用是**检验**
+「规则是不是只对可见集有效」，不是提供额外信息；
+要求它也改善会让门槛过严（样本只有 1 条时改善与否几乎全是噪声）。
+
+**踩到一个真实坑**：FNV-1a 单独用在短且相似的 id 上
+（`regression:c00` … `regression:c09`）**高位几乎不变**——
+实测这 10 个 id 的归一化值全部落在 `0.3092` 附近，完全无法区分。
+用高位做阈值切分的话，要么全选要么全不选，隐藏测试集就名存实亡了。
+修法是 FNV-1a 之后加 splitmix64 式的位混合，
+测试 `similar_case_ids_hash_to_different_buckets` 锁住。
+
+真实用例实测（9 条 → 可见 7 / 隐藏 2，隐藏的两条都是 `known-bad`）：
+
+```text
+$ cargo run --example holdout_preview
+总计 9 条用例
+可见 7 条：
+  - capability:reflect-before-calc [capability]
+  - regression:calculator-basic [regression]
+  ...
+隐藏 2 条（提案者看不到）：
+  - known-bad:calculator-wrong-operator [regression]
+  - known-bad:search-wrong-tool [regression]
+```
+
+`/evolve` 输出新增「判分集：可见 N 条 / 隐藏 M 条」——
+用户要能区分「进化整体表现好」与「进化在 80% 的用例上表现好」。
+
+新环境变量：`ZEPHYR_EVOLUTION_HOLDOUT_RATIO`（默认 0.2，设 0 关闭切分）。
 
 **顺带一个发现**：`regression:structured-output` 的模型**幻觉了一次工具调用**——
 它没调 `search_knowledge`，而是直接把一段伪造的 `<tool_output name="search_knowledge">`
@@ -1874,14 +1938,16 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 | 格式化只作用于 Rust 文件 | `9bf04c5` |
 | 单轮 token 预算 + 提升审计账 | `0fd448c` |
 | 进化层遗忘机制（淘汰被证伪的规则） | `a8987c5` |
+| 隐藏测试集（提案可见集 ≠ 判分集） | `82eb77b` |
 
 ```text
 make fmt-check                          通过（只查 .rs，不动 markdown）
 cargo clippy --all-targets -D warnings  零警告
-cargo test --lib                        85 条 evolution 测试通过
+cargo test --lib                        99 条 evolution 测试通过
 cargo test --test evolution_gate_parity 6 条跨语言一致性测试通过
 cargo test --test evolution_forgetting  6 条遗忘链路集成测试通过
-cargo test                              476 条全部通过
+cargo test --test evolution_holdout     6 条隐藏测试集集成测试通过
+cargo test                              496 条全部通过
 ```
 
 **取舍与边界**：
@@ -5791,6 +5857,7 @@ docs/design/                 设计决策（先说清取舍，再实施代码）
 ├── rsi-gap-vs-2026-consensus.md  对照 2026 年 RSI 共识的逐条差距分析
 ├── evolution-token-budget.md      单轮 token 预算的设计取舍
 ├── evolution-forgetting.md        进化层遗忘机制的设计取舍
+├── evolution-holdout.md          隐藏测试集的设计取舍
 ├── eval-decoupling.md       采集层与评判层解耦
 ├── core-refactor.md         核心封装重构
 └── web3-agent-tauri.md      Tauri 2.0 控制台（设计草案，未实施）
@@ -6432,7 +6499,7 @@ cargo run --bin gaia               # GAIA 评测
 | 自动进化每轮会消耗真实 token，没有单轮预算硬上限                       | ✅ 已解决——`ZEPHYR_EVOLUTION_MAX_TOKENS`，超限跳过候选并可见（`src/evolution/budget.rs`） |
 | 自动提升会直接热替换生效版本，用户看不见、也无法否决                     | ✅ 已解决——`activation_audit` 审计账 + `/evolve-log` 命令（`src/evolution/store.rs`）   |
 | 进化层**没有遗忘机制**：版本/提案只增不减，提示词越叠越长                 | ✅ 已解决——淘汰被明确证伪的进化规则，`evolved_hints` 记账 + 跨轮待淘汰清单（`src/evolution/forgetting.rs`） |
-| 提案可见的用例与判分用的用例**同源**，过拟合与真变好不可区分               | 分离提案输入集与判分 holdout 集（reward hacking 防线）                                 |
+| 提案可见的用例与判分用的用例**同源**，过拟合与真变好不可区分               | ✅ 已解决——`src/evolution/holdout.rs`，holdout 只对提案者隐藏，仍参与判分；holdout 劣化即硬否决 |
 | 进化评估**没有沙箱**，评估期 `bash_tool` / `execute_python` / `delete_file` 全可用 | 进化期工具白名单 / 容器内评估（安全边界）                                    |
 | 模型注册表未内置价格，成本参与门槛需要手工配置单价                     | 提供默认价格表或从网关账单拉取；或用 token 预算替代（已部分解决）                      |
 | 热替换只覆盖 genome 中的维度；新增工具/agent 拓扑仍需重启              | 把工具注册表与拓扑也纳入可版本化配置                              |
