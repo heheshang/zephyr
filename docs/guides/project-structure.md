@@ -243,7 +243,15 @@ Zephyr/
 │   │   │   ├── temperature.rs           # 温度
 │   │   │   └── tests.rs                 # 候选生成测试
 │   │   ├── experiment.rs                # 回放实验与评估温度固定
-│   │   ├── gate.rs                      # 多目标门槛 + 目标用例守卫
+│   │   ├── gate/                        # 多目标门槛
+│   │   │   ├── mod.rs                   # Decision / decide / decide_with_targets 编排
+│   │   │   ├── targets.rs               # 目标用例 pass^k 检查
+│   │   │   ├── guards.rs                # 回归 / 回答 / 工具 / 链路 / 延迟 / token / 成本守卫
+│   │   │   ├── verdict.rs               # 三档判定 + 成本改善
+│   │   │   ├── holdout.rs               # 隐藏测试集劣化否决
+│   │   │   ├── rollback.rs              # 自动回滚判定
+│   │   │   ├── stats.rs                 # 配对计数 + McNemar
+│   │   │   └── tests.rs                 # 门槛判定测试
 │   │   ├── live.rs                      # LiveTree 热替换 / 回滚
 │   │   ├── registry.rs                  # 模型注册表
 │   │   ├── cycle.rs                     # 证据→候选→回放→判定→生效

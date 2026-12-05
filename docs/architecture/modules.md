@@ -91,7 +91,7 @@ pub trait AgentObserver: Send + Sync {
 | `forgetting.rs`      | 淘汰被明确证伪的进化规则；`evolved_hints` 记账，原始提示词不受影响                                                                   |
 | `pricing.rs`         | 内置可核实默认单价（带来源/生效月份）+ 环境变量/模型注册表三级覆盖 + 人民币汇率                                                      |
 | `experiment.rs`      | 同批用例、k 次、独立会话回放；评估温度固定并落库                                                                                     |
-| `gate.rs`            | 多目标门槛 + **目标用例守卫** + McNemar + 延迟/token/成本预算                                                                        |
+| `gate/`              | 多目标门槛：`targets` / `guards` / `verdict` / `holdout` / `rollback` / `stats`；McNemar + 延迟/token/成本预算                       |
 | `live.rs`            | `LiveTree`：不可变 baseline + 快照原子替换；回滚生成新代数                                                                           |
 | `store.rs`           | `.zephyr/evolution.db`：genomes / evaluations / activations / state；落 `actual_output` / `judge_reason`                             |
 | `cycle.rs`           | 证据 → 候选 → 回放 → 判定 → 自动生效的编排                                                                                           |

@@ -129,16 +129,16 @@ flowchart TB
 | 策略规则记忆   | 与事实分开存储：规则注入 instructions、按 agent 分桶、TTL 90 天 + 上限 50 条                | `src/memory/strategy*.rs`                                            |
 | 进化基因组     | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路 / 成本配置              | `src/evolution/genome.rs`                                            |
 | 回放实验       | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标               | `src/evolution/experiment.rs`、`metrics.rs`                          |
-| 多目标门槛     | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar                                       | `src/evolution/gate.rs`                                              |
+| 多目标门槛     | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar                                       | `src/evolution/gate/`                                                |
 | 提升审计       | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看                  | `src/evolution/store.rs`、`src/app/commands.rs`                      |
 | 遗忘机制       | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界                            | `src/evolution/forgetting.rs`                                        |
 | 隐藏测试集     | 提案者看不到 holdout 的失败证据；holdout 仍参与判分；劣化即硬否决                           | `src/evolution/holdout.rs`                                           |
 | 评估隔离       | 评估期工具**白名单**；危险工具（删文件/跑代码/传文件）不在工具箱里；`/evolve` 可见          | `src/evolution/isolation.rs`                                         |
 | 成本并列报告   | 内置**可核实**默认单价（带来源与生效月份）；三级覆盖；未命中则不编数字                      | `src/evolution/pricing.rs`                                           |
 | 进化课程排序   | 按 tier → 失败率 → `case_id` 排学习数据；与 CI 侧规则**逐项一致**                           | `src/evolution/curriculum.rs`                                        |
-| 目标口径统一   | 「必须修的」= 提案证据 = `pass_k < 1.0`（全部 tier）；门槛用 `pass_k` 判定                  | `src/evolution/gate.rs`                                              |
+| 目标口径统一   | 「必须修的」= 提案证据 = `pass_k < 1.0`（全部 tier）；门槛用 `pass_k` 判定                  | `src/evolution/gate/`                                                |
 | 单轮预算       | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见**                                | `src/evolution/budget.rs`                                            |
-| 目标用例守卫   | 本轮失败证据（全部 tier）必须提升 `pass_k`，否则拒绝“假进化”                                | `src/evolution/gate.rs`、`cycle.rs`                                  |
+| 目标用例守卫   | 本轮失败证据（全部 tier）必须提升 `pass_k`，否则拒绝“假进化”                                | `src/evolution/gate/`、`cycle.rs`                                    |
 | 热替换 / 回滚  | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用                               | `src/evolution/live.rs`                                              |
 | 进化持久化     | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段                             | `src/evolution/store.rs`                                             |
 | 成本维度       | 上下文阈值 / 压缩开关 / 记忆 top_k / 工具结果压缩与硬截断                                   | `src/session/cost.rs`、`src/evolution/genome.rs`                     |

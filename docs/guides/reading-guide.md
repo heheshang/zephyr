@@ -99,13 +99,13 @@ flowchart LR
 | 22   | `src/evolution/metrics.rs`    | 工具/链路/回答/延迟/token/成本如何计算与聚合 |
 | 23   | `src/evolution/candidate.rs`  | 候选从哪来；工具归属与“至少两条失败证据”规则 |
 | 24   | `src/evolution/experiment.rs` | 回放为什么必须独立会话、固定温度、整树派生   |
-| 25   | `src/evolution/gate.rs`       | 多目标门槛 + 目标用例守卫 + McNemar          |
+| 25   | `src/evolution/gate/`       | 多目标门槛 + 目标用例守卫 + McNemar          |
 | 26   | `src/evolution/holdout.rs`    | 隐藏测试集：提案者看不到失败证据仍参与判分   |
 | 27   | `src/evolution/isolation.rs`  | 评估期工具白名单：危险工具物理不可用         |
 | 28   | `src/evolution/budget.rs`     | 单轮 token 预算；超限跳过候选并显式报告      |
 | 29   | `src/evolution/curriculum.rs` | 课程排序（tier → 失败率 → `case_id`）        |
 
-> 判定逻辑只有两份**同源**实现：Rust 的 `gate.rs` 负责编排，Python 的
+> 判定逻辑只有两份**同源**实现：Rust 的 `gate/` 负责编排，Python 的
 > `eval/promotion_gate.py` 负责三档判定；LLM Judge 只评回答语义，不决定是否提升。
 
 ### 容易踩坑的三个点
