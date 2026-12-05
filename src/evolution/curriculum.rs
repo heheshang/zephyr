@@ -140,6 +140,43 @@ pub fn case_order(cases: &[EvolutionCase], rates: &FailureRates) -> Vec<String> 
         .collect()
 }
 
+/// 从**逐用例指标**里取失败用例的 `case_id`，按课程顺序排列。
+///
+/// 用于「本轮必须修好的用例」（`required_cases`）。
+///
+/// 失败定义是 **`pass_k < 1.0`**——「k 次里失败过一次」也算失败
+/// （时好时坏是真正的不稳定）。
+///
+/// ⚠️ **必须与提案证据层（`candidate.rs`）口径一致**：
+/// 「必须修的」= 「提案所依据的失败证据」。
+/// 两处不一致时，提案认为要修的用例可以绕开门槛。
+///
+/// 排序键与 CI 侧 `order_curriculum` **逐项一致**：
+/// tier（回归优先）→ 失败率降序 → `case_id` 兜底。
+///
+/// 排序的意义：门槛**逐条**检查目标用例，
+/// 第一个未改善的就是拒绝原因——
+/// 排在前面的是最该修的，报出来的第一条才有诊断价值。
+pub fn failing_case_ids(per_case: &[super::metrics::CaseAggregate]) -> Vec<String> {
+    let rates = failure_rates(per_case);
+    let mut failing: Vec<&super::metrics::CaseAggregate> =
+        per_case.iter().filter(|case| case.pass_k < 1.0).collect();
+    failing.sort_by(|left, right| {
+        tier_rank(&left.tier)
+            .cmp(&tier_rank(&right.tier))
+            .then_with(|| {
+                let left_rate = rates.get(&left.case_id).copied().unwrap_or(0.0);
+                let right_rate = rates.get(&right.case_id).copied().unwrap_or(0.0);
+                right_rate.total_cmp(&left_rate)
+            })
+            .then_with(|| left.case_id.cmp(&right.case_id))
+    });
+    failing
+        .into_iter()
+        .map(|case| case.case_id.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

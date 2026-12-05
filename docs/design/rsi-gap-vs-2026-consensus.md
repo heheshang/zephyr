@@ -428,4 +428,5 @@ Zephyr 的现状：
 | 成本单价        | `src/evolution/pricing.rs`（内置可核实价 + 三级覆盖）                            |
 | 成本并列报告    | `src/app/commands.rs`（`/evolve` 能力与成本并列 + 价格来源）                    |
 | 课程排序        | `src/evolution/curriculum.rs`（排序）+ `cycle.rs`（接入提案与评估）             |
+| 目标口径统一    | `src/evolution/gate.rs`（`pass_k` 判定）+ `curriculum.rs`（`failing_case_ids`）  |
 | 两套阶梯并列    | `docs/design/rsi-self-improvement.md` §1.2b                                      |

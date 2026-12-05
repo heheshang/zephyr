@@ -101,7 +101,9 @@
   - ⚠️ **没有评估记录的用例不算失败**（`failing_cases` 与 `order_curriculum` 口径必须一致：都按 `0.0` 处理）——它没被评估过，没有证据说它坏。
   - **排序只排一次**：两处各排一次会得出不同结果（提案看"先修哪条"，评估看"先测哪条"），不一致时指标与证据对不上。`ExperimentConfig::case_order` 传给评估侧。
   - ⚠️ **holdout 绝不因排序被挤出评估集**——那样"隐藏测试集"就名存虚亡了。
-- **重规划控制流**（`src/execution.rs` + `src/agent/runtime/act.rs` + `src/agent/runtime.rs`，`tests/replan_control_flow.rs`）：  - `ReflectionTool` 的 `need_replan` 以前被解析出来却**无人消费**——reflection 是装饰性工具。现在它有**控制流后果**。
+  - **目标口径必须三处一致**（第 21 轮）：「提案证据」/「必须修的」/「门槛判定」对"什么叫失败、什么叫修好"必须有**同一份定义**——`pass_k < 1.0`（全部 tier），门槛判定用 `pass_k` 上升。原状三处口径不同（`required_cases` 只取 `capability` 且用 `pass_at_1`，门槛也用 `pass_at_1`），留下两个空隙：**① 回归用例失败不在"必须修"清单里，候选可以绕开它过门槛**（`regression_pass_k` 是均值口径，掩盖单条退化）；**② 候选把 `pass_at_1` 从 0.67 提到 0.75 就能过，而用例依然时好时坏**。
+  - ⚠️ **门槛偏严是安全的方向**：少提升几个候选但不会变坏；偏松则用噪音改系统、循环变成随机游走。代价是"更稳定但仍不稳定"的候选（`0/3 → 2/3`）会被拒——这**是有意的**，"更稳定"不等于"修好了"。
+- **重规划控制流**（`src/execution.rs` + `src/agent/runtime/act.rs` + `src/agent/runtime.rs`，`tests/replan_control_flow.rs`）： - `ReflectionTool` 的 `need_replan` 以前被解析出来却**无人消费**——reflection 是装饰性工具。现在它有**控制流后果**。
   - 沿用 `transfer_to_agent` 的既有模式：**工具表达意图，运行时落实意图**。`Tool::execute` 收到的是 `&ExecutionContext`（只读），所以状态修改集中到 `runtime/act.rs` 的 `act_reflection()`。
   - `ExecutionContext` 新增 `replan_requested` / `replan_count` / `request_replan()` / `replan()`；工具名常量为 `REFLECTION_TOOL_NAME`（会出现在控制流判断里，不能散成字面量）。
   - **重规划 = 清空 assistant/tool 轨迹，但保留 `role == "user"` 的原始请求**。留着旧轨迹模型只会在旧思路上打补丁——那是修订不是重规划；但用户请求是任务定义，丢掉就变成"重新编一个任务"。

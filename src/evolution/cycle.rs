@@ -334,12 +334,29 @@ impl EvolutionCycle {
             rejected_hints.retain(|entry| !pruned.contains(&entry.hint));
             hints_forgotten.extend(pruned);
 
-            let required_cases: Vec<String> = current_metrics
-                .per_case
-                .iter()
-                .filter(|case| case.tier == "capability" && case.pass_at_1 < 1.0)
-                .map(|case| case.case_id.clone())
-                .collect();
+            // 「本轮必须修好的用例」= **全部 tier 的失败证据**，
+            // 按课程顺序排列。
+            //
+            // ⚠️ 原状是 `tier == "capability" && pass_at_1 < 1.0`，
+            // 有两个问题：
+            //
+            // ① **只看 capability**——回归用例失败不在清单里。
+            //    门槛虽有 `regression_pass_k` 的整体检查，
+            //    但那是**均值**口径，掩盖单条退化：
+            //    一条回归用例 3/3 → 2/3、另一条 3/3 → 3/3，
+            //    均值不变，门槛放行。
+            //
+            // ② **用 `pass_at_1`**——一条用例 3 次里对 2 次时
+            //    `pass_at_1 = 0.67`（看起来「还行」），
+            //    但 `pass_k = 0`（**时好时坏**）。
+            //    提案证据层（`candidate.rs`）用 `pass_k < 1.0` 判定它失败，
+            //    门槛却用 `pass_at_1` 比较——候选绕开它就能过门槛。
+            //
+            // 改后与提案证据层**完全一致**：
+            // 「必须修的」= 「提案所依据的失败证据」。
+            // 两处不一致本身就是 bug 的根源。
+            let required_cases: Vec<String> =
+                curriculum::failing_case_ids(&current_metrics.per_case);
 
             // 代数必须全局单调：历史候选可能已经用过 base+1。
             let next_generation = match &self.store {

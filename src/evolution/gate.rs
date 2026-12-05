@@ -128,9 +128,30 @@ pub fn decide_holdout(
 
 /// 判定候选是否优于基线，并要求指定目标用例至少有改善。
 ///
-/// `required_cases` 通常来自本轮触发的 capability 失败用例。候选必须让
-/// 这些用例的 **通过率** 高于基线（不要求一次就达到 pass^k=1），否则拒绝。
-/// 这防止“靠其他用例的提升通过门槛，但目标问题没修”的假进化。
+/// `required_cases` 通常来自本轮触发的**失败证据**（全部 tier 的
+/// `pass_k < 1.0` 用例，按课程顺序）。候选必须让这些用例的
+/// **pass^k** 高于基线，否则拒绝。
+/// 这防止"靠其他用例的提升通过门槛，但目标问题没修"的假进化。
+///
+/// ⚠️ **用 `pass_k` 而不是 `pass_at_1`**：
+/// 一条用例 3 次里对 2 次时，`pass_at_1 = 0.67`（看起来「还行」），
+/// 但 `pass_k = 0`（**时好时坏**）。
+/// 提案证据层（`candidate.rs`）用 `pass_k < 1.0` 判定它失败、要改进它；
+/// 门槛若用 `pass_at_1` 比较，候选把比例从 0.67 提到 0.75 就能过，
+/// 而它**依然不稳定**——「提案认为要修」与「门槛认为修好了」之间留了空隙。
+///
+/// 口径与层内其它地方一致（课程排序用 `1 - pass_k`、
+/// 提案证据用 `pass_k < 1.0`、`pass_k_rate` 用 `mean(pass_k)`）。
+///
+/// ⚠️ **目标用例必须从 `pass_k == 0` 变成 `pass_k > 0`**——
+/// 也就是 k 次全对才算修好。这比 `pass_at_1` 严格得多，是**故意的**：
+/// 门槛偏严是安全的方向（少提升几个候选，但不会变坏），
+/// 偏松则用噪音改系统，循环变成随机游走。
+/// 代价是「更稳定但仍不稳定」的候选（`0/3 → 2/3`）会被拒——
+/// 这也**是有意的**：「更稳定」不等于「修好了」，
+/// 用户看到的仍是「时好时坏」。
+///
+/// 设计文档：[`docs/design/evolution-target-alignment.md`](../../docs/design/evolution-target-alignment.md)。
 pub fn decide_with_targets(
     baseline: &AggregateMetrics,
     candidate: &AggregateMetrics,
@@ -160,11 +181,14 @@ pub fn decide_with_targets(
                 reason: format!("目标用例 '{case_id}' 缺少评估数据"),
             };
         };
-        if candidate_case.pass_at_1 <= baseline_case.pass_at_1 {
+        // ⚠️ 门槛逐条检查目标用例，**第一个未改善的就是拒绝原因**。
+        // 所以目标清单的顺序有诊断价值——它按课程顺序排（回归优先），
+        // 报出来的第一条就是最该修的那条。
+        if candidate_case.pass_k <= baseline_case.pass_k {
             return Decision::Reject {
                 reason: format!(
-                    "目标用例 '{case_id}' 未改善：通过率 {:.3} -> {:.3}",
-                    baseline_case.pass_at_1, candidate_case.pass_at_1
+                    "目标用例 '{case_id}' 未改善：pass^k {:.3} -> {:.3}（需 k 次全对才算修好）",
+                    baseline_case.pass_k, candidate_case.pass_k
                 ),
             };
         }

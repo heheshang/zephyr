@@ -45,58 +45,59 @@ AI Agent framework in Rust.
 
 ## 核心特性
 
-| 能力         | 说明                                                                      | 主要代码位置                                                         |
-| ------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| ReAct 运行时 | `think → act → observe` 循环，最多 `max_steps` 步                         | `src/agent/runtime/`                                                 |
-| 工具系统     | 统一 `Tool` trait，schema 由 `schemars` 自动生成                          | `src/tool.rs`、`src/tool/`                                           |
-| 工具人工确认 | 危险工具挂起为 `PendingToolCall`，等待外部批准后恢复                      | `src/session/tool_confirmation.rs`                                     |
-| 会话管理     | `SessionManager` 抽象；默认 SQLite 持久化，打开失败回退内存实现            | `src/session/sqlite_manager.rs`                                      |
-| 事件溯源     | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                     | `src/conversation.rs`                                                 |
-| 长期记忆     | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                    | `src/memory/`                                                        |
-| 策略规则记忆 | 与事实分开存储：规则注入 instructions、按 agent 分桶、TTL 90 天 + 上限 50 条 | `src/memory/strategy*.rs`                                            |
-| 六维进化基因组 | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路 | `src/evolution/genome.rs` |
-| 回放实验     | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标 | `src/evolution/experiment.rs`、`metrics.rs` |
-| 多目标门槛   | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar | `src/evolution/gate.rs` |
-| 提升审计     | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看 | `src/evolution/store.rs`、`src/app/commands.rs` |
-| 遗忘机制     | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界 | `src/evolution/forgetting.rs` |
-| 隐藏测试集   | 提案者看不到 holdout 的失败证据；holdout 仍参与判分；劣化即硬否决 | `src/evolution/holdout.rs` |
-| 评估隔离     | 评估期工具**白名单**；危险工具（删文件/跑代码/传文件）不在工具箱里；`/evolve` 可见 | `src/evolution/isolation.rs` |
-| 成本并列报告 | 内置**可核实**默认单价（带来源与生效月份）；三级覆盖；未命中则不编数字 | `src/evolution/pricing.rs` |
-| 进化课程排序 | 按 tier → 失败率 → `case_id` 排学习数据；与 CI 侧规则**逐项一致** | `src/evolution/curriculum.rs` |
-| 单轮预算     | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见** | `src/evolution/budget.rs` |
-| 目标用例守卫 | capability 失败用例必须提升通过率，否则拒绝“假进化” | `src/evolution/gate.rs`、`cycle.rs` |
-| 热替换 / 回滚 | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用 | `src/evolution/live.rs` |
-| 进化持久化   | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段 | `src/evolution/store.rs` |
-| 成本维度     | 上下文阈值 / 压缩开关 / 记忆 top_k / 工具结果压缩与硬截断 | `src/session/cost.rs`、`src/evolution/genome.rs` |
-| token 明细   | 指令 / 记忆 / 策略 / 历史 / 工具调用 / 工具结果 / 工具 schema | `src/execution.rs`、`src/eval/jsonl.rs` |
-| LLM 提案     | 用失败证据（真实回答 + Judge 理由）生成带引用的候选规则；拒绝幻觉引用 | `src/evolution/proposal.rs` |
-| 元改进       | 提案模板可版本化；用两轮普通进化探针的结果对比，而非模板文本 | `src/evolution/meta.rs` |
-| 文档知识库   | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排** | `src/knowledge/`                                                     |
-| 检索评估     | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                    | `src/knowledge/rerank.rs`                                            |
-| 知识库工具   | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                | `src/tool/knowledge_tool.rs`                                         |
-| 上下文优化   | token 计数、结果压缩、滑动窗口、增量摘要                                  | `src/agent/callback/before_llm_callback/context_optimizer/`          |
-| 结构化输出   | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                     | `src/llm/ask.rs`                                                     |
-| LLM 可靠性   | 统一超时 + 429/5xx 指数退避；流式失败且未吐字时自动回退到一次性请求       | `src/llm/retry.rs`、`src/agent/runtime/think.rs`                     |
-| 流式输出     | SSE content delta 实时输出；工具参数内部聚合；`ZEPHYR_STREAMING=0` 可退回完整 Markdown 渲染 | `src/agent/runtime/think.rs`、`src/app/turn.rs`                      |
-| MCP 客户端   | 通过子进程 stdio 接入外部 MCP Server，动态注册工具                        | `src/tool/mcp/`                                                      |
-| 文件工具边界 | 读/列/删/解压受 `ZEPHYR_WORKSPACE_ROOT` 约束，拒绝 `..`、绝对路径与 symlink 逃逸 | `src/tool/file/policy.rs`                                            |
-| 工具输出安全 | 外部工具结果包进 `<tool_output>` 并声明为不可信数据，防止 prompt injection | `src/conversation.rs`、`src/agent/model.rs`                           |
-| 遥测脱敏     | OTel 内容属性导出前脱敏 `sk-*` / Bearer / JSON/env 里的 key、token        | `src/eval/redact.rs`                                                 |
-| A2A 协议     | Agent Card + JSON-RPC over HTTP：既能当服务端被调用，也能当客户端调远端   | `src/a2a/`                                                           |
-| A2A 异步/取消 | `returnImmediately` 真正后台执行；`CancelTask` 通过取消信号中止 LLM/工具 | `src/a2a/server/dispatch.rs`、`src/a2a/server/executor.rs`           |
-| A2A 任务持久化 | 任务 JSON 落 SQLite，重启后仍可按 `taskId` / `contextId` 查询与续接      | `src/a2a/task_store/sqlite.rs`                                       |
-| CI Rust 门禁 | PR/push 自动跑 `fmt` + `clippy -D warnings` + 全量测试（跳过网络用例）    | `.github/workflows/eval-gate.yml`                                    |
-| A2A 鉴权     | HTTP Bearer Token（常量时间比较），Agent Card 公开、`/rpc` 受保护         | `src/a2a/auth.rs`                                                    |
-| Agent 树     | `set_sub_agents` 组装父子关系，转移目标 = 子 + 父 + 兄弟                  | `src/agent/tree.rs`                                                  |
-| Agent 装配   | `AgentProfile` 声明名字/描述/步数/模型/工具归属；模型可用环境变量覆盖      | `src/app/profiles.rs`                                                |
-| 轨迹与成本   | `TraceRecord` 记录 model / token / steps / transfer_history / 估算成本    | `src/eval/jsonl.rs`、`src/eval/cost.rs`                              |
-| 终端组装层   | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                 | `src/app/`                                                           |
-| 规划工具     | `create_tasks` 任务清单，供复杂多步任务使用                               | `src/tool/planning.rs`、`src/planning/`                              |
-| 反思工具     | `reflection` 显式暴露"是否需要重新规划"的决策点                           | `src/tool/reflection.rs`                                             |
-| 代码沙箱     | Podman 容器内跑 Python / Bash，宿主工具经 bridge 回调                     | `src/sandbox/`、`src/tool/code/`                                     |
-| 技能加载     | 扫描 `SKILL.md`，只把 name/description 注入提示词                         | `src/skill.rs`                                                       |
-| 多智能体     | Agent 树 + `transfer_to_agent` 交接 + Agent-as-Tool                       | `src/multi_agent/`、`src/tool/transfer.rs`、`src/tool/agent_tool.rs` |
-| 基准评测     | GAIA 数据集加载、附件下载、有/无工具对照评测                              | `src/gaia/`                                                          |
+| 能力           | 说明                                                                                        | 主要代码位置                                                         |
+| -------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| ReAct 运行时   | `think → act → observe` 循环，最多 `max_steps` 步                                           | `src/agent/runtime/`                                                 |
+| 工具系统       | 统一 `Tool` trait，schema 由 `schemars` 自动生成                                            | `src/tool.rs`、`src/tool/`                                           |
+| 工具人工确认   | 危险工具挂起为 `PendingToolCall`，等待外部批准后恢复                                        | `src/session/tool_confirmation.rs`                                   |
+| 会话管理       | `SessionManager` 抽象；默认 SQLite 持久化，打开失败回退内存实现                             | `src/session/sqlite_manager.rs`                                      |
+| 事件溯源       | 所有消息 / 工具调用 / 工具结果统一记录为 `AgentEvent`                                       | `src/conversation.rs`                                                |
+| 长期记忆       | SQLite 存储 + embedding 向量检索 + LLM 查重 + 自动注入                                      | `src/memory/`                                                        |
+| 策略规则记忆   | 与事实分开存储：规则注入 instructions、按 agent 分桶、TTL 90 天 + 上限 50 条                | `src/memory/strategy*.rs`                                            |
+| 六维进化基因组 | 提示词 / 模型 / 步数 / max_tokens / temperature / 工具集 / 工具链路                         | `src/evolution/genome.rs`                                            |
+| 回放实验       | 同批用例、k 次、独立会话；回答用 Judge，工具/链路/延迟/token/成本为确定性指标               | `src/evolution/experiment.rs`、`metrics.rs`                          |
+| 多目标门槛     | 回归 pass^k、工具/链路、延迟/token/成本预算 + McNemar                                       | `src/evolution/gate.rs`                                              |
+| 提升审计       | 每次提升记账（维度/理由/判定原文/质量前后/自动或人工）；`/evolve-log` 查看                  | `src/evolution/store.rs`、`src/app/commands.rs`                      |
+| 遗忘机制       | 淘汰被**明确证伪**的进化规则；原始提示词一条不少；提示词长度有界                            | `src/evolution/forgetting.rs`                                        |
+| 隐藏测试集     | 提案者看不到 holdout 的失败证据；holdout 仍参与判分；劣化即硬否决                           | `src/evolution/holdout.rs`                                           |
+| 评估隔离       | 评估期工具**白名单**；危险工具（删文件/跑代码/传文件）不在工具箱里；`/evolve` 可见          | `src/evolution/isolation.rs`                                         |
+| 成本并列报告   | 内置**可核实**默认单价（带来源与生效月份）；三级覆盖；未命中则不编数字                      | `src/evolution/pricing.rs`                                           |
+| 进化课程排序   | 按 tier → 失败率 → `case_id` 排学习数据；与 CI 侧规则**逐项一致**                           | `src/evolution/curriculum.rs`                                        |
+| 目标口径统一   | 「必须修的」= 提案证据 = `pass_k < 1.0`（全部 tier）；门槛用 `pass_k` 判定                  | `src/evolution/gate.rs`                                              |
+| 单轮预算       | `ZEPHYR_EVOLUTION_MAX_TOKENS` 硬上限；超限跳过候选且**可见**                                | `src/evolution/budget.rs`                                            |
+| 目标用例守卫   | capability 失败用例必须提升通过率，否则拒绝“假进化”                                         | `src/evolution/gate.rs`、`cycle.rs`                                  |
+| 热替换 / 回滚  | `LiveTree` 回合边界原子替换；回滚生成新代数；REPL 与 A2A 共用                               | `src/evolution/live.rs`                                              |
+| 进化持久化     | `.zephyr/evolution.db`：基因组 / 逐次指标 / 激活历史 / 诊断字段                             | `src/evolution/store.rs`                                             |
+| 成本维度       | 上下文阈值 / 压缩开关 / 记忆 top_k / 工具结果压缩与硬截断                                   | `src/session/cost.rs`、`src/evolution/genome.rs`                     |
+| token 明细     | 指令 / 记忆 / 策略 / 历史 / 工具调用 / 工具结果 / 工具 schema                               | `src/execution.rs`、`src/eval/jsonl.rs`                              |
+| LLM 提案       | 用失败证据（真实回答 + Judge 理由）生成带引用的候选规则；拒绝幻觉引用                       | `src/evolution/proposal.rs`                                          |
+| 元改进         | 提案模板可版本化；用两轮普通进化探针的结果对比，而非模板文本                                | `src/evolution/meta.rs`                                              |
+| 文档知识库     | 文档 → 切片 → embedding → SQLite 落库 → **混合检索（向量 + BM25 + RRF）→ 词覆盖重排**       | `src/knowledge/`                                                     |
+| 检索评估       | `recall@k` / `MRR` 指标，可用小语料验证重排是否真的有用                                     | `src/knowledge/rerank.rs`                                            |
+| 知识库工具     | `search_knowledge` / `add_knowledge`，Agent 主动检索与入库                                  | `src/tool/knowledge_tool.rs`                                         |
+| 上下文优化     | token 计数、结果压缩、滑动窗口、增量摘要                                                    | `src/agent/callback/before_llm_callback/context_optimizer/`          |
+| 结构化输出     | `ask::<T>()` 强制 JSON Schema 严格模式 + 指数退避重试                                       | `src/llm/ask.rs`                                                     |
+| LLM 可靠性     | 统一超时 + 429/5xx 指数退避；流式失败且未吐字时自动回退到一次性请求                         | `src/llm/retry.rs`、`src/agent/runtime/think.rs`                     |
+| 流式输出       | SSE content delta 实时输出；工具参数内部聚合；`ZEPHYR_STREAMING=0` 可退回完整 Markdown 渲染 | `src/agent/runtime/think.rs`、`src/app/turn.rs`                      |
+| MCP 客户端     | 通过子进程 stdio 接入外部 MCP Server，动态注册工具                                          | `src/tool/mcp/`                                                      |
+| 文件工具边界   | 读/列/删/解压受 `ZEPHYR_WORKSPACE_ROOT` 约束，拒绝 `..`、绝对路径与 symlink 逃逸            | `src/tool/file/policy.rs`                                            |
+| 工具输出安全   | 外部工具结果包进 `<tool_output>` 并声明为不可信数据，防止 prompt injection                  | `src/conversation.rs`、`src/agent/model.rs`                          |
+| 遥测脱敏       | OTel 内容属性导出前脱敏 `sk-*` / Bearer / JSON/env 里的 key、token                          | `src/eval/redact.rs`                                                 |
+| A2A 协议       | Agent Card + JSON-RPC over HTTP：既能当服务端被调用，也能当客户端调远端                     | `src/a2a/`                                                           |
+| A2A 异步/取消  | `returnImmediately` 真正后台执行；`CancelTask` 通过取消信号中止 LLM/工具                    | `src/a2a/server/dispatch.rs`、`src/a2a/server/executor.rs`           |
+| A2A 任务持久化 | 任务 JSON 落 SQLite，重启后仍可按 `taskId` / `contextId` 查询与续接                         | `src/a2a/task_store/sqlite.rs`                                       |
+| CI Rust 门禁   | PR/push 自动跑 `fmt` + `clippy -D warnings` + 全量测试（跳过网络用例）                      | `.github/workflows/eval-gate.yml`                                    |
+| A2A 鉴权       | HTTP Bearer Token（常量时间比较），Agent Card 公开、`/rpc` 受保护                           | `src/a2a/auth.rs`                                                    |
+| Agent 树       | `set_sub_agents` 组装父子关系，转移目标 = 子 + 父 + 兄弟                                    | `src/agent/tree.rs`                                                  |
+| Agent 装配     | `AgentProfile` 声明名字/描述/步数/模型/工具归属；模型可用环境变量覆盖                       | `src/app/profiles.rs`                                                |
+| 轨迹与成本     | `TraceRecord` 记录 model / token / steps / transfer_history / 估算成本                      | `src/eval/jsonl.rs`、`src/eval/cost.rs`                              |
+| 终端组装层     | `main.rs` 只管进程生命周期，组装/命令/渲染/A2A 各自成模块                                   | `src/app/`                                                           |
+| 规划工具       | `create_tasks` 任务清单，供复杂多步任务使用                                                 | `src/tool/planning.rs`、`src/planning/`                              |
+| 反思工具       | `reflection` 显式暴露"是否需要重新规划"的决策点                                             | `src/tool/reflection.rs`                                             |
+| 代码沙箱       | Podman 容器内跑 Python / Bash，宿主工具经 bridge 回调                                       | `src/sandbox/`、`src/tool/code/`                                     |
+| 技能加载       | 扫描 `SKILL.md`，只把 name/description 注入提示词                                           | `src/skill.rs`                                                       |
+| 多智能体       | Agent 树 + `transfer_to_agent` 交接 + Agent-as-Tool                                         | `src/multi_agent/`、`src/tool/transfer.rs`、`src/tool/agent_tool.rs` |
+| 基准评测       | GAIA 数据集加载、附件下载、有/无工具对照评测                                                | `src/gaia/`                                                          |
 
 ---
 
@@ -118,40 +119,40 @@ cargo build --release
 cp .env.example .env
 ```
 
-| 变量                | 用途              | 说明                                                                                                                                      |
-| ------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENAI_BASE_URL`   | 网关地址          | 仓库 `.env.example` 默认 `https://openrouter.ai/api/v1`；实际使用百炼时改为 `https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1` |
-| `OPENAI_API_KEY`    | 网关密钥          | 必填                                                                                                                                      |
-| `HF_TOKEN`          | HuggingFace Token | GAIA 数据集与附件下载用                                                                                                                   |
-| `TAVILY_API_KEY`    | Tavily 搜索 Key   | `web_search` 工具用                                                                                                                       |
-| `CODE_EXECUTION`    | 代码执行开关      | `off`（默认）/ `podman` / `docker`；设为后两者时启用沙箱内的 Python / Bash                                                                |
-| `SANDBOX_WORKSPACE` | 沙箱工作区        | 宿主目录挂载为容器内 `/workspace`，默认 `./workspace`                                                                                     |
-| `UPLOAD_ROOT`       | 上传白名单根目录  | 仅该目录下的文件可被 `upload_file` 上传；不设则不注册上传工具                                                                             |
-| `SKILLS_DIR`        | 技能目录          | 宿主目录只读挂载为 `/skills`，扫描其中的 `SKILL.md`                                                                                       |
-| `ZEPHYR_A2A_HOST`   | A2A 监听地址      | 可选，默认 `127.0.0.1`（仅本机）；设为 `0.0.0.0` 对外暴露时务必配合 Token                                                                 |
-| `ZEPHYR_A2A_PORT`   | A2A 监听端口      | 可选，默认 `8899`                                                                                                                         |
-| `ZEPHYR_A2A_PEERS`  | 远端 A2A peer     | 可选，逗号分隔的远端 agent 地址（如 `http://10.0.0.2:8899,http://10.0.0.3:8899`），启动时自动发现并接成本地工具                           |
-| `ZEPHYR_A2A_TOKEN`  | A2A Bearer Token  | 可选，设置后 `/rpc` 需要 `Authorization: Bearer <token>`；Agent Card 端点仍然公开                                                         |
-| `ZEPHYR_WORKSPACE_ROOT` | 文件工具工作区 | 默认 `.`；文件读/列/删/解压不得越出该根目录                                                                                              |
-| `ZEPHYR_STREAMING`  | 终端流式开关      | 默认 `1`；设 `0` 关闭流式并恢复 termimad Markdown 渲染                                                                                    |
-| `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS` | LLM 超时 | 默认 `120` 秒                                                                                                                             |
-| `ZEPHYR_LLM_MAX_ATTEMPTS` | LLM 重试次数 | 默认 `3`，仅网络错误 / 429 / 5xx                                                                                                          |
-| `ZEPHYR_LLM_MAX_TOKENS` | 单次回复上限 | 默认 `2048`；运行时夹到 `1 ~ 32768`                                                                                                        |
-| `ZEPHYR_MODEL_ASSISTANT` 等 | 按 agent 模型 | `ASSISTANT` / `RESEARCHER` / `MATH` / `CODER` 四个覆盖项，默认 `qwen-plus`                                                                 |
-| `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_` | 成本单价 | 每百万 token 美元价；两者都设置才在轨迹里估算成本                                                                                          |
-| `ZEPHYR_EVOLUTION_AUTO` | 自动进化开关 | 默认 `1`；设 `0` 只保留手动 `/evolve run` |
-| `ZEPHYR_EVOLUTION_EVERY_TURNS` | 自动进化间隔 | 默认 `10` 个用户回合 |
-| `ZEPHYR_EVOLUTION_TRIALS` | 每条用例试验次数 | 默认 `2`；越大越稳，成本越高 |
-| `ZEPHYR_EVOLUTION_MAX_CASES` | 每轮用例上限 | 默认 `6` |
-| `ZEPHYR_EVOLUTION_MAX_CANDIDATES` | 每轮候选上限 | 默认 `4` |
-| `ZEPHYR_EVOLUTION_GENERATIONS` | 多代搜索上限 | 默认 `1`；设为 `2+` 时逐代继续改进 |
-| `ZEPHYR_EVOLUTION_AUTO_ROLLBACK` | 自动回滚 | 默认 `1`；生效版本显著退化时回到父版本 |
-| `ZEPHYR_EVOLUTION_LLM_PROPOSALS` | LLM 提案 | 默认 `1`；每代用失败证据生成一个额外提示词候选 |
-| `ZEPHYR_EVOLUTION_TEMPERATURE` | 评估温度 | 默认 `0.0`，并写入被提升的 genome |
-| `ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS` | 模型注册表 | JSON 文件或逗号分隔模型名；配置单价后成本参与门槛 |
-| `ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` | 采集层开关 | 默认都开；设 `0` 关闭 OTLP 导出 / JSONL 轨迹落盘                                                                                          |
-| `ZEPHYR_OTEL_TRACE_ID` | 上游 trace id | 可选，32 位十六进制；把本次 span 挂到已存在的 trace 上                                                                                    |
-| `OTEL_EXPORTER_OTLP_HEADERS` | OTLP 请求头 | 可选，显式设置 traces 端点时一并使用                                                                                                      |
+| 变量                                                | 用途              | 说明                                                                                                                                      |
+| --------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_BASE_URL`                                   | 网关地址          | 仓库 `.env.example` 默认 `https://openrouter.ai/api/v1`；实际使用百炼时改为 `https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1` |
+| `OPENAI_API_KEY`                                    | 网关密钥          | 必填                                                                                                                                      |
+| `HF_TOKEN`                                          | HuggingFace Token | GAIA 数据集与附件下载用                                                                                                                   |
+| `TAVILY_API_KEY`                                    | Tavily 搜索 Key   | `web_search` 工具用                                                                                                                       |
+| `CODE_EXECUTION`                                    | 代码执行开关      | `off`（默认）/ `podman` / `docker`；设为后两者时启用沙箱内的 Python / Bash                                                                |
+| `SANDBOX_WORKSPACE`                                 | 沙箱工作区        | 宿主目录挂载为容器内 `/workspace`，默认 `./workspace`                                                                                     |
+| `UPLOAD_ROOT`                                       | 上传白名单根目录  | 仅该目录下的文件可被 `upload_file` 上传；不设则不注册上传工具                                                                             |
+| `SKILLS_DIR`                                        | 技能目录          | 宿主目录只读挂载为 `/skills`，扫描其中的 `SKILL.md`                                                                                       |
+| `ZEPHYR_A2A_HOST`                                   | A2A 监听地址      | 可选，默认 `127.0.0.1`（仅本机）；设为 `0.0.0.0` 对外暴露时务必配合 Token                                                                 |
+| `ZEPHYR_A2A_PORT`                                   | A2A 监听端口      | 可选，默认 `8899`                                                                                                                         |
+| `ZEPHYR_A2A_PEERS`                                  | 远端 A2A peer     | 可选，逗号分隔的远端 agent 地址（如 `http://10.0.0.2:8899,http://10.0.0.3:8899`），启动时自动发现并接成本地工具                           |
+| `ZEPHYR_A2A_TOKEN`                                  | A2A Bearer Token  | 可选，设置后 `/rpc` 需要 `Authorization: Bearer <token>`；Agent Card 端点仍然公开                                                         |
+| `ZEPHYR_WORKSPACE_ROOT`                             | 文件工具工作区    | 默认 `.`；文件读/列/删/解压不得越出该根目录                                                                                               |
+| `ZEPHYR_STREAMING`                                  | 终端流式开关      | 默认 `1`；设 `0` 关闭流式并恢复 termimad Markdown 渲染                                                                                    |
+| `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS`                   | LLM 超时          | 默认 `120` 秒                                                                                                                             |
+| `ZEPHYR_LLM_MAX_ATTEMPTS`                           | LLM 重试次数      | 默认 `3`，仅网络错误 / 429 / 5xx                                                                                                          |
+| `ZEPHYR_LLM_MAX_TOKENS`                             | 单次回复上限      | 默认 `2048`；运行时夹到 `1 ~ 32768`                                                                                                       |
+| `ZEPHYR_MODEL_ASSISTANT` 等                         | 按 agent 模型     | `ASSISTANT` / `RESEARCHER` / `MATH` / `CODER` 四个覆盖项，默认 `qwen-plus`                                                                |
+| `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_`          | 成本单价          | 每百万 token 美元价；两者都设置才在轨迹里估算成本                                                                                         |
+| `ZEPHYR_EVOLUTION_AUTO`                             | 自动进化开关      | 默认 `1`；设 `0` 只保留手动 `/evolve run`                                                                                                 |
+| `ZEPHYR_EVOLUTION_EVERY_TURNS`                      | 自动进化间隔      | 默认 `10` 个用户回合                                                                                                                      |
+| `ZEPHYR_EVOLUTION_TRIALS`                           | 每条用例试验次数  | 默认 `2`；越大越稳，成本越高                                                                                                              |
+| `ZEPHYR_EVOLUTION_MAX_CASES`                        | 每轮用例上限      | 默认 `6`                                                                                                                                  |
+| `ZEPHYR_EVOLUTION_MAX_CANDIDATES`                   | 每轮候选上限      | 默认 `4`                                                                                                                                  |
+| `ZEPHYR_EVOLUTION_GENERATIONS`                      | 多代搜索上限      | 默认 `1`；设为 `2+` 时逐代继续改进                                                                                                        |
+| `ZEPHYR_EVOLUTION_AUTO_ROLLBACK`                    | 自动回滚          | 默认 `1`；生效版本显著退化时回到父版本                                                                                                    |
+| `ZEPHYR_EVOLUTION_LLM_PROPOSALS`                    | LLM 提案          | 默认 `1`；每代用失败证据生成一个额外提示词候选                                                                                            |
+| `ZEPHYR_EVOLUTION_TEMPERATURE`                      | 评估温度          | 默认 `0.0`，并写入被提升的 genome                                                                                                         |
+| `ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS` | 模型注册表        | JSON 文件或逗号分隔模型名；配置单价后成本参与门槛                                                                                         |
+| `ZEPHYR_OTEL_ENABLED` / `ZEPHYR_EVAL_TRACE_ENABLED` | 采集层开关        | 默认都开；设 `0` 关闭 OTLP 导出 / JSONL 轨迹落盘                                                                                          |
+| `ZEPHYR_OTEL_TRACE_ID`                              | 上游 trace id     | 可选，32 位十六进制；把本次 span 挂到已存在的 trace 上                                                                                    |
+| `OTEL_EXPORTER_OTLP_HEADERS`                        | OTLP 请求头       | 可选，显式设置 traces 端点时一并使用                                                                                                      |
 
 > 注意：该网关只接受**不带厂商前缀**的模型名（例如 `qwen-plus`），`provider/model` 形式会返回 `Model not exist`。
 > 代码在启动时通过 `dotenv::dotenv()` 加载 `.env`；`src/search/embedding.rs` 与 `vector_search.rs` 内部也会自行加载。
@@ -311,34 +312,34 @@ timeline
 
 ### 阶段总览
 
-| 阶段            | tag / 提交                    | 本项目提交 | 日期       | 规模     | 解决的问题                                     | 沉淀的核心结构                                             |
-| --------------- | ----------------------------- | ---------- | ---------- | -------- | ---------------------------------------------- | ---------------------------------------------------------- |
-| ① LLM 接入      | `ep04`                        | `21a73df`  | 2026-11-16 | 30 文件  | 怎么稳定地跟 LLM 对话、拿到可解析的结构化结果  | `llm/{stream,complete,structured}.rs`、`semaphore`         |
-| ② 工具抽象      | `ep05`                        | `9e72149`  | 2026-11-17 | 19 文件  | 怎么让模型"调用能力"，而不是只会说话           | `Tool` trait、`ToolBox`                                    |
-| ③ MCP 接入      | `ep06`                        | `11f218f`  | 2026-11-17 | 12 文件  | 怎么复用外部已有工具服务，而不是重复造轮子     | `McpClient`（rmcp 子进程 stdio）                           |
-| ④ Agent 运行时  | `ep07`                        | `1e63970`  | 2026-11-17 | 18 文件  | 怎么把"想→做→看结果"变成可循环的运行时         | `Agent`、`ExecutionContext`、`Event`/`ContentItem`         |
-| ⑤ GAIA 评测     | `ep07-gaia`                   | `c6a7396`  | 2026-11-17 | 4 文件   | 怎么量化 Agent 到底比裸 LLM 强多少             | 有/无工具对照评测流程                                      |
-| ⑥ 回调机制      | `ep08`                        | `5c75496`  | 2026-11-18 | 44 文件  | 怎么在不改动运行时核心的前提下插入横切逻辑     | 三类 callback trait                                        |
-| ⑦ 上下文优化    | `ep09`                        | `7c27d67`  | 2026-11-20 | 15 文件  | 怎么让长会话不撑爆上下文                       | `LlmRequest` + `ContextOptimizer`                          |
-| ⑧ 会话与审批    | `ep10`                        | `d66a45f`  | 2026-11-20 | 25 文件  | 怎么跨多轮保留状态，怎么在危险操作前停下来问人 | `SessionManager`、`confirmation.rs`                        |
-| ⑨ 长期记忆      | `ep11`                        | `32e99b4`  | 2026-11-22 | 148 文件 | 怎么让经验跨会话沉淀并复用                     | `TaskMemoryManager` + SQLite                               |
-| ⑩ 分层重构      | `ep11-refactored`             | `32e99b4`  | 2026-11-22 | 148 文件 | 怎么让前 9 个阶段的代码摆放得可读              | 目录即职责的模块布局                                       |
-| ⑪ 规划与反思    | `ep12`                        | `137f702`  | 2026-11-25 | 3 文件   | 怎么让模型显式管理待办、显式承认走错路         | `create_tasks`、`reflection`                               |
-| ⑫ 代码沙箱      | `ep13`                        | `b1329ef`  | 2026-11-27 | 23 文件  | 怎么让模型安全地执行真实代码                   | `sandbox/`（podman + bridge）                              |
-| ⑬ 多智能体      | `ep14`                        | `2dd43fa`  | 2026-11-27 | 29 文件  | 怎么把单一 Agent 拆成有分工的团队              | `multi_agent/`、`TransferTool`、`AgentTool`                |
-| ⑭ 终端交互      | `interactive-terminal`        | `c599d2b`  | 2026-11-28 | 11 文件  | 怎么让框架成为可日常使用的终端产品             | 行式 REPL、Agent 树装配                                    |
-| ⑮ 运行时拆分    | `refactor-after-ep10`         | `7c27d67`  | 2026-11-20 | 15 文件  | 怎么让过大的 runtime.rs 职责单一               | `agent/runtime/` 按职责拆分                                |
-| ⑯ 本项目增强    | （持续叠加）                  | 多提交     | —          | —        | 上游没有的能力怎么持续长在本项目上             | 技能加载、github_stars、上下文优化增强等                   |
-| ⑰ 文档知识库    | `ep15`                        | `022c7cc`  | 2026-11-28 | 20 文件  | 怎么让外部文档变成可检索的向量知识库           | `src/knowledge/`、混合检索、知识库工具                     |
-| ⑱ A2A 协议      | `ep16`                        | `dc4d564`  | 2026-11-28 | 21 文件  | 怎么让 Agent 跨进程互相调用                    | `src/a2a/`、Agent Card、JSON-RPC、SSE                      |
-| ⑲ 终端分层重构  | （同 `ep16`）                 | `041cf33`  | 2026-11-28 | 9 文件   | 怎么让 `main.rs` 只管进程生命周期              | `src/app/`、`src/agent/tree.rs`                            |
-| ⑳ 评估采集层    | `ep17`                        | `4398bd7`  | 2026-11-29 | 38 文件  | 怎么让 Agent 的每一步可被外部框架评判          | `src/eval/`、`eval/`、`docker/langfuse/`                   |
-| ㉑ 评测解耦     | `ep18`                        | `ccb358b`  | 2026-11-29 | —        | 怎么让评测代码与 agent 运行时彻底解耦          | `src/eval/` 只采集，`eval/` 只评判                         |
-| ㉒ A2A 模块化   | `ep19`                        | `254f1bc`  | 2026-11-29 | —        | 怎么让 A2A 层按职责拆分、统一阻塞/流式处理     | `src/a2a/{card,client,server,task_store}/`                 |
-| ㉓ 简洁化重构   | `refactor-simplify-core`      | `120efee`  | 2026-11-30 | —        | 怎么修复被绕过的字段、删死代码、消重复         | `Agent::model` 修复、锁中毒不 panic                        |
-| ㉔ 核心封装重构 | `refactor-core-encapsulation` | `8401bac`  | 2026-12-02 | 38 文件  | 怎么让"已经写好的意图"真正落到代码里           | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs` |
-| ㉕ 生产级加固   | PR #1（无新 tag）             | `6f75892` / `58ad50f` / `93e8221` / `98a72a8` | 2026-12-04 | 约 80 文件 | 怎么从"能跑"走到"可生产"：分层、取消、持久化、成本、安全边界 | `conversation` / `execution` / `observation` 内核、SQLite 会话/任务、`AgentProfile`、RAG 重排、轨迹成本 |
-| ㉖ RSI 进化引擎 v2 | 无新 tag                     | `a95159c` / `8f695d4` / `a525a11` 等 | 2026-12-04 | 约 30 文件 | 怎么让 Agent 在六个维度上用证据改进自己，并热替换生效 | `src/evolution/`、六维基因组、目标守卫、`LiveTree`、诊断落库 |
+| 阶段               | tag / 提交                    | 本项目提交                                    | 日期       | 规模       | 解决的问题                                                   | 沉淀的核心结构                                                                                          |
+| ------------------ | ----------------------------- | --------------------------------------------- | ---------- | ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| ① LLM 接入         | `ep04`                        | `21a73df`                                     | 2026-11-16 | 30 文件    | 怎么稳定地跟 LLM 对话、拿到可解析的结构化结果                | `llm/{stream,complete,structured}.rs`、`semaphore`                                                      |
+| ② 工具抽象         | `ep05`                        | `9e72149`                                     | 2026-11-17 | 19 文件    | 怎么让模型"调用能力"，而不是只会说话                         | `Tool` trait、`ToolBox`                                                                                 |
+| ③ MCP 接入         | `ep06`                        | `11f218f`                                     | 2026-11-17 | 12 文件    | 怎么复用外部已有工具服务，而不是重复造轮子                   | `McpClient`（rmcp 子进程 stdio）                                                                        |
+| ④ Agent 运行时     | `ep07`                        | `1e63970`                                     | 2026-11-17 | 18 文件    | 怎么把"想→做→看结果"变成可循环的运行时                       | `Agent`、`ExecutionContext`、`Event`/`ContentItem`                                                      |
+| ⑤ GAIA 评测        | `ep07-gaia`                   | `c6a7396`                                     | 2026-11-17 | 4 文件     | 怎么量化 Agent 到底比裸 LLM 强多少                           | 有/无工具对照评测流程                                                                                   |
+| ⑥ 回调机制         | `ep08`                        | `5c75496`                                     | 2026-11-18 | 44 文件    | 怎么在不改动运行时核心的前提下插入横切逻辑                   | 三类 callback trait                                                                                     |
+| ⑦ 上下文优化       | `ep09`                        | `7c27d67`                                     | 2026-11-20 | 15 文件    | 怎么让长会话不撑爆上下文                                     | `LlmRequest` + `ContextOptimizer`                                                                       |
+| ⑧ 会话与审批       | `ep10`                        | `d66a45f`                                     | 2026-11-20 | 25 文件    | 怎么跨多轮保留状态，怎么在危险操作前停下来问人               | `SessionManager`、`confirmation.rs`                                                                     |
+| ⑨ 长期记忆         | `ep11`                        | `32e99b4`                                     | 2026-11-22 | 148 文件   | 怎么让经验跨会话沉淀并复用                                   | `TaskMemoryManager` + SQLite                                                                            |
+| ⑩ 分层重构         | `ep11-refactored`             | `32e99b4`                                     | 2026-11-22 | 148 文件   | 怎么让前 9 个阶段的代码摆放得可读                            | 目录即职责的模块布局                                                                                    |
+| ⑪ 规划与反思       | `ep12`                        | `137f702`                                     | 2026-11-25 | 3 文件     | 怎么让模型显式管理待办、显式承认走错路                       | `create_tasks`、`reflection`                                                                            |
+| ⑫ 代码沙箱         | `ep13`                        | `b1329ef`                                     | 2026-11-27 | 23 文件    | 怎么让模型安全地执行真实代码                                 | `sandbox/`（podman + bridge）                                                                           |
+| ⑬ 多智能体         | `ep14`                        | `2dd43fa`                                     | 2026-11-27 | 29 文件    | 怎么把单一 Agent 拆成有分工的团队                            | `multi_agent/`、`TransferTool`、`AgentTool`                                                             |
+| ⑭ 终端交互         | `interactive-terminal`        | `c599d2b`                                     | 2026-11-28 | 11 文件    | 怎么让框架成为可日常使用的终端产品                           | 行式 REPL、Agent 树装配                                                                                 |
+| ⑮ 运行时拆分       | `refactor-after-ep10`         | `7c27d67`                                     | 2026-11-20 | 15 文件    | 怎么让过大的 runtime.rs 职责单一                             | `agent/runtime/` 按职责拆分                                                                             |
+| ⑯ 本项目增强       | （持续叠加）                  | 多提交                                        | —          | —          | 上游没有的能力怎么持续长在本项目上                           | 技能加载、github_stars、上下文优化增强等                                                                |
+| ⑰ 文档知识库       | `ep15`                        | `022c7cc`                                     | 2026-11-28 | 20 文件    | 怎么让外部文档变成可检索的向量知识库                         | `src/knowledge/`、混合检索、知识库工具                                                                  |
+| ⑱ A2A 协议         | `ep16`                        | `dc4d564`                                     | 2026-11-28 | 21 文件    | 怎么让 Agent 跨进程互相调用                                  | `src/a2a/`、Agent Card、JSON-RPC、SSE                                                                   |
+| ⑲ 终端分层重构     | （同 `ep16`）                 | `041cf33`                                     | 2026-11-28 | 9 文件     | 怎么让 `main.rs` 只管进程生命周期                            | `src/app/`、`src/agent/tree.rs`                                                                         |
+| ⑳ 评估采集层       | `ep17`                        | `4398bd7`                                     | 2026-11-29 | 38 文件    | 怎么让 Agent 的每一步可被外部框架评判                        | `src/eval/`、`eval/`、`docker/langfuse/`                                                                |
+| ㉑ 评测解耦        | `ep18`                        | `ccb358b`                                     | 2026-11-29 | —          | 怎么让评测代码与 agent 运行时彻底解耦                        | `src/eval/` 只采集，`eval/` 只评判                                                                      |
+| ㉒ A2A 模块化      | `ep19`                        | `254f1bc`                                     | 2026-11-29 | —          | 怎么让 A2A 层按职责拆分、统一阻塞/流式处理                   | `src/a2a/{card,client,server,task_store}/`                                                              |
+| ㉓ 简洁化重构      | `refactor-simplify-core`      | `120efee`                                     | 2026-11-30 | —          | 怎么修复被绕过的字段、删死代码、消重复                       | `Agent::model` 修复、锁中毒不 panic                                                                     |
+| ㉔ 核心封装重构    | `refactor-core-encapsulation` | `8401bac`                                     | 2026-12-02 | 38 文件    | 怎么让"已经写好的意图"真正落到代码里                         | `ToolBox` 具名类型、`Agent` 字段私有化、`src/app/input.rs`                                              |
+| ㉕ 生产级加固      | PR #1（无新 tag）             | `6f75892` / `58ad50f` / `93e8221` / `98a72a8` | 2026-12-04 | 约 80 文件 | 怎么从"能跑"走到"可生产"：分层、取消、持久化、成本、安全边界 | `conversation` / `execution` / `observation` 内核、SQLite 会话/任务、`AgentProfile`、RAG 重排、轨迹成本 |
+| ㉖ RSI 进化引擎 v2 | 无新 tag                      | `a95159c` / `8f695d4` / `a525a11` 等          | 2026-12-04 | 约 30 文件 | 怎么让 Agent 在六个维度上用证据改进自己，并热替换生效        | `src/evolution/`、六维基因组、目标守卫、`LiveTree`、诊断落库                                            |
 
 > **tag 与提交的对应关系说明**：
 >
@@ -1437,12 +1438,12 @@ flowchart TD
 
 **实现**：拆成一次分层重构 + 三个迭代，全部在 PR #1 中完成。
 
-| 部分 | 关键改动 |
-| --- | --- |
+| 部分     | 关键改动                                                                                                                                                                                                    |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 分层重构 | 新增 `conversation`（事件模型）、`execution`（执行上下文/终态/观测载体）、`observation`（观测契约）、`session::tool_confirmation`（审批）；旧路径保留为 re-export；`tests/layer_boundaries.rs` 锁定依赖方向 |
-| 迭代 A | A2A `returnImmediately` 真正后台执行；`CancelTask` 通过 `Cancellation` 中止 LLM/工具；文件工具受 `ZEPHYR_WORKSPACE_ROOT` 约束；工具输出包 `<tool_output>`；OTel 内容脱敏 |
-| 迭代 B | `llm::retry` 统一超时/429/5xx 退避；`think` 支持 SSE 流式与失败回退；SQLite 会话/任务持久化；CI 增加 `fmt`/`clippy`/`test` |
-| 迭代 C | `AgentProfile` 统一工具归属/步数/模型；`TraceRecord` 落 token/成本/步数/转移；RAG 重排 + `recall@k`/`MRR` |
+| 迭代 A   | A2A `returnImmediately` 真正后台执行；`CancelTask` 通过 `Cancellation` 中止 LLM/工具；文件工具受 `ZEPHYR_WORKSPACE_ROOT` 约束；工具输出包 `<tool_output>`；OTel 内容脱敏                                    |
+| 迭代 B   | `llm::retry` 统一超时/429/5xx 退避；`think` 支持 SSE 流式与失败回退；SQLite 会话/任务持久化；CI 增加 `fmt`/`clippy`/`test`                                                                                  |
+| 迭代 C   | `AgentProfile` 统一工具归属/步数/模型；`TraceRecord` 落 token/成本/步数/转移；RAG 重排 + `recall@k`/`MRR`                                                                                                   |
 
 分层方向最终收敛为：
 
@@ -1458,13 +1459,13 @@ observation → execution → conversation / session（共享内核）
 
 **提交与验证**：
 
-| 内容 | 提交 |
-| --- | --- |
-| 分层重构 | `6f75892` |
-| 迭代 A：正确性与安全 | `58ad50f` |
-| 迭代 B：可靠性与持久化 | `93e8221` |
-| 迭代 C：装配与可观测性 | `98a72a8` |
-| 合并到 main | `47559b9`（PR #1） |
+| 内容                   | 提交               |
+| ---------------------- | ------------------ |
+| 分层重构               | `6f75892`          |
+| 迭代 A：正确性与安全   | `58ad50f`          |
+| 迭代 B：可靠性与持久化 | `93e8221`          |
+| 迭代 C：装配与可观测性 | `98a72a8`          |
+| 合并到 main            | `47559b9`（PR #1） |
 
 ```text
 cargo fmt --check                          通过
@@ -1488,30 +1489,30 @@ cargo test --all-targets（跳过 3 个网络用例）
 
 **实现**：用 `src/evolution/` 整体替换旧 `src/improve/`，以 `Genome` 为中心。
 
-| 文件 | 职责 |
-| --- | --- |
-| `genome.rs` | 六维基因组；从基线树捕获；校验；`derive_tree_with` 全维度派生 |
-| `case.rs` | 从 `eval/cases/` 加载能力 / 回归用例 |
-| `metrics.rs` | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与交集工具 |
-| `judge.rs` | 用 LLM 判 `success_criteria`；明确「Tools called 是工具调用要求的权威事实」 |
-| `candidate.rs` | 六维候选生成：提示词按失败类型拆分，工具缺失按归属生成 transfer 提示 |
-| `experiment.rs` | 同批用例、k 次、独立会话回放；固定评估温度；落逐次诊断 |
-| `gate.rs` | 多目标门槛 + **目标用例守卫** + McNemar + 延迟/token/成本预算 |
-| `live.rs` | `LiveTree` 快照：回合/任务边界原子替换，回滚生成新代数 |
-| `store.rs` | `.zephyr/evolution.db`：genomes / evaluations / activations / state |
-| `cycle.rs` | 证据 → 候选 → 回放 → 判定 → 自动生效的完整编排 |
-| `registry.rs` | 模型注册表；支持 `ZEPHYR_MODEL_REGISTRY` 单价 |
+| 文件            | 职责                                                                        |
+| --------------- | --------------------------------------------------------------------------- |
+| `genome.rs`     | 六维基因组；从基线树捕获；校验；`derive_tree_with` 全维度派生               |
+| `case.rs`       | 从 `eval/cases/` 加载能力 / 回归用例                                        |
+| `metrics.rs`    | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与交集工具      |
+| `judge.rs`      | 用 LLM 判 `success_criteria`；明确「Tools called 是工具调用要求的权威事实」 |
+| `candidate.rs`  | 六维候选生成：提示词按失败类型拆分，工具缺失按归属生成 transfer 提示        |
+| `experiment.rs` | 同批用例、k 次、独立会话回放；固定评估温度；落逐次诊断                      |
+| `gate.rs`       | 多目标门槛 + **目标用例守卫** + McNemar + 延迟/token/成本预算               |
+| `live.rs`       | `LiveTree` 快照：回合/任务边界原子替换，回滚生成新代数                      |
+| `store.rs`      | `.zephyr/evolution.db`：genomes / evaluations / activations / state         |
+| `cycle.rs`      | 证据 → 候选 → 回放 → 判定 → 自动生效的完整编排                              |
+| `registry.rs`   | 模型注册表；支持 `ZEPHYR_MODEL_REGISTRY` 单价                               |
 
 **六个进化维度**：
 
-| 维度 | 基因 | 候选来源 | 主要指标 | 硬约束 |
-| --- | --- | --- | --- | --- |
-| 回答准确率 | `instructions` | 工具 / 链路 / 答案三类失败提示 | Judge + 终态断言 | 回归集 pass^k 不得下降 |
-| 工具准确率 | `enabled_tools` | 禁用反复多余的工具；重新启用误删工具 | expected tools + 参数 | 不得禁用通过用例中实际用过的工具 |
-| 工具链路 | `tool_chain` | 失败用例的期望顺序 | LCS F1 | 链路分数不得下降 > 0.05 |
-| 响应时间 | `max_steps` / `model` | 步数预算、模型替换 | p50 / p95 延迟 | p95 不超过基线 1.5× + 250ms |
-| token 使用量 | `max_tokens` / `model` | token ×2 / ÷2、模型替换 | input/output/total tokens | 不超过基线 1.3× |
-| 模型替换 | 每 agent `model` | 模型注册表 | 准确率 × 延迟 × token × 成本 | 回归集不得退化 |
+| 维度         | 基因                   | 候选来源                             | 主要指标                     | 硬约束                           |
+| ------------ | ---------------------- | ------------------------------------ | ---------------------------- | -------------------------------- |
+| 回答准确率   | `instructions`         | 工具 / 链路 / 答案三类失败提示       | Judge + 终态断言             | 回归集 pass^k 不得下降           |
+| 工具准确率   | `enabled_tools`        | 禁用反复多余的工具；重新启用误删工具 | expected tools + 参数        | 不得禁用通过用例中实际用过的工具 |
+| 工具链路     | `tool_chain`           | 失败用例的期望顺序                   | LCS F1                       | 链路分数不得下降 > 0.05          |
+| 响应时间     | `max_steps` / `model`  | 步数预算、模型替换                   | p50 / p95 延迟               | p95 不超过基线 1.5× + 250ms      |
+| token 使用量 | `max_tokens` / `model` | token ×2 / ÷2、模型替换              | input/output/total tokens    | 不超过基线 1.3×                  |
+| 模型替换     | 每 agent `model`       | 模型注册表                           | 准确率 × 延迟 × token × 成本 | 回归集不得退化                   |
 
 **闭环**：
 
@@ -1556,29 +1557,29 @@ cargo test --all-targets（跳过 3 个网络用例）
 
 **真实进化记录（2026-12-04）**：
 
-| 轮次 | 发现 | 修复 | 结果 |
-| --- | --- | --- | --- |
-| 1 | 提示词候选修好 capability，但被延迟门槛拒绝 | 延迟预算 1.3× → 1.5× | 仍无提升 |
-| 2 | 候选靠其他用例提升，目标 capability 仍 0/3 | 新增目标用例守卫 | 拒绝假进化 |
-| 3 | 工具提示说「调用 calculator」，但 assistant 没有该工具 | 工具归属感知 + 强 transfer 规则 | capability 2/3，自动提升 |
-| 4 | 评估 temp=0 与生产不一致；Judge 要求回答复述 reflection | 温度持久化 + Judge 口径修正 + 诊断落库 | capability 3/3，最终 12/12 |
-| 5 | 单代贪心无法在全部通过后继续优化成本 | 多代搜索 + Pareto 选择 + 全绿成本候选 | 第 1 代 8/8 生效；第 2 代预算候选 8/8 但“不比基线更好”被拒 |
-| 6 | 只调 max_tokens 对 4k 上下文几乎无效 | 新增上下文阈值 / 压缩 / 记忆 top_k / 工具结果硬截断 | 5 个成本候选全部 8/8，但 token 仅 4124–4155（基线 4147），无一项达 20% 改善 |
-| 7 | token 到底花在哪不清楚；p95 异常导致假提升 | 新增 token 结构归因；延迟收益改用中位数 | tool_schema 占 70.8%；compaction 假提升被回滚，重跑后正确拒绝 |
-| 8 | 固定模板无法提出新假设；p95 上限仍会误杀好候选 | LLM 基于失败证据提案；延迟守卫也改用中位数 | 提案通过引用校验并被回放，但未修好 capability，门槛拒绝；好候选不再被 44.8s 异常误杀 |
-| 9 | 提案模板本身是否更好没有依据 | 元改进：默认 vs 严格模板各跑一轮探针，比较被接受候选质量 | 严格模板产出了带证据的提案，但两个模板都没有被接受的候选，未激活 |
-| 10 | LLM 不知道工具属于哪个 agent | 提案模板加入 Team tools，严格模板要求写 transfer 覆盖规则 | 候选规则合法且更具体，但模型仍只调 reflection，元改进仍未激活 |
-| 11 | 确定性候选**已经修好**目标用例，却被回归守卫挡下 | Judge 纠错：只因「验收条件从未提及的路由工具」而判负的判定无效；路由工具默认对 Judge 隐去 | 解除「transfer 规则 → 出现 transfer_to_agent → Judge 判负 → 候选被拒 → 规则永远无法生效」的死锁 |
-| 12 | 一条用例从第 4 代起**永远过不了门槛** | 工具入参匹配从「完全相等」放宽为「覆盖」（结构化值仍严格相等） | 42 次连续失败（答案全对、工具全 0）→ 3 次通过；该用例不再锁死进化 |
-| 13 | 修复后的候选仍被门槛拒绝 | 无需修复——McNemar 样本量不足，**如实报 needs_more_evidence** | 最佳候选 15/18（基线 14/18），修复 1 条 / p=1.000，门槛诚实拒绝 |
-| 14 | 门槛只有两档，「变好了但证据不足」被误报成「没变好」 | 门槛补齐三档，与 `promotion_gate.py` 逐条对齐；加跨语言一致性守卫 | 「拒绝」拆成「拒绝 / 证据不足」两档；Rust 与 Python 对同一组输入结论一致（5 条 parity 测试） |
-| 15 | 进化循环离「真的自我进化」还差什么？没有外部基准 | 对照 2026 年 RSI 共识做差距分析；落地 P0（提升审计账）与成本分母（token 预算） | 新增 `activation_audit` + `/evolve-log`；`ZEPHYR_EVOLUTION_MAX_TOKENS` 预算；差距分析文档列出 8 条共识的逐条对照 |
+| 轮次 | 发现                                                    | 修复                                                                                      | 结果                                                                                                             |
+| ---- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1    | 提示词候选修好 capability，但被延迟门槛拒绝             | 延迟预算 1.3× → 1.5×                                                                      | 仍无提升                                                                                                         |
+| 2    | 候选靠其他用例提升，目标 capability 仍 0/3              | 新增目标用例守卫                                                                          | 拒绝假进化                                                                                                       |
+| 3    | 工具提示说「调用 calculator」，但 assistant 没有该工具  | 工具归属感知 + 强 transfer 规则                                                           | capability 2/3，自动提升                                                                                         |
+| 4    | 评估 temp=0 与生产不一致；Judge 要求回答复述 reflection | 温度持久化 + Judge 口径修正 + 诊断落库                                                    | capability 3/3，最终 12/12                                                                                       |
+| 5    | 单代贪心无法在全部通过后继续优化成本                    | 多代搜索 + Pareto 选择 + 全绿成本候选                                                     | 第 1 代 8/8 生效；第 2 代预算候选 8/8 但“不比基线更好”被拒                                                       |
+| 6    | 只调 max_tokens 对 4k 上下文几乎无效                    | 新增上下文阈值 / 压缩 / 记忆 top_k / 工具结果硬截断                                       | 5 个成本候选全部 8/8，但 token 仅 4124–4155（基线 4147），无一项达 20% 改善                                      |
+| 7    | token 到底花在哪不清楚；p95 异常导致假提升              | 新增 token 结构归因；延迟收益改用中位数                                                   | tool_schema 占 70.8%；compaction 假提升被回滚，重跑后正确拒绝                                                    |
+| 8    | 固定模板无法提出新假设；p95 上限仍会误杀好候选          | LLM 基于失败证据提案；延迟守卫也改用中位数                                                | 提案通过引用校验并被回放，但未修好 capability，门槛拒绝；好候选不再被 44.8s 异常误杀                             |
+| 9    | 提案模板本身是否更好没有依据                            | 元改进：默认 vs 严格模板各跑一轮探针，比较被接受候选质量                                  | 严格模板产出了带证据的提案，但两个模板都没有被接受的候选，未激活                                                 |
+| 10   | LLM 不知道工具属于哪个 agent                            | 提案模板加入 Team tools，严格模板要求写 transfer 覆盖规则                                 | 候选规则合法且更具体，但模型仍只调 reflection，元改进仍未激活                                                    |
+| 11   | 确定性候选**已经修好**目标用例，却被回归守卫挡下        | Judge 纠错：只因「验收条件从未提及的路由工具」而判负的判定无效；路由工具默认对 Judge 隐去 | 解除「transfer 规则 → 出现 transfer_to_agent → Judge 判负 → 候选被拒 → 规则永远无法生效」的死锁                  |
+| 12   | 一条用例从第 4 代起**永远过不了门槛**                   | 工具入参匹配从「完全相等」放宽为「覆盖」（结构化值仍严格相等）                            | 42 次连续失败（答案全对、工具全 0）→ 3 次通过；该用例不再锁死进化                                                |
+| 13   | 修复后的候选仍被门槛拒绝                                | 无需修复——McNemar 样本量不足，**如实报 needs_more_evidence**                              | 最佳候选 15/18（基线 14/18），修复 1 条 / p=1.000，门槛诚实拒绝                                                  |
+| 14   | 门槛只有两档，「变好了但证据不足」被误报成「没变好」    | 门槛补齐三档，与 `promotion_gate.py` 逐条对齐；加跨语言一致性守卫                         | 「拒绝」拆成「拒绝 / 证据不足」两档；Rust 与 Python 对同一组输入结论一致（5 条 parity 测试）                     |
+| 15   | 进化循环离「真的自我进化」还差什么？没有外部基准        | 对照 2026 年 RSI 共识做差距分析；落地 P0（提升审计账）与成本分母（token 预算）            | 新增 `activation_audit` + `/evolve-log`；`ZEPHYR_EVOLUTION_MAX_TOKENS` 预算；差距分析文档列出 8 条共识的逐条对照 |
 
 **第 12 轮：一条被措辞锁死的用例**。数据库里 42 条连续失败记录，每一条都长这样：
 
-| 用例                            | 运行次数 | answer_accuracy | tool_accuracy |
-| ------------------------------- | -------- | --------------- | ------------- |
-| `capability:multi-hop-retrieval` | 42      | 1.0（全部正确） | 0.0（全部为 0） |
+| 用例                             | 运行次数 | answer_accuracy | tool_accuracy   |
+| -------------------------------- | -------- | --------------- | --------------- |
+| `capability:multi-hop-retrieval` | 42       | 1.0（全部正确） | 0.0（全部为 0） |
 
 期望入参 `search_knowledge(query="向量索引 关键词召回")`，agent 实际传
 `"向量索引构建方法 关键词召回技术"`——**语义更具体、答案完全正确**，
@@ -1603,10 +1604,10 @@ cargo test --all-targets（跳过 3 个网络用例）
 **第 13 轮：门槛的诚实与「样本不足」的代价**。修复后最佳候选
 `g8-prompt-16402293292695475550` 达到：
 
-| 基因组                             | 通过数 | 质量  | 回答  |
-| ---------------------------------- | ------ | ----- | ----- |
-| `g4-prompt-14942540067505487404`（基线） | 14/18 | 0.825 | 0.833 |
-| `g8-prompt-16402293292695475550`（候选） | 15/18 | 0.925 | 1.000 |
+| 基因组                                   | 通过数 | 质量  | 回答  |
+| ---------------------------------------- | ------ | ----- | ----- |
+| `g4-prompt-14942540067505487404`（基线） | 14/18  | 0.825 | 0.833 |
+| `g8-prompt-16402293292695475550`（候选） | 15/18  | 0.925 | 1.000 |
 
 质量涨了 0.1、回答准确率到了 1.000，却仍被拒绝：
 
@@ -1632,13 +1633,13 @@ p=1.000，远未达显著。这是设计的诚实立场：设计文档早就写�
 
 Python 侧（`eval/promotion_gate.py`）本来就是三档，**漂移的是 Rust 侧**：
 
-| 情形                    | 结论                | 含义                     |
-|-------------------------|---------------------|--------------------------|
-| 有退化                  | `reject`            | 证据充分，确实更差       |
-| 无修复（持平）           | `reject`            | 持平不算改进             |
-| 有修复但配对检验不显著    | `needs_more_evidence` | **证据不足，不能下结论** |
-| 有修复且配对检验显著      | `accept`            | 证据充分，确实更好       |
-| 样本不足                | `needs_more_evidence` | 证据不足，不能下结论   |
+| 情形                   | 结论                  | 含义                     |
+| ---------------------- | --------------------- | ------------------------ |
+| 有退化                 | `reject`              | 证据充分，确实更差       |
+| 无修复（持平）         | `reject`              | 持平不算改进             |
+| 有修复但配对检验不显著 | `needs_more_evidence` | **证据不足，不能下结论** |
+| 有修复且配对检验显著   | `accept`              | 证据充分，确实更好       |
+| 样本不足               | `needs_more_evidence` | 证据不足，不能下结论     |
 
 改完之后，第 13 轮那个候选的结论从
 
@@ -1687,16 +1688,17 @@ Python 侧（`eval/promotion_gate.py`）本来就是三档，**漂移的是 Rust
 于是对照 [《看懂 RSI：2026 年 AI 自我进化的 8 个主流共识》](https://mp.weixin.qq.com/s/T_Z1d-2vvl42JYvtbEnGdw)
 逐条比了一遍，结论写进 `docs/design/rsi-gap-vs-2026-consensus.md`：
 
-| # | 文章共识                                    | Zephyr 状态    | 严重度 |
-| - | ------------------------------------------- | -------------- | ------ |
-| 1 | 狭义 RSI 已发生，离奇点还远                  | ✅ 达成（L4）   | —      |
-| 2 | 五级阶梯，别把脚本重试当自进化               | ⚠️ **用的另一套阶梯** | 中  |
-| 3 | 冻结底座模型，先改外围 Harness              | ✅ 强项         | —      |
-| 4 | 实证演化取代数学证明                         | ✅ **已补齐**（隔离沙箱） | — |
-| 5 | 天花板卡在「裁判」手里                       | ✅ **已补齐**（隐藏测试集） | — |
-| 6 | 只加记忆不裁剪会变蠢；只看提分不算账         | ✅ **已补齐**（遗忘 + 预算 + 单价） | — |
-| 7 | 执行可自动化，但「主厨品味」仍是人类瓶颈      | ✅ **已修正**（可审计可回滚） | — |
-| 8 | 内部高权限 Agent 的安全边界                 | ✅ **已补齐**（工具白名单） | — |
+| #   | 文章共识                                 | Zephyr 状态                         | 严重度 |
+| --- | ---------------------------------------- | ----------------------------------- | ------ |
+| 1   | 狭义 RSI 已发生，离奇点还远              | ✅ 达成（L4）                       | —      |
+| 2   | 五级阶梯，别把脚本重试当自进化           | ⚠️ **用的另一套阶梯**               | 中     |
+| 3   | 冻结底座模型，先改外围 Harness           | ✅ 强项                             | —      |
+| 4   | 实证演化取代数学证明                     | ✅ **已补齐**（隔离沙箱）           | —      |
+| 5   | 天花板卡在「裁判」手里                   | ✅ **已补齐**（隐藏测试集）         | —      |
+| 6   | 只加记忆不裁剪会变蠢；只看提分不算账     | ✅ **已补齐**（遗忘 + 预算 + 单价） | —      |
+| 7   | 执行可自动化，但「主厨品味」仍是人类瓶颈 | ✅ **已修正**（可审计可回滚）       | —      |
+| 8   | 内部高权限 Agent 的安全边界              | ✅ **已补齐**（工具白名单）         | —      |
+
 **最严重的是第 7 条**。文章说「AI 是不知疲倦的帮厨，主厨还得是人」，
 而仓库的自动进化**不需要任何人工确认**就热替换生效版本：
 
@@ -1752,14 +1754,14 @@ g7 [自动] prompt -> 质量 0.825 -> 0.925：质量 0.825 -> 0.925，修复 6 /
 
 **剩下的差距**（按收益/风险排序，见差距分析文档）：
 
-| 优先级 | 动作                              | 对应文章条目 |
-| ------ | --------------------------------- | ------------ |
-| P1     | ~~**进化层遗忘机制**~~ ✅ 已完成   | #6          |
-| P1     | ~~**隐藏测试集**~~ ✅ 已完成       | #5          |
-| P2     | ~~**进化评估沙箱**~~ ✅ 已完成（工具白名单） | #4 #8 |
-| P2     | ~~成本与能力并列报告（默认单价表）~~ ✅ 已完成 | #6    |
-| P3     | ~~并列记录两套五级阶梯~~ ✅ 已完成         | #2          |
-| P3     | ~~进化课程排序（按失败率排学习数据）~~ ✅ 已完成 | #2      |
+| 优先级 | 动作                                             | 对应文章条目 |
+| ------ | ------------------------------------------------ | ------------ |
+| P1     | ~~**进化层遗忘机制**~~ ✅ 已完成                 | #6           |
+| P1     | ~~**隐藏测试集**~~ ✅ 已完成                     | #5           |
+| P2     | ~~**进化评估沙箱**~~ ✅ 已完成（工具白名单）     | #4 #8        |
+| P2     | ~~成本与能力并列报告（默认单价表）~~ ✅ 已完成   | #6           |
+| P3     | ~~并列记录两套五级阶梯~~ ✅ 已完成               | #2           |
+| P3     | ~~进化课程排序（按失败率排学习数据）~~ ✅ 已完成 | #2           |
 
 **第 15 轮续：补上进化层的遗忘机制**（文章第 6 条的 Contextual Drag）。
 
@@ -1775,10 +1777,10 @@ TTL 90 天 + 上限 50 条 + 先删过期再删最旧），但**进化层完全�
 
 `instructions` 里混着两类内容：
 
-| 来源                              | 能不能删 |
-| --------------------------------- | -------- |
+| 来源                               | 能不能删    |
+| ---------------------------------- | ----------- |
 | 原始提示词（`src/app/prompts.rs`） | ❌ 绝对不能 |
-| 进化加的规则（历次候选追加）       | ✅ 应该删 |
+| 进化加的规则（历次候选追加）       | ✅ 应该删   |
 
 分不清这两者，淘汰逻辑就会**随机删掉原始提示词**——进化把 agent 的
 基础人格删了，而门槛只看「用例通过率」，根本发现不了。
@@ -1880,14 +1882,14 @@ Judge 被这段伪造输出骗过，给了 `answer_accuracy = 1.0`；
 
 **第 11 轮的死锁值得单独记一笔**。数据库里那张表是决定性证据：
 
-| 基因组                          | capability | regression |
-| ------------------------------- | ---------- | ---------- |
-| `g1-prompt-3053758851854511141` | 1/1 ✅ 修好 | 2/3 ❌      |
-| genesis（基线）                 | 0/1        | 3/3        |
+| 基因组                          | capability  | regression |
+| ------------------------------- | ----------- | ---------- |
+| `g1-prompt-3053758851854511141` | 1/1 ✅ 修好 | 2/3 ❌     |
+| genesis（基线）                 | 0/1         | 3/3        |
 
 被拒的那次失败里 `success=1`、`tool_accuracy=1.0`、`chain_score=1.0`——**确定性指标全部通过**，
-只有 Judge 的 `answer_accuracy=0.0`，理由是 *"the 'Tools called' section also includes
-'transfer_to_agent'"*。而那条回归用例的验收条件只要求「calculator 被调用一次」。
+只有 Judge 的 `answer_accuracy=0.0`，理由是 _"the 'Tools called' section also includes
+'transfer_to_agent'"_。而那条回归用例的验收条件只要求「calculator 被调用一次」。
 
 也就是说：**规则让 assistant 转移给 math → 出现 transfer_to_agent → Judge 判负 →
 候选被拒 → 规则永远无法生效**。靠提示词措辞堵不住——判定提示里本来就写着
@@ -1916,31 +1918,31 @@ genome: g1-prompt-10166563872272453870 | generation: 1
 
 **提交与验证**：
 
-| 内容 | 提交 |
-| --- | --- |
-| 六维引擎与热替换 | `a95159c` |
-| `/evolve` 成本参数共用 | `69bdb73` |
-| 知识库夹具 + 工具策略保护 | `0e286fe` |
-| capability 用例独立优先加载 | `ec9d394` |
-| 延迟门槛 1.5× | `5ebf22b` |
-| 提示词拆分 + 评估温度固定 | `cc2f5bd` |
-| 目标用例守卫 | `6927d92` |
-| 归属感知提示 + 去字面化 + 代数单调 | `1c37a80` |
-| 强化跨 agent 算术规则 | `99fc610` / `a525a11` |
-| 诊断落库 + 交集判定 + 温度持久化 | `8f695d4` |
-| 多代搜索 + Pareto + 自动回滚 | `e4daeb4` |
-| 成本维度与工具结果截断 | `f08eb5d` |
-| token 结构 + 中位数延迟门槛 | `aa55eaf` |
-| LLM 提示词提案 + 中位延迟守卫 | `25fe974` |
-| 元改进：提案模板对比 | `7aa5080` |
-| 提案模板加入工具归属 | `3f9761d` |
-| Judge 路由工具纠错 + 归属单一来源 | `5e9b68a` |
-| 工具入参匹配放宽为「覆盖」 | `4162f84` |
-| 门槛三档对齐 + 跨语言 parity 守卫 | `81f0b14` |
-| 格式化只作用于 Rust 文件 | `9bf04c5` |
-| 单轮 token 预算 + 提升审计账 | `0fd448c` |
-| 进化层遗忘机制（淘汰被证伪的规则） | `a8987c5` |
-| 隐藏测试集（提案可见集 ≠ 判分集） | `82eb77b` |
+| 内容                               | 提交                  |
+| ---------------------------------- | --------------------- |
+| 六维引擎与热替换                   | `a95159c`             |
+| `/evolve` 成本参数共用             | `69bdb73`             |
+| 知识库夹具 + 工具策略保护          | `0e286fe`             |
+| capability 用例独立优先加载        | `ec9d394`             |
+| 延迟门槛 1.5×                      | `5ebf22b`             |
+| 提示词拆分 + 评估温度固定          | `cc2f5bd`             |
+| 目标用例守卫                       | `6927d92`             |
+| 归属感知提示 + 去字面化 + 代数单调 | `1c37a80`             |
+| 强化跨 agent 算术规则              | `99fc610` / `a525a11` |
+| 诊断落库 + 交集判定 + 温度持久化   | `8f695d4`             |
+| 多代搜索 + Pareto + 自动回滚       | `e4daeb4`             |
+| 成本维度与工具结果截断             | `f08eb5d`             |
+| token 结构 + 中位数延迟门槛        | `aa55eaf`             |
+| LLM 提示词提案 + 中位延迟守卫      | `25fe974`             |
+| 元改进：提案模板对比               | `7aa5080`             |
+| 提案模板加入工具归属               | `3f9761d`             |
+| Judge 路由工具纠错 + 归属单一来源  | `5e9b68a`             |
+| 工具入参匹配放宽为「覆盖」         | `4162f84`             |
+| 门槛三档对齐 + 跨语言 parity 守卫  | `81f0b14`             |
+| 格式化只作用于 Rust 文件           | `9bf04c5`             |
+| 单轮 token 预算 + 提升审计账       | `0fd448c`             |
+| 进化层遗忘机制（淘汰被证伪的规则） | `a8987c5`             |
+| 隐藏测试集（提案可见集 ≠ 判分集）  | `82eb77b`             |
 
 ```text
 make fmt-check                          通过（只查 .rs，不动 markdown）
@@ -2109,10 +2111,10 @@ CI 侧其实已经有正确实现（`eval/case_tiers.py` 的 `order_curriculum`�
 
 两处接入，**排序只排一次**：
 
-| 位置 | 原状 | 现在 |
-| ---- | ---- | ---- |
-| 评估用例 | `&cases[..min(max_cases)]`（位置） | 课程顺序前 N 条 |
-| 提案证据 | `capability` 且 `pass_at_1 < 1.0` | 课程顺序的失败用例 |
+| 位置     | 原状                               | 现在               |
+| -------- | ---------------------------------- | ------------------ |
+| 评估用例 | `&cases[..min(max_cases)]`（位置） | 课程顺序前 N 条    |
+| 提案证据 | `capability` 且 `pass_at_1 < 1.0`  | 课程顺序的失败用例 |
 
 **排序只有一处**——两处各排一次会得出不同结果，
 提案看的是「先修哪条」，评估看的是「先测哪条」，
@@ -2131,6 +2133,56 @@ CI 侧其实已经有正确实现（`eval/case_tiers.py` 的 `order_curriculum`�
 ```
 
 设计文档：[`docs/design/evolution-curriculum.md`](docs/design/evolution-curriculum.md)。
+
+---
+
+**第 21 轮：进化目标口径统一**。
+
+补完课程排序后，进化层里**同一个概念有三种定义**。
+「本轮必须修好的用例」（`required_cases`）与
+「门槛如何判定候选修好了」（`decide_with_targets`），
+在 tier 选择和通过率口径上都与层内其它地方不一致：
+
+| 位置             | 原定义                                      | 口径                      |
+| ---------------- | ------------------------------------------- | ------------------------- |
+| `required_cases` | `tier == "capability" && pass_at_1 < 1.0`   | 只看能力用例；`pass_at_1` |
+| 门槛目标判定     | `candidate.pass_at_1 <= baseline.pass_at_1` | `pass_at_1`               |
+| 提案证据         | `pass_k < 1.0`                              | `pass_k`                  |
+| 课程排序         | `1 - pass_k`                                | `pass_k`                  |
+
+**缺陷 ①：回归用例失败不进「必须修」清单。**
+
+门槛确实单独保护回归集（`regression_pass_k` 下降即拒），
+但那是**整体均值**口径，掩盖单条退化：
+
+> 一条回归用例从「3/3 全对」变成「2/3」，
+> 另一条从「3/3」变成「3/3」——均值不变，**门槛放行**。
+
+而提案证据层（`pass_k < 1.0`）本来就会把它算作失败，
+但门槛的「必须修」清单里没有它，**候选可以绕开它通过门槛**。
+
+**缺陷 ②：门槛用 `pass_at_1` 而全层用 `pass_k`。**
+
+一条用例 3 次里对 2 次：`pass_at_1 = 0.67`（看起来「还行」），
+但 `pass_k = 0`（**时好时坏**）。提案证据层要改进它，
+门槛却用 `pass_at_1` 比较——候选把比例从 0.67 提到 0.75 就能过，
+**而它依然时好时坏**。
+
+修正后三处口径**完全一致**：
+
+```text
+提案证据：pass_k < 1.0（全部 tier）  ←  谁要改进什么
+必须修的：pass_k < 1.0（全部 tier）  ←  门槛逼着修什么
+门槛判定：pass_k 上升                ←  怎么算修好了
+```
+
+⚠️ **门槛偏严是安全的方向**：少提升几个候选，但不会变坏；
+偏松则用噪音改系统，循环变成随机游走。
+代价是「更稳定但仍不稳定」的候选（`0/3 → 2/3`）会被拒——
+这**也是有意的**：「更稳定」不等于「修好了」，
+用户看到的仍是「时好时坏」。
+
+设计文档：[`docs/design/evolution-target-alignment.md`](docs/design/evolution-target-alignment.md)。
 
 ---
 
@@ -2165,27 +2217,27 @@ CI 侧其实已经有正确实现（`eval/case_tiers.py` 的 `order_curriculum`�
 
 ### 技术选型速查
 
-| 领域        | 选型                                   | 为什么                                                     |
-| ----------- | -------------------------------------- | ---------------------------------------------------------- |
-| LLM SDK     | `async-openai`                         | OpenAI 兼容协议可复用多家网关（百炼 / OpenRouter）         |
-| Schema 生成 | `schemars`                             | 从 Rust 类型反推 JSON Schema，杜绝手写 schema 漂移         |
-| 协议适配    | `rmcp`                                 | 官方 MCP Rust 实现，支持子进程 stdio 传输                  |
-| 结构化解析  | `serde_json` + `strict: true`          | 网关侧强制约束 + 本地反序列化双保险                        |
-| 重试        | `backon` 指数退避                      | 声明式写法，`when(is_retryable)` 精确控制可重试类型        |
-| 取消        | `tokio::sync::watch`                   | 幂等广播、后到者仍能读到已取消；不引入新依赖               |
-| 流式        | `async-openai` `create_stream` + `futures` | 逐 chunk 聚合内容/工具调用，失败可回退                |
-| 持久化      | `rusqlite`（bundled）                  | 单文件、零运维；`bundled` 免去系统装 SQLite                |
-| 相似度      | 余弦相似度                             | 向量归一化后等价于点积，实现简单                           |
-| 沙箱        | Podman                                 | rootless 容器，网络默认关闭，根文件系统只读                |
-| Token 计数  | `tiktoken-rs`                          | 与主流模型 tokenizer 一致，阈值判断可靠                    |
-| 终端渲染    | `termimad`                             | 终端内 Markdown 渲染，不侵入 alternate screen              |
-| A2A 服务端  | `axum`                                 | 轻量异步 HTTP 框架，原生支持 SSE 流式响应                  |
-| A2A 流式    | `async-stream` + `mpsc`                | 把 agent 的执行过程转成 SSE 事件流                         |
-| 密钥比对    | `subtle`                               | 常量时间比较，避免响应耗时侧信道逐字节猜密钥               |
-| 可观测性    | `opentelemetry` + `opentelemetry-otlp` | 遵循 GenAI 语义约定，Langfuse 等平台零适配消费             |
-| 轨迹存储    | JSONL（每行一个 `TraceRecord`）        | 与 DeepEval `LLMTestCase` 一一对应，便于流式追加与离线重放 |
-| 稳定性门禁  | Wilson 置信下界 + McNemar              | 小样本下界自校准，避免"每次都拦"的假回归                   |
-| 观测存储    | Langfuse v4（ClickHouse）              | trace 树原生存储，支撑 trace-level Judge 与采样            |
+| 领域        | 选型                                       | 为什么                                                     |
+| ----------- | ------------------------------------------ | ---------------------------------------------------------- |
+| LLM SDK     | `async-openai`                             | OpenAI 兼容协议可复用多家网关（百炼 / OpenRouter）         |
+| Schema 生成 | `schemars`                                 | 从 Rust 类型反推 JSON Schema，杜绝手写 schema 漂移         |
+| 协议适配    | `rmcp`                                     | 官方 MCP Rust 实现，支持子进程 stdio 传输                  |
+| 结构化解析  | `serde_json` + `strict: true`              | 网关侧强制约束 + 本地反序列化双保险                        |
+| 重试        | `backon` 指数退避                          | 声明式写法，`when(is_retryable)` 精确控制可重试类型        |
+| 取消        | `tokio::sync::watch`                       | 幂等广播、后到者仍能读到已取消；不引入新依赖               |
+| 流式        | `async-openai` `create_stream` + `futures` | 逐 chunk 聚合内容/工具调用，失败可回退                     |
+| 持久化      | `rusqlite`（bundled）                      | 单文件、零运维；`bundled` 免去系统装 SQLite                |
+| 相似度      | 余弦相似度                                 | 向量归一化后等价于点积，实现简单                           |
+| 沙箱        | Podman                                     | rootless 容器，网络默认关闭，根文件系统只读                |
+| Token 计数  | `tiktoken-rs`                              | 与主流模型 tokenizer 一致，阈值判断可靠                    |
+| 终端渲染    | `termimad`                                 | 终端内 Markdown 渲染，不侵入 alternate screen              |
+| A2A 服务端  | `axum`                                     | 轻量异步 HTTP 框架，原生支持 SSE 流式响应                  |
+| A2A 流式    | `async-stream` + `mpsc`                    | 把 agent 的执行过程转成 SSE 事件流                         |
+| 密钥比对    | `subtle`                                   | 常量时间比较，避免响应耗时侧信道逐字节猜密钥               |
+| 可观测性    | `opentelemetry` + `opentelemetry-otlp`     | 遵循 GenAI 语义约定，Langfuse 等平台零适配消费             |
+| 轨迹存储    | JSONL（每行一个 `TraceRecord`）            | 与 DeepEval `LLMTestCase` 一一对应，便于流式追加与离线重放 |
+| 稳定性门禁  | Wilson 置信下界 + McNemar                  | 小样本下界自校准，避免"每次都拦"的假回归                   |
+| 观测存储    | Langfuse v4（ClickHouse）                  | trace 树原生存储，支撑 trace-level Judge 与采样            |
 
 ---
 
@@ -2216,13 +2268,13 @@ flowchart LR
 
 ### 阶段 ① 骨架：先看清"一次 run 做了什么"
 
-| 顺序 | 文件                         | 读它是为了知道                                 |
-| ---- | ---------------------------- | ---------------------------------------------- |
+| 顺序 | 文件                                 | 读它是为了知道                                 |
+| ---- | ------------------------------------ | ---------------------------------------------- |
 | 1    | `src/main.rs` + `src/app/builder.rs` | 进程生命周期、依赖怎么装配、Agent 怎么被配置   |
-| 2    | `src/agent/runtime.rs`       | 主循环长什么样、取消/重规划/转移的优先级       |
-| 3    | `src/agent/runtime/step.rs`  | 一步 = 准备请求 → 调 LLM → 执行工具 → 判定终局 |
-| 4    | `src/agent/model.rs`         | `Agent` 有哪些字段、回调怎么注册、请求怎么准备 |
-| 5    | `src/agent/runtime/think.rs` | 请求长什么样、超时/重试、流式聚合与失败回退     |
+| 2    | `src/agent/runtime.rs`               | 主循环长什么样、取消/重规划/转移的优先级       |
+| 3    | `src/agent/runtime/step.rs`          | 一步 = 准备请求 → 调 LLM → 执行工具 → 判定终局 |
+| 4    | `src/agent/model.rs`                 | `Agent` 有哪些字段、回调怎么注册、请求怎么准备 |
+| 5    | `src/agent/runtime/think.rs`         | 请求长什么样、超时/重试、流式聚合与失败回退    |
 
 > 读完这 5 个文件，就应该能画出"一次 `run()` 的完整流程图"。
 
@@ -2230,18 +2282,18 @@ flowchart LR
 
 | 顺序 | 文件                   | 读它是为了知道                                                   |
 | ---- | ---------------------- | ---------------------------------------------------------------- |
-| 6    | `src/conversation.rs`   | `AgentEvent` / `ContentItem` 三种内容如何组织历史                |
+| 6    | `src/conversation.rs`  | `AgentEvent` / `ContentItem` 三种内容如何组织历史                |
 | 7    | `src/session/model.rs` | `Session` 三块数据（events / state / pending_tool_calls）        |
-| 8    | `src/execution.rs` | `ExecutionContext` 与 `Session` 的区别（前者是单次执行的临时态） |
+| 8    | `src/execution.rs`     | `ExecutionContext` 与 `Session` 的区别（前者是单次执行的临时态） |
 
 ### 阶段 ③ 单步流程：把工具与确认机制吃透
 
-| 顺序 | 文件                             | 读它是为了知道                                |
-| ---- | -------------------------------- | --------------------------------------------- |
-| 9    | `src/agent/runtime/act.rs`       | 工具怎么执行、回调怎么短路、确认怎么挂起      |
-| 10   | `src/tool.rs`                    | `Tool` trait 契约、`build_toolbox()` 装配逻辑 |
+| 顺序 | 文件                               | 读它是为了知道                                |
+| ---- | ---------------------------------- | --------------------------------------------- |
+| 9    | `src/agent/runtime/act.rs`         | 工具怎么执行、回调怎么短路、确认怎么挂起      |
+| 10   | `src/tool.rs`                      | `Tool` trait 契约、`build_toolbox()` 装配逻辑 |
 | 11   | `src/session/tool_confirmation.rs` | 审批数据结构和两阶段恢复协议                  |
-| 12   | `src/llm/llm_request.rs`         | 事件如何翻译成 OpenAI 的 `messages`           |
+| 12   | `src/llm/llm_request.rs`           | 事件如何翻译成 OpenAI 的 `messages`           |
 
 ### 阶段 ④ 扩展点：理解框架的"可插拔"设计
 
@@ -2284,13 +2336,13 @@ flowchart LR
 
 ### 阶段 ⑦ 改进层：理解「证据 → 候选 → 回放 → 判定」
 
-| 顺序 | 文件                                            | 读它是为了知道                                     |
-| ---- | ----------------------------------------------- | -------------------------------------------------- |
-| 21   | `src/evolution/genome.rs`                        | 六维基因组如何从基线树捕获、校验与全维度派生      |
-| 22   | `src/evolution/metrics.rs`                       | 工具/链路/回答/延迟/token/成本如何计算与聚合      |
-| 23   | `src/evolution/candidate.rs`                     | 候选从哪来；工具归属与“至少两条失败证据”规则      |
-| 24   | `src/evolution/experiment.rs`                    | 回放为什么必须独立会话、固定温度、整树派生        |
-| 25   | `src/evolution/gate.rs`                          | 多目标门槛 + 目标用例守卫 + McNemar               |
+| 顺序 | 文件                          | 读它是为了知道                               |
+| ---- | ----------------------------- | -------------------------------------------- |
+| 21   | `src/evolution/genome.rs`     | 六维基因组如何从基线树捕获、校验与全维度派生 |
+| 22   | `src/evolution/metrics.rs`    | 工具/链路/回答/延迟/token/成本如何计算与聚合 |
+| 23   | `src/evolution/candidate.rs`  | 候选从哪来；工具归属与“至少两条失败证据”规则 |
+| 24   | `src/evolution/experiment.rs` | 回放为什么必须独立会话、固定温度、整树派生   |
+| 25   | `src/evolution/gate.rs`       | 多目标门槛 + 目标用例守卫 + McNemar          |
 
 > 判定逻辑只有 `gate.rs` 一份；LLM Judge 只评回答语义，不决定是否提升。
 
@@ -2934,13 +2986,13 @@ flowchart LR
     style L5 fill:#f5f5f5
 ```
 
-| 层       | 位置                                                                                                                          | 职责                     | 关键规则                             |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------ |
-| 入口层   | `src/main.rs`、`src/app/`、`src/bin/`、`examples/`                                                                            | 装配依赖、驱动场景       | 不写业务逻辑，只做装配               |
-| 编排层   | `src/agent/`、`src/evolution/`、`src/a2a/`、`src/multi_agent/`、`src/gaia/`                                                     | 控制循环、跨进程/多 agent | 只依赖能力层与共享内核               |
-| 能力层   | `src/tool/`、`src/memory/`、`src/llm/`、`src/knowledge/`、`src/search/`、`src/eval/`、`src/sandbox/`、`src/planning/`、`src/skill.rs` | 提供具体能力             | 相互之间尽量不横向依赖               |
-| 共享内核 | `src/conversation.rs`、`src/execution.rs`、`src/observation.rs`、`src/session/`                                               | 共享模型、执行上下文、观测契约 | 不得依赖上层；`tests/layer_boundaries.rs` 守护 |
-| 基础设施 | `src/constant.rs`、`src/env.rs`、SQLite、外部服务                                                                             | 配置与 IO                | 配置不硬编码在业务代码               |
+| 层       | 位置                                                                                                                                  | 职责                           | 关键规则                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------- |
+| 入口层   | `src/main.rs`、`src/app/`、`src/bin/`、`examples/`                                                                                    | 装配依赖、驱动场景             | 不写业务逻辑，只做装配                         |
+| 编排层   | `src/agent/`、`src/evolution/`、`src/a2a/`、`src/multi_agent/`、`src/gaia/`                                                           | 控制循环、跨进程/多 agent      | 只依赖能力层与共享内核                         |
+| 能力层   | `src/tool/`、`src/memory/`、`src/llm/`、`src/knowledge/`、`src/search/`、`src/eval/`、`src/sandbox/`、`src/planning/`、`src/skill.rs` | 提供具体能力                   | 相互之间尽量不横向依赖                         |
+| 共享内核 | `src/conversation.rs`、`src/execution.rs`、`src/observation.rs`、`src/session/`                                                       | 共享模型、执行上下文、观测契约 | 不得依赖上层；`tests/layer_boundaries.rs` 守护 |
+| 基础设施 | `src/constant.rs`、`src/env.rs`、SQLite、外部服务                                                                                     | 配置与 IO                      | 配置不硬编码在业务代码                         |
 
 ---
 
@@ -3202,18 +3254,18 @@ flowchart LR
 
 ### `src/agent/` — Agent 编排
 
-| 文件                   | 职责                                                                                                                                                                                     |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 文件                   | 职责                                                                                                                                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `model.rs`             | `Agent` 结构体、回调注册 builder（`with_max_steps` / `with_before_llm_callbacks` / `with_observer` / `with_session_manager` 等）、`prepare_llm_request`、`process_confirmations`、`AgentResult<T>` |
-| `tree.rs`              | Agent 树：`set_sub_agents` 组树校验（重名 / 双父 / 环形）、`transfer_targets`（子 + 父 + 兄弟）、`find_transfer_target`                                                                  |
-| `runtime.rs`           | 主循环、步数上限保护、取消检查、转移交接、最终结果反序列化                                                                                                                               |
-| `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                                      |
-| `runtime/think.rs`     | 组装请求（model / 可配置 max_tokens / tools / tool_choice）；超时/重试；SSE 流式聚合与失败回退；usage 回填                                                                             |
-| `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、取消检查、事件写入                                                                                                                 |
-| `context.rs`           | **兼容路径**：re-export `crate::execution::{ExecutionContext, MAX_REPLANS}`                                                                                                              |
-| `event.rs`             | **兼容路径**：re-export `crate::conversation::{AgentEvent, ContentItem, ...}`                                                                                                            |
-| `tool_confirmation.rs` | **兼容路径**：re-export `crate::session::tool_confirmation::{...}`                                                                                                                       |
-| `observer.rs`          | **兼容路径**：re-export `crate::observation::{AgentObserver, ...}` 与 `crate::execution::ObserverContext`                                                                                |
+| `tree.rs`              | Agent 树：`set_sub_agents` 组树校验（重名 / 双父 / 环形）、`transfer_targets`（子 + 父 + 兄弟）、`find_transfer_target`                                                                            |
+| `runtime.rs`           | 主循环、步数上限保护、取消检查、转移交接、最终结果反序列化                                                                                                                                         |
+| `runtime/step.rs`      | 单步编排：`think` → 分支决策 → `act_all` → 终局判定                                                                                                                                                |
+| `runtime/think.rs`     | 组装请求（model / 可配置 max_tokens / tools / tool_choice）；超时/重试；SSE 流式聚合与失败回退；usage 回填                                                                                         |
+| `runtime/act.rs`       | 工具调用执行、确认挂起、转移工具拦截、前后置回调调用、取消检查、事件写入                                                                                                                           |
+| `context.rs`           | **兼容路径**：re-export `crate::execution::{ExecutionContext, MAX_REPLANS}`                                                                                                                        |
+| `event.rs`             | **兼容路径**：re-export `crate::conversation::{AgentEvent, ContentItem, ...}`                                                                                                                      |
+| `tool_confirmation.rs` | **兼容路径**：re-export `crate::session::tool_confirmation::{...}`                                                                                                                                 |
+| `observer.rs`          | **兼容路径**：re-export `crate::observation::{AgentObserver, ...}` 与 `crate::execution::ObserverContext`                                                                                          |
 
 `Agent` 的 builder 风格让装配非常直观：
 
@@ -3277,23 +3329,23 @@ pub trait AgentObserver: Send + Sync {
 进化引擎回答：Agent 能不能在**六个维度**上基于证据改进自己，并自动热替换生效？
 它站在采集层 `src/eval/` 的**上层**，只消费轨迹、用例与指标，不自己埋点。
 
-| 文件 | 职责 |
-| --- | --- |
-| `genome.rs` | 六维基因组：instructions / model / max_steps / max_tokens / temperature / enabled_tools / tool_chain；从基线树捕获、校验、全维度派生 |
-| `case.rs` | 从 `eval/cases/capability.jsonl` 与 `regression.jsonl` 加载用例；capability 优先 |
-| `metrics.rs` | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与多次试验交集 |
-| `judge.rs` | LLM Judge 评 `success_criteria`；明确“Tools called 是工具调用要求的权威事实” |
-| `candidate.rs` | 候选生成：提示词拆成工具/链路/答案三类；工具缺失按归属生成 txfer 提示或直接调用提示 |
-| `experiment.rs` | 同批用例、k 次、独立会话回放；评估温度固定并落库 |
-| `gate.rs` | 多目标门槛 + **目标用例守卫** + McNemar + 延迟/token/成本预算 |
-| `live.rs` | `LiveTree`：不可变 baseline + 快照原子替换；回滚生成新代数 |
-| `store.rs` | `.zephyr/evolution.db`：genomes / evaluations / activations / state；落 `actual_output` / `judge_reason` |
-| `cycle.rs` | 证据 → 候选 → 回放 → 判定 → 自动生效的编排 |
-| `registry.rs` | 模型注册表（`ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS`） |
-| `proposal.rs` | LLM 基于失败证据提出带引用的规则；校验幻觉引用/长度/理由提及 |
-| `meta.rs` | 元改进：默认/严格提案模板各跑一轮探针，按被接受候选质量决定是否激活 |
-| `../session/cost.rs` | `CostConfig`：上下文阈值 / 压缩 / 记忆 top_k / 工具结果压缩与硬截断，随 genome 注入 `Session.state` |
-| `../execution.rs` | `TokenBreakdown`：每次请求的 token 结构，随轨迹落库 |
+| 文件                 | 职责                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `genome.rs`          | 六维基因组：instructions / model / max_steps / max_tokens / temperature / enabled_tools / tool_chain；从基线树捕获、校验、全维度派生 |
+| `case.rs`            | 从 `eval/cases/capability.jsonl` 与 `regression.jsonl` 加载用例；capability 优先                                                     |
+| `metrics.rs`         | 工具准确率、链路 LCS、回答准确率、延迟、token、成本；pass^k 与多次试验交集                                                           |
+| `judge.rs`           | LLM Judge 评 `success_criteria`；明确“Tools called 是工具调用要求的权威事实”                                                         |
+| `candidate.rs`       | 候选生成：提示词拆成工具/链路/答案三类；工具缺失按归属生成 txfer 提示或直接调用提示                                                  |
+| `experiment.rs`      | 同批用例、k 次、独立会话回放；评估温度固定并落库                                                                                     |
+| `gate.rs`            | 多目标门槛 + **目标用例守卫** + McNemar + 延迟/token/成本预算                                                                        |
+| `live.rs`            | `LiveTree`：不可变 baseline + 快照原子替换；回滚生成新代数                                                                           |
+| `store.rs`           | `.zephyr/evolution.db`：genomes / evaluations / activations / state；落 `actual_output` / `judge_reason`                             |
+| `cycle.rs`           | 证据 → 候选 → 回放 → 判定 → 自动生效的编排                                                                                           |
+| `registry.rs`        | 模型注册表（`ZEPHYR_MODEL_REGISTRY` / `ZEPHYR_EVOLUTION_MODELS`）                                                                    |
+| `proposal.rs`        | LLM 基于失败证据提出带引用的规则；校验幻觉引用/长度/理由提及                                                                         |
+| `meta.rs`            | 元改进：默认/严格提案模板各跑一轮探针，按被接受候选质量决定是否激活                                                                  |
+| `../session/cost.rs` | `CostConfig`：上下文阈值 / 压缩 / 记忆 top_k / 工具结果压缩与硬截断，随 genome 注入 `Session.state`                                  |
+| `../execution.rs`    | `TokenBreakdown`：每次请求的 token 结构，随轨迹落库                                                                                  |
 
 ```mermaid
 flowchart TD
@@ -3335,13 +3387,13 @@ REPL 每回合、A2A 每个任务取一次快照，任务中途不换版本；�
 
 ### `src/llm/` — LLM 接入层
 
-| 文件             | 职责                                                                                                                         |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 文件             | 职责                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `ask.rs`         | 泛型结构化调用：`ask::<T>()` 强制 JSON Schema 严格模式（`additionalProperties: false` + 全字段 required），超时 + 指数退避重试 |
-| `retry.rs`       | 统一超时、429/5xx 退避、最大尝试次数与 `is_retryable` 判定；主循环与 `ask` 共用                                               |
-| `llm_request.rs` | `LlmRequest` 聚合 instructions + contents + tool_choice，`build_message()` 把 `ContentItem` 翻译成 OpenAI message 数组       |
-| `llm_answer.rs`  | `TextAnswer { text: String }` —— 最小可用的结构化输出载体                                                                    |
-| `semaphore.rs`   | 全局 `Semaphore`，并发上限 3，用于 GAIA 批量评测限流                                                                         |
+| `retry.rs`       | 统一超时、429/5xx 退避、最大尝试次数与 `is_retryable` 判定；主循环与 `ask` 共用                                                |
+| `llm_request.rs` | `LlmRequest` 聚合 instructions + contents + tool_choice，`build_message()` 把 `ContentItem` 翻译成 OpenAI message 数组         |
+| `llm_answer.rs`  | `TextAnswer { text: String }` —— 最小可用的结构化输出载体                                                                      |
+| `semaphore.rs`   | 全局 `Semaphore`，并发上限 3，用于 GAIA 批量评测限流                                                                           |
 
 #### `ask::<T>()` 结构化调用流程
 
@@ -3897,36 +3949,36 @@ To use a skill:
 
 详细说明见 [A2A 协议（Agent2Agent）](#a2a-协议agent2agent)，这里只列文件职责：
 
-| 文件                  | 职责                                                                                         |
-| --------------------- | -------------------------------------------------------------------------------------------- |
-| `types.rs` + `types/` | `Task` / `TaskStatus` / `TaskState` / `Message` / `Part` / `Role` / `Artifact` / 流式事件    |
-| `error.rs`            | `A2AError`（13 个变体）↔ JSON-RPC 错误码双向映射、`from_rpc` 还原语义                        |
-| `jsonrpc.rs`          | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、服务参数解析与请求校验                     |
-| `card.rs` + `card/`   | `AgentCard`、从 `Agent` 自动生成、`securitySchemes` 声明                                     |
-| `auth.rs`             | `Authenticator` trait、`BearerTokenAuthenticator`（常量时间比较）                            |
+| 文件                  | 职责                                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `types.rs` + `types/` | `Task` / `TaskStatus` / `TaskState` / `Message` / `Part` / `Role` / `Artifact` / 流式事件      |
+| `error.rs`            | `A2AError`（13 个变体）↔ JSON-RPC 错误码双向映射、`from_rpc` 还原语义                          |
+| `jsonrpc.rs`          | `JsonRpcRequest` / `JsonRpcResponse`、方法名常量、服务参数解析与请求校验                       |
+| `card.rs` + `card/`   | `AgentCard`、从 `Agent` 自动生成、`securitySchemes` 声明                                       |
+| `auth.rs`             | `Authenticator` trait、`BearerTokenAuthenticator`（常量时间比较）                              |
 | `task_store/`         | `TaskStore` trait、`SqliteTaskStore`、`InMemoryTaskStore`、`SessionTaskStore`、`TaskLifecycle` |
-| `server/`             | `A2AServer` / `A2AServerState` 路由装配、HTTP 端点、任务准备、方法分派、协议↔runtime 桥、SSE |
-| `client/`             | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`        |
-| `client_tool.rs`      | `A2ATool`：把远端 agent 包装成本地 `Tool`（schema 来自对方 Agent Card）                      |
-| `sse.rs`              | SSE 帧解析，服务端与客户端共用同一套规则                                                     |
+| `server/`             | `A2AServer` / `A2AServerState` 路由装配、HTTP 端点、任务准备、方法分派、协议↔runtime 桥、SSE   |
+| `client/`             | `A2AClient`：`discover` / `send_text` / `send_streaming` / `get_task` / `cancel_task`          |
+| `client_tool.rs`      | `A2ATool`：把远端 agent 包装成本地 `Tool`（schema 来自对方 Agent Card）                        |
+| `sse.rs`              | SSE 帧解析，服务端与客户端共用同一套规则                                                       |
 
 ### `src/app/` — 终端组装层
 
-| 文件            | 职责                                                                                         |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `mod.rs`        | `App`（运行时状态）、`Features`（能力探测结果）、模块入口                                    |
-| `builder.rs`    | 按 profile 组装工具箱、agent 树、四个回调、可选能力、A2A 两端                                |
-| `profiles.rs`   | `AgentProfile`：名字/描述/步数/默认模型/工具归属；`take_tools` 从共享池搬运工具             |
-| `prompts.rs`    | `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` / `CODER_INSTRUCTIONS` |
-| `a2a.rs`        | `A2AConfig::from_env`、`start_server`、`discover_peers`、`attach_peers`                      |
-| `input.rs`      | `read_input`：读一行终端输入（`\` 结尾可续行）                                               |
-| `turn.rs`       | `run_turn`：回合状态机、工具审批询问与恢复、终端流式输出与答案渲染                           |
-| `commands.rs`   | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
-| `evaluation.rs` | `Evaluator`：组装采集层 + 回合收尾（Transcript / Outcome → JSONL）                           |
-| `gate_writeback.rs` | 把 CI 门禁报告回写成 `EvaluationRecord`，让改进历史与 CI 历史对账                       |
-| `runner.rs`     | `run_with_instructions`：整树派生 agent 并替换任意多个 agent 的提示词（试跑用）             |
-| `render.rs`     | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
-| `help.rs`       | `HELP` 常量：`/help` 与 `--help` 的内容                                                      |
+| 文件                | 职责                                                                                         |
+| ------------------- | -------------------------------------------------------------------------------------------- |
+| `mod.rs`            | `App`（运行时状态）、`Features`（能力探测结果）、模块入口                                    |
+| `builder.rs`        | 按 profile 组装工具箱、agent 树、四个回调、可选能力、A2A 两端                                |
+| `profiles.rs`       | `AgentProfile`：名字/描述/步数/默认模型/工具归属；`take_tools` 从共享池搬运工具              |
+| `prompts.rs`        | `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` / `CODER_INSTRUCTIONS` |
+| `a2a.rs`            | `A2AConfig::from_env`、`start_server`、`discover_peers`、`attach_peers`                      |
+| `input.rs`          | `read_input`：读一行终端输入（`\` 结尾可续行）                                               |
+| `turn.rs`           | `run_turn`：回合状态机、工具审批询问与恢复、终端流式输出与答案渲染                           |
+| `commands.rs`       | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
+| `evaluation.rs`     | `Evaluator`：组装采集层 + 回合收尾（Transcript / Outcome → JSONL）                           |
+| `gate_writeback.rs` | 把 CI 门禁报告回写成 `EvaluationRecord`，让改进历史与 CI 历史对账                            |
+| `runner.rs`         | `run_with_instructions`：整树派生 agent 并替换任意多个 agent 的提示词（试跑用）              |
+| `render.rs`         | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
+| `help.rs`           | `HELP` 常量：`/help` 与 `--help` 的内容                                                      |
 
 ---
 
@@ -3967,12 +4019,12 @@ flowchart TD
 
 ### 内置回调一览
 
-| 回调                      | 类型       | 触发条件                                 | 行为                                                                     |
-| ------------------------- | ---------- | ---------------------------------------- | ------------------------------------------------------------------------ |
-| `StrategyInjectionCallback` | before_llm | 每轮 LLM 请求                          | 按 `agent_name` 注入策略规则到 instructions（不包标签，60 秒缓存）       |
-| `MemoryInjectionCallback` | before_llm | 每轮 LLM 请求                            | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
-| `ContextOptimizer`        | before_llm | 每轮 LLM 请求                            | 统计 token，超阈值时做压缩/摘要                                          |
-| `SearchCompressor`        | after_tool | 工具名 == `web_search` 且结果长度 ≥ 2000 | 切片后向量检索，压缩为 top-3 相关片段                                    |
+| 回调                        | 类型       | 触发条件                                 | 行为                                                                     |
+| --------------------------- | ---------- | ---------------------------------------- | ------------------------------------------------------------------------ |
+| `StrategyInjectionCallback` | before_llm | 每轮 LLM 请求                            | 按 `agent_name` 注入策略规则到 instructions（不包标签，60 秒缓存）       |
+| `MemoryInjectionCallback`   | before_llm | 每轮 LLM 请求                            | 以最近一条 user 消息为 query 检索历史记忆，命中则追加 system instruction |
+| `ContextOptimizer`          | before_llm | 每轮 LLM 请求                            | 统计 token，超阈值时做压缩/摘要                                          |
+| `SearchCompressor`          | after_tool | 工具名 == `web_search` 且结果长度 ≥ 2000 | 切片后向量检索，压缩为 top-3 相关片段                                    |
 
 ### 回调顺序的重要性
 
@@ -4389,15 +4441,15 @@ src/a2a/
 
 ### 支持的 JSON-RPC 方法
 
-| 方法                   | 说明                                              | 流式 |
-| ---------------------- | ------------------------------------------------- | ---- |
+| 方法                   | 说明                                                         | 流式 |
+| ---------------------- | ------------------------------------------------------------ | ---- |
 | `SendMessage`          | 阻塞执行 agent；`returnImmediately` 时后台执行并立即返回任务 | 否   |
-| `SendStreamingMessage` | 发消息并以 SSE 推送状态与产物                     | 是   |
-| `GetTask`              | 按任务 id 查询状态与产物                          | 否   |
-| `ListTasks`            | 按 `contextId` / 状态列出任务                     | 否   |
-| `CancelTask`           | 触发取消信号并置为 `Canceled`，中止执行中的 LLM/工具 | 否   |
-| `SubscribeToTask`      | 订阅已有任务的流式更新（暂未实现，返回 `-32004`） | 否   |
-| `GetExtendedAgentCard` | 返回扩展版 Agent Card                             | 否   |
+| `SendStreamingMessage` | 发消息并以 SSE 推送状态与产物                                | 是   |
+| `GetTask`              | 按任务 id 查询状态与产物                                     | 否   |
+| `ListTasks`            | 按 `contextId` / 状态列出任务                                | 否   |
+| `CancelTask`           | 触发取消信号并置为 `Canceled`，中止执行中的 LLM/工具         | 否   |
+| `SubscribeToTask`      | 订阅已有任务的流式更新（暂未实现，返回 `-32004`）            | 否   |
+| `GetExtendedAgentCard` | 返回扩展版 Agent Card                                        | 否   |
 
 方法名用 **PascalCase**（JSON-RPC 绑定规范的要求），不是 REST 风格的 `send-message`。
 
@@ -4807,24 +4859,24 @@ fn render_for_dedup(mem: &TaskMemory) -> String {
 任务事实回答「**这次做了什么**」，策略规则回答「**下次该怎么做**」。两者语义不同，
 存储、治理与注入方式也不同：
 
-| | 任务事实（`TaskMemoryManager`） | 策略规则（`StrategyRuleManager`） |
-| --- | --- | --- |
-| 提取内容 | 问题、方法、答案、对错 | 可复用的行为指引 |
-| 冲突处理 | 相同则跳过 | **判优**：Add / Skip / Update / Delete |
-| 注入形态 | `<PAST_EXPERIENCES>` 参考片段 | instructions 行为指引（**不包标签**） |
-| 淘汰 | 无 | TTL 90 天 + 上限 50 条，超量淘汰最旧 |
+|          | 任务事实（`TaskMemoryManager`） | 策略规则（`StrategyRuleManager`）      |
+| -------- | ------------------------------- | -------------------------------------- |
+| 提取内容 | 问题、方法、答案、对错          | 可复用的行为指引                       |
+| 冲突处理 | 相同则跳过                      | **判优**：Add / Skip / Update / Delete |
+| 注入形态 | `<PAST_EXPERIENCES>` 参考片段   | instructions 行为指引（**不包标签**）  |
+| 淘汰     | 无                              | TTL 90 天 + 上限 50 条，超量淘汰最旧   |
 
 **规则不包标签**的原因：包起来模型会把它当成"别人的做法"，而不是"我要遵守的规则"。
 **规则必须更严治理**的原因：事实过时只是"参考错了"，规则过时是"行为错了"。
 
 四态更新语义：
 
-| 决策 | 含义 | 对旧规则 |
-| --- | --- | --- |
-| `Add` | 新增 | — |
-| `Skip` | 已有相同规则 | 不变 |
+| 决策     | 含义             | 对旧规则                                         |
+| -------- | ---------------- | ------------------------------------------------ |
+| `Add`    | 新增             | —                                                |
+| `Skip`   | 已有相同规则     | 不变                                             |
 | `Update` | 新规则取代旧规则 | 标记 `superseded_by`，**不删除**（保留演化历史） |
-| `Delete` | 旧规则已过时 | 彻底移除 |
+| `Delete` | 旧规则已过时     | 彻底移除                                         |
 
 - 只有相似度 ≥ `0.7` 的旧规则才会交给 LLM 判优；更低相似度大概率讲的是别的事。
 - 判优失败按 `Add` 处理（保守）：跳过会让新规则永远进不来，覆盖可能误删正确旧规则。
@@ -5939,11 +5991,11 @@ python3 eval/test_deepeval_gate.py --json
 
 回归集不是"一堆用例"，而是有**优先级**的数据系统：
 
-| tier | 含义 | 门禁行为 |
-| --- | --- | --- |
-| `regression` | 曾经坏过，必须永远修好 | 两种模式都阻塞 |
-| `capability` | 新能力，处在收敛期 | 收敛期阻塞，探索期豁免 |
-| `exploratory` | 只观测，不阻塞 | 从不阻塞 |
+| tier          | 含义                   | 门禁行为               |
+| ------------- | ---------------------- | ---------------------- |
+| `regression`  | 曾经坏过，必须永远修好 | 两种模式都阻塞         |
+| `capability`  | 新能力，处在收敛期     | 收敛期阻塞，探索期豁免 |
+| `exploratory` | 只观测，不阻塞         | 从不阻塞               |
 
 - **缺省 tier 是 `regression`（最严）**：漏写字段的用例宁可多挡一次 CI，
   也不能因缺省而变成"允许失败"。
@@ -5977,13 +6029,13 @@ CI 的 `badcase-refill` job 把候选用例写到 `eval/cases/candidates.jsonl` 
 
 `.github/workflows/eval-gate.yml` 定义了几道关卡：
 
-| Job               | 触发                 | 内容                                          |
-| ----------------- | -------------------- | --------------------------------------------- |
-| `rust-checks`     | PR / push            | `cargo fmt --check` + `clippy -D warnings` + 全量测试 |
-| `regression-gate` | PR / push            | 回归用例 + 确定性断言，**零第三方依赖**       |
-| `pass-k-gate`     | 手动触发             | 跑 k 次真实运行，用 Wilson 下界判定           |
-| `observability`   | PR / push            | 启动本地 Langfuse 栈并打印观测报告            |
-| `badcase-refill`  | 每 6 小时 / 手动     | 追加候选用例并**开 PR 让人复核**（不自动合并） |
+| Job               | 触发             | 内容                                                  |
+| ----------------- | ---------------- | ----------------------------------------------------- |
+| `rust-checks`     | PR / push        | `cargo fmt --check` + `clippy -D warnings` + 全量测试 |
+| `regression-gate` | PR / push        | 回归用例 + 确定性断言，**零第三方依赖**               |
+| `pass-k-gate`     | 手动触发         | 跑 k 次真实运行，用 Wilson 下界判定                   |
+| `observability`   | PR / push        | 启动本地 Langfuse 栈并打印观测报告                    |
+| `badcase-refill`  | 每 6 小时 / 手动 | 追加候选用例并**开 PR 让人复核**（不自动合并）        |
 
 > 确定性门禁刻意**不装 deepeval**：它是 CI 的地基，必须在任何环境下都能跑；
 > 装了 deepeval 反而引入一堆传递依赖的失败面。
@@ -6054,14 +6106,14 @@ docs/design/                 设计决策（先说清取舍，再实施代码）
 提示词版本化、RAG 全链路、RSI 三阶段循环、回放评估、promotion 门槛
 都已经在库层实现，缺的只是「控制面」与「度量面」的贯通：
 
-| 缺口         | 现状                                                     | 控制台要补的                                 |
-| ------------ | -------------------------------------------------------- | -------------------------------------------- |
-| 提示词编辑   | 只能改 `.zephyr/prompts/<agent>.md` 或跑 CLI             | 编辑 / diff / 版本历史 / 回滚 / 试跑         |
-| 工具启用     | `src/app/builder.rs` 硬编码，进程启动后不可改            | 工具注册表 + JSON 策略 + 重启生效            |
-| RAG 语料     | 只能靠 agent 调 `add_knowledge`                          | 上传 / 切片预览 / 向量重建 / 检索试跑        |
-| 调用流程     | Langfuse 有 span 树但需离开本地；本地只有 JSONL 文本     | 本地内嵌 trace 树（agent → LLM → 工具结果）  |
-| 准确率口径   | `evaluations` 表只有 `metric_value` / `baseline_value` 两个裸数字 | 多维指标 + 分项对比 + 统计显著性     |
-| 进化循环     | `/evolve` 与自动调度；无独立 GUI                         | GUI 跑循环 / 审阅证据 / 人工确认 / 回滚      |
+| 缺口       | 现状                                                              | 控制台要补的                                |
+| ---------- | ----------------------------------------------------------------- | ------------------------------------------- |
+| 提示词编辑 | 只能改 `.zephyr/prompts/<agent>.md` 或跑 CLI                      | 编辑 / diff / 版本历史 / 回滚 / 试跑        |
+| 工具启用   | `src/app/builder.rs` 硬编码，进程启动后不可改                     | 工具注册表 + JSON 策略 + 重启生效           |
+| RAG 语料   | 只能靠 agent 调 `add_knowledge`                                   | 上传 / 切片预览 / 向量重建 / 检索试跑       |
+| 调用流程   | Langfuse 有 span 树但需离开本地；本地只有 JSONL 文本              | 本地内嵌 trace 树（agent → LLM → 工具结果） |
+| 准确率口径 | `evaluations` 表只有 `metric_value` / `baseline_value` 两个裸数字 | 多维指标 + 分项对比 + 统计显著性            |
+| 进化循环   | `/evolve` 与自动调度；无独立 GUI                                  | GUI 跑循环 / 审阅证据 / 人工确认 / 回滚     |
 
 > `TraceRecord` 的 `transfer_history` / `steps` / token / 成本字段已在阶段 ㉕ 落地，
 > 阶段 A 只需补**本地 trace 索引**、**逐步事件步号**与**实时推送**。
@@ -6087,12 +6139,12 @@ docs/design/                 设计决策（先说清取舍，再实施代码）
 
 按「先让已有的东西可见，再让它可编辑，最后让它自我迭代」推进：
 
-| 阶段        | 目标         | 关键任务                                                                 |
-| ----------- | ------------ | ------------------------------------------------------------------------ |
-| A 可见      | 不改业务逻辑 | `LocalTraceStore`、`step_markers` 步号、`LiveObserver` 实时推送、Tauri 骨架 |
-| B 可编辑    | 装配变成配置 | `PromptSource`、`ToolRegistry` + `ToolPolicy`、RAG 配置与语料管理        |
-| C 自我迭代  | 指标与闭环   | `metric_snapshots` 落库、分项对比、改进面板、成本视图                     |
-| D 综合 Agent| 能力与拓扑   | 能力矩阵、自定义 agent、拓扑编辑                                          |
+| 阶段         | 目标         | 关键任务                                                                    |
+| ------------ | ------------ | --------------------------------------------------------------------------- |
+| A 可见       | 不改业务逻辑 | `LocalTraceStore`、`step_markers` 步号、`LiveObserver` 实时推送、Tauri 骨架 |
+| B 可编辑     | 装配变成配置 | `PromptSource`、`ToolRegistry` + `ToolPolicy`、RAG 配置与语料管理           |
+| C 自我迭代   | 指标与闭环   | `metric_snapshots` 落库、分项对比、改进面板、成本视图                       |
+| D 综合 Agent | 能力与拓扑   | 能力矩阵、自定义 agent、拓扑编辑                                            |
 
 ### 不可妥协的约束
 
@@ -6326,39 +6378,39 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 
 阶段 ㉕ 新增的运行配置：
 
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `ZEPHYR_WORKSPACE_ROOT` | `.` | 文件工具允许访问的工作区根；拒绝根外绝对路径、`..` 与 symlink 逃逸 |
-| `ZEPHYR_STREAMING` | `1` | 终端流式输出；设 `0` 退回完整 Markdown 渲染 |
-| `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS` | `120` | 单次 LLM 请求超时 |
-| `ZEPHYR_LLM_MAX_ATTEMPTS` | `3` | 最大尝试次数（仅网络错误、429、5xx 重试） |
-| `ZEPHYR_LLM_MAX_TOKENS` | `2048` | 单次回复 max_tokens（运行时夹到 1 ~ 32768） |
-| `ZEPHYR_MODEL_ASSISTANT` / `_RESEARCHER` / `_MATH` / `_CODER` | `qwen-plus` | 按 agent 覆盖模型，实现简单成本路由 |
-| `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_` | 未设置 | 每百万 token 单价（美元）；两者都设置才写 `estimated_cost_usd` |
-| `ZEPHYR_EVOLUTION_AUTO` | `1` | 自动进化开关；设 `0` 只保留手动 `/evolve run` |
-| `ZEPHYR_EVOLUTION_EVERY_TURNS` | `10` | 每 N 个用户回合后台评估一次 |
-| `ZEPHYR_EVOLUTION_TRIALS` | `2` | 每条用例回放次数；`pass^k` 需要 k 次全对 |
-| `ZEPHYR_EVOLUTION_MAX_CASES` | `6` | 每轮参与评估的用例上限 |
-| `ZEPHYR_EVOLUTION_MAX_CANDIDATES` | `4` | 每轮最多评估的候选数 |
-| `ZEPHYR_EVOLUTION_GENERATIONS` | `1` | 多代搜索上限；每代以上一代接受的基因为起点 |
-| `ZEPHYR_EVOLUTION_AUTO_ROLLBACK` | `1` | 生效版本相对父版本显著退化时自动回滚 |
-| `ZEPHYR_EVOLUTION_LLM_PROPOSALS` | `1` | 每代用失败证据生成一个额外提示词候选 |
-| `ZEPHYR_EVOLUTION_TEMPERATURE` | `0.0` | 评估温度；会写入被提升的 genome，保证线上一致 |
-| `ZEPHYR_MODEL_REGISTRY` | 未设置 | 模型注册表 JSON（含单价）；未配置时成本为 `null` |
-| `ZEPHYR_EVOLUTION_MODELS` | 内置 Qwen 备选 | 逗号分隔的候选模型名 |
-| `ZEPHYR_OTEL_TRACE_ID` | 未设置 | 32 位十六进制；把本次运行的 span 挂到**已存在**的上游 trace 上 |
-| `OTEL_EXPORTER_OTLP_HEADERS` | 未设置 | OTLP 请求头（如 `Authorization=...`）；与 traces 端点配合使用 |
-| `ZEPHYR_CLICKHOUSE_HOST` | `http://localhost:58123` | `eval/observe.py` 从 ClickHouse 聚合指标时使用的地址（Python 侧） |
+| 环境变量                                                      | 默认值                   | 说明                                                               |
+| ------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------ |
+| `ZEPHYR_WORKSPACE_ROOT`                                       | `.`                      | 文件工具允许访问的工作区根；拒绝根外绝对路径、`..` 与 symlink 逃逸 |
+| `ZEPHYR_STREAMING`                                            | `1`                      | 终端流式输出；设 `0` 退回完整 Markdown 渲染                        |
+| `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS`                             | `120`                    | 单次 LLM 请求超时                                                  |
+| `ZEPHYR_LLM_MAX_ATTEMPTS`                                     | `3`                      | 最大尝试次数（仅网络错误、429、5xx 重试）                          |
+| `ZEPHYR_LLM_MAX_TOKENS`                                       | `2048`                   | 单次回复 max_tokens（运行时夹到 1 ~ 32768）                        |
+| `ZEPHYR_MODEL_ASSISTANT` / `_RESEARCHER` / `_MATH` / `_CODER` | `qwen-plus`              | 按 agent 覆盖模型，实现简单成本路由                                |
+| `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_`                    | 未设置                   | 每百万 token 单价（美元）；两者都设置才写 `estimated_cost_usd`     |
+| `ZEPHYR_EVOLUTION_AUTO`                                       | `1`                      | 自动进化开关；设 `0` 只保留手动 `/evolve run`                      |
+| `ZEPHYR_EVOLUTION_EVERY_TURNS`                                | `10`                     | 每 N 个用户回合后台评估一次                                        |
+| `ZEPHYR_EVOLUTION_TRIALS`                                     | `2`                      | 每条用例回放次数；`pass^k` 需要 k 次全对                           |
+| `ZEPHYR_EVOLUTION_MAX_CASES`                                  | `6`                      | 每轮参与评估的用例上限                                             |
+| `ZEPHYR_EVOLUTION_MAX_CANDIDATES`                             | `4`                      | 每轮最多评估的候选数                                               |
+| `ZEPHYR_EVOLUTION_GENERATIONS`                                | `1`                      | 多代搜索上限；每代以上一代接受的基因为起点                         |
+| `ZEPHYR_EVOLUTION_AUTO_ROLLBACK`                              | `1`                      | 生效版本相对父版本显著退化时自动回滚                               |
+| `ZEPHYR_EVOLUTION_LLM_PROPOSALS`                              | `1`                      | 每代用失败证据生成一个额外提示词候选                               |
+| `ZEPHYR_EVOLUTION_TEMPERATURE`                                | `0.0`                    | 评估温度；会写入被提升的 genome，保证线上一致                      |
+| `ZEPHYR_MODEL_REGISTRY`                                       | 未设置                   | 模型注册表 JSON（含单价）；未配置时成本为 `null`                   |
+| `ZEPHYR_EVOLUTION_MODELS`                                     | 内置 Qwen 备选           | 逗号分隔的候选模型名                                               |
+| `ZEPHYR_OTEL_TRACE_ID`                                        | 未设置                   | 32 位十六进制；把本次运行的 span 挂到**已存在**的上游 trace 上     |
+| `OTEL_EXPORTER_OTLP_HEADERS`                                  | 未设置                   | OTLP 请求头（如 `Authorization=...`）；与 traces 端点配合使用      |
+| `ZEPHYR_CLICKHOUSE_HOST`                                      | `http://localhost:58123` | `eval/observe.py` 从 ClickHouse 聚合指标时使用的地址（Python 侧）  |
 
 持久化文件：
 
-| 文件 | 说明 |
-| --- | --- |
-| `.zephyr/sessions.db` | `SqliteSessionManager` 会话历史；打开失败回退内存 |
-| `.zephyr/a2a_tasks.db` | `SqliteTaskStore` A2A 任务；重启后仍可按 `taskId` / `contextId` 查询 |
-| `.zephyr/memory.db` / `.zephyr/strategy.db` / `.zephyr/knowledge.db` / `.zephyr/evolution.db` | 记忆、策略规则、知识库、进化状态 |
-| `.zephyr/prompts/<agent>.md` | 手工提示词（磁盘层，优先级低于被接受的改进版本） |
-| `.zephyr/traces/*.jsonl` | JSONL 轨迹（每行一个 `TraceRecord`） |
+| 文件                                                                                          | 说明                                                                 |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `.zephyr/sessions.db`                                                                         | `SqliteSessionManager` 会话历史；打开失败回退内存                    |
+| `.zephyr/a2a_tasks.db`                                                                        | `SqliteTaskStore` A2A 任务；重启后仍可按 `taskId` / `contextId` 查询 |
+| `.zephyr/memory.db` / `.zephyr/strategy.db` / `.zephyr/knowledge.db` / `.zephyr/evolution.db` | 记忆、策略规则、知识库、进化状态                                     |
+| `.zephyr/prompts/<agent>.md`                                                                  | 手工提示词（磁盘层，优先级低于被接受的改进版本）                     |
+| `.zephyr/traces/*.jsonl`                                                                      | JSONL 轨迹（每行一个 `TraceRecord`）                                 |
 
 > **命名说明**：常量名沿用了"角色代号"风格（`GPT_6_LUNA_PRO` 等），但实际值是百炼网关的 Qwen 系列。修改时注意 `TaskMemoryManager` 的 embedding 模型也引用了 `TEXT_EMBEDDING_3_SMALL_MODEL`，改动需同步调用点。
 
@@ -6661,63 +6713,63 @@ cargo run --bin gaia               # GAIA 评测
 
 ## 已知限制与改进方向
 
-| 现状                                                                   | 改进方向                                                          |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭          | 按场景开启                                                        |
-| 危险工具确认是阻塞式终端 `stdin` 读取                                  | 抽象为异步确认接口，适配 GUI / Web                                |
-| 控制面只有终端：提示词 / 工具 / RAG 只能改文件并重启                   | Tauri 控制台（设计见 `docs/design/web3-agent-tauri.md`）          |
-| 工具启用写死在 `src/app/builder.rs`，运行时不可决策                    | `ToolRegistry` + `ToolPolicy`（JSON 持久化，重启生效）            |
-| 本地只有 JSONL 文本，没有 trace 索引与逐步事件步号                     | `LocalTraceStore` + `LiveObserver` + `step_markers`               |
-| 准确率只有 `evaluations` 表的两个裸数字，缺少逐轮逐用例的指标快照      | `metric_snapshots` 表 + 分项对比（只落库，不重算判定）            |
-| capability 仍有偶发波动：temperature=0 也不完全消除模型随机性          | 增加 trials / 更强规则，或引入可复现的模型采样参数                |
-| 自动进化每轮会消耗真实 token，没有单轮预算硬上限                       | ✅ 已解决——`ZEPHYR_EVOLUTION_MAX_TOKENS`，超限跳过候选并可见（`src/evolution/budget.rs`） |
-| 自动提升会直接热替换生效版本，用户看不见、也无法否决                     | ✅ 已解决——`activation_audit` 审计账 + `/evolve-log` 命令（`src/evolution/store.rs`）   |
-| 进化层**没有遗忘机制**：版本/提案只增不减，提示词越叠越长                 | ✅ 已解决——淘汰被明确证伪的进化规则，`evolved_hints` 记账 + 跨轮待淘汰清单（`src/evolution/forgetting.rs`） |
-| 提案可见的用例与判分用的用例**同源**，过拟合与真变好不可区分               | ✅ 已解决——`src/evolution/holdout.rs`，holdout 只对提案者隐藏，仍参与判分；holdout 劣化即硬否决 |
-| 进化评估**没有沙箱**，评估期 `bash_tool` / `execute_python` / `delete_file` 全可用 | 进化期工具白名单 / 容器内评估（安全边界）                                    |
-| 模型注册表未内置价格，成本参与门槛需要手工配置单价                     | 提供默认价格表或从网关账单拉取；或用 token 预算替代（已部分解决）                      |
-| 热替换只覆盖 genome 中的维度；新增工具/agent 拓扑仍需重启              | 把工具注册表与拓扑也纳入可版本化配置                              |
-| 目标守卫目前只要求 capability 用例改善，exploratory 失败不驱动进化     | 按 tier/权重配置目标集合                                          |
-| 自动回滚只在样本口径一致且退化超过保守阈值时触发                       | 引入更稳定的监控样本与在线漂移检测                                |
-| 当前用例的上下文约 3.4k token，其中工具 schema 占 70.8%                | 按需工具披露 / 精简工具描述 / 把低频工具移出 assistant              |
-| LLM 提案可能通过证据校验但实际无效                                     | 由回放与目标守卫拒绝；可增加提案规则的真实性/可执行性约束          |
-| 元改进只比较“被接受的候选”；底层用例太难时两个模板都可能没有候选       | 提供可解的元评估用例，或对提案做更细的可执行性验证                  |
-| 当前用例的上下文低于压缩/摘要阈值，压缩类成本杠杆难以触发              | 增加长上下文用例，或按实际请求大小动态设定阈值                    |
-| 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                  | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象） |
-| `MAX_TRANSFERS = 8` 为固定常量                                         | 改为可配置项                                                      |
-| 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                         | 引入可持久化工作区卷                                              |
-| 取消 future 不保证终止已 spawn 的沙箱子进程                            | 把 `Cancellation` 继续传入沙箱执行器                              |
-| 终端启动仍生成新的 `chat-<uuid>`，未按历史 session id 恢复             | 增加 `--resume` / 最近会话恢复                                    |
-| 只统计 token/成本，没有每回合/每任务的强制预算上限                     | 在 `ExecutionContext` 上增加 budget 并在超限时中止                 |
-| 流式输出直接打印增量，不做 Markdown 后处理                             | 引入增量渲染器；当前可设 `ZEPHYR_STREAMING=0` 退回 termimad       |
-| RAG 重排是基于词覆盖的确定性重排，不是语义 reranker                   | 接入 cross-encoder 或 LLM reranker，并复用 `recall@k` / `MRR` 评估 |
-| A2A SSE 只发状态/产物事件，没有 token 级增量                           | 协议层无 token delta 定义；如需实时文本可另加扩展事件             |
-| A2A 服务端路径不调用 `Evaluator::finish_turn()`，不产生 JSONL Outcome 投影 | 在 `src/a2a/server/executor.rs` 收尾处补一次 `finish_turn()`       |
-| 跨进程 A2A 没有 W3C `traceparent` 传播，远端会另起一棵独立 trace 树    | 在 A2A 客户端/服务端注入与提取 trace 上下文                        |
-| A2A 服务端默认绑定 `127.0.0.1`，无 TLS                                 | 对外暴露时加反向代理终结 TLS                                      |
-| A2A 鉴权仅支持 Bearer Token 一种方案                                   | 扩展 `Authenticator` 支持 OAuth2 / mTLS                           |
-| A2A 推送通知（`PushNotificationConfig`）未实现                         | 按规范补齐 webhook 回调                                           |
-| 采集层不内置评分，Judge 与门禁均需外部中间件在线                       | 提供轻量本地降级（规则评分）供离线开发                            |
-| JSONL 轨迹只落本地文件，无跨进程汇聚                                   | 增加可选的 HTTP 上报端点                                          |
-| OTLP 导出失败仅告警，不阻断主流程                                      | 增加采样率与失败率指标上报                                        |
-| `src/constant.rs` 的 `SYSTEM_INSTRUCTION` 只被示例使用，生产路径不用它 | 让终端提示词也走 `src/app/prompts.rs`，或把该常量降级到示例内     |
+| 现状                                                                               | 改进方向                                                                                                    |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `ContextOptimizer.compaction` 中 `enable_compaction` 默认关闭                      | 按场景开启                                                                                                  |
+| 危险工具确认是阻塞式终端 `stdin` 读取                                              | 抽象为异步确认接口，适配 GUI / Web                                                                          |
+| 控制面只有终端：提示词 / 工具 / RAG 只能改文件并重启                               | Tauri 控制台（设计见 `docs/design/web3-agent-tauri.md`）                                                    |
+| 工具启用写死在 `src/app/builder.rs`，运行时不可决策                                | `ToolRegistry` + `ToolPolicy`（JSON 持久化，重启生效）                                                      |
+| 本地只有 JSONL 文本，没有 trace 索引与逐步事件步号                                 | `LocalTraceStore` + `LiveObserver` + `step_markers`                                                         |
+| 准确率只有 `evaluations` 表的两个裸数字，缺少逐轮逐用例的指标快照                  | `metric_snapshots` 表 + 分项对比（只落库，不重算判定）                                                      |
+| capability 仍有偶发波动：temperature=0 也不完全消除模型随机性                      | 增加 trials / 更强规则，或引入可复现的模型采样参数                                                          |
+| 自动进化每轮会消耗真实 token，没有单轮预算硬上限                                   | ✅ 已解决——`ZEPHYR_EVOLUTION_MAX_TOKENS`，超限跳过候选并可见（`src/evolution/budget.rs`）                   |
+| 自动提升会直接热替换生效版本，用户看不见、也无法否决                               | ✅ 已解决——`activation_audit` 审计账 + `/evolve-log` 命令（`src/evolution/store.rs`）                       |
+| 进化层**没有遗忘机制**：版本/提案只增不减，提示词越叠越长                          | ✅ 已解决——淘汰被明确证伪的进化规则，`evolved_hints` 记账 + 跨轮待淘汰清单（`src/evolution/forgetting.rs`） |
+| 提案可见的用例与判分用的用例**同源**，过拟合与真变好不可区分                       | ✅ 已解决——`src/evolution/holdout.rs`，holdout 只对提案者隐藏，仍参与判分；holdout 劣化即硬否决             |
+| 进化评估**没有沙箱**，评估期 `bash_tool` / `execute_python` / `delete_file` 全可用 | 进化期工具白名单 / 容器内评估（安全边界）                                                                   |
+| 模型注册表未内置价格，成本参与门槛需要手工配置单价                                 | 提供默认价格表或从网关账单拉取；或用 token 预算替代（已部分解决）                                           |
+| 热替换只覆盖 genome 中的维度；新增工具/agent 拓扑仍需重启                          | 把工具注册表与拓扑也纳入可版本化配置                                                                        |
+| 目标守卫目前只要求 capability 用例改善，exploratory 失败不驱动进化                 | 按 tier/权重配置目标集合                                                                                    |
+| 自动回滚只在样本口径一致且退化超过保守阈值时触发                                   | 引入更稳定的监控样本与在线漂移检测                                                                          |
+| 当前用例的上下文约 3.4k token，其中工具 schema 占 70.8%                            | 按需工具披露 / 精简工具描述 / 把低频工具移出 assistant                                                      |
+| LLM 提案可能通过证据校验但实际无效                                                 | 由回放与目标守卫拒绝；可增加提案规则的真实性/可执行性约束                                                   |
+| 元改进只比较“被接受的候选”；底层用例太难时两个模板都可能没有候选                   | 提供可解的元评估用例，或对提案做更细的可执行性验证                                                          |
+| 当前用例的上下文低于压缩/摘要阈值，压缩类成本杠杆难以触发                          | 增加长上下文用例，或按实际请求大小动态设定阈值                                                              |
+| 沙箱仅支持 Podman，`--timeout` 等 flag 是 Podman 专属                              | 抽象容器运行时接口（`docker` 已可用，缺的是 flag 差异的完整抽象）                                           |
+| `MAX_TRANSFERS = 8` 为固定常量                                                     | 改为可配置项                                                                                                |
+| 沙箱 `lifetime` 到期后需重建会话，状态不跨容器                                     | 引入可持久化工作区卷                                                                                        |
+| 取消 future 不保证终止已 spawn 的沙箱子进程                                        | 把 `Cancellation` 继续传入沙箱执行器                                                                        |
+| 终端启动仍生成新的 `chat-<uuid>`，未按历史 session id 恢复                         | 增加 `--resume` / 最近会话恢复                                                                              |
+| 只统计 token/成本，没有每回合/每任务的强制预算上限                                 | 在 `ExecutionContext` 上增加 budget 并在超限时中止                                                          |
+| 流式输出直接打印增量，不做 Markdown 后处理                                         | 引入增量渲染器；当前可设 `ZEPHYR_STREAMING=0` 退回 termimad                                                 |
+| RAG 重排是基于词覆盖的确定性重排，不是语义 reranker                                | 接入 cross-encoder 或 LLM reranker，并复用 `recall@k` / `MRR` 评估                                          |
+| A2A SSE 只发状态/产物事件，没有 token 级增量                                       | 协议层无 token delta 定义；如需实时文本可另加扩展事件                                                       |
+| A2A 服务端路径不调用 `Evaluator::finish_turn()`，不产生 JSONL Outcome 投影         | 在 `src/a2a/server/executor.rs` 收尾处补一次 `finish_turn()`                                                |
+| 跨进程 A2A 没有 W3C `traceparent` 传播，远端会另起一棵独立 trace 树                | 在 A2A 客户端/服务端注入与提取 trace 上下文                                                                 |
+| A2A 服务端默认绑定 `127.0.0.1`，无 TLS                                             | 对外暴露时加反向代理终结 TLS                                                                                |
+| A2A 鉴权仅支持 Bearer Token 一种方案                                               | 扩展 `Authenticator` 支持 OAuth2 / mTLS                                                                     |
+| A2A 推送通知（`PushNotificationConfig`）未实现                                     | 按规范补齐 webhook 回调                                                                                     |
+| 采集层不内置评分，Judge 与门禁均需外部中间件在线                                   | 提供轻量本地降级（规则评分）供离线开发                                                                      |
+| JSONL 轨迹只落本地文件，无跨进程汇聚                                               | 增加可选的 HTTP 上报端点                                                                                    |
+| OTLP 导出失败仅告警，不阻断主流程                                                  | 增加采样率与失败率指标上报                                                                                  |
+| `src/constant.rs` 的 `SYSTEM_INSTRUCTION` 只被示例使用，生产路径不用它             | 让终端提示词也走 `src/app/prompts.rs`，或把该常量降级到示例内                                               |
 
 > **已解决的历史限制**（此前版本的 README 曾列为待办，现已落地）：
 >
-> | 历史限制                                 | 现状                                                          |
-> | ---------------------------------------- | ------------------------------------------------------------- |
-> | `think()` 硬编码模型常量                 | 已改为 `self.model()`，并支持 `ZEPHYR_MODEL_*` 覆盖           |
-> | 向量检索全表扫描 + 内存算余弦            | 知识库走 sqlite-vec `vec0` 近似最近邻（O(log N)）             |
-> | 知识库只有向量召回，无关键词召回         | 已补 FTS5 + BM25，两路 RRF 融合排序                           |
-> | 同 id 重复入库旧切片残留                 | `replace_chunks()` 先删旧切片再写新切片，入库幂等             |
-> | `ToolBox` 为裸 `HashMap`，规则散落调用点 | 升为具名 `struct`，规则收进类型                               |
-> | 会话与 A2A 任务只在内存，重启即丢        | 默认 `SqliteSessionManager` / `SqliteTaskStore`               |
-> | A2A 异步模式不执行、取消只改状态         | `returnImmediately` 后台执行；`CancelTask` 取消 LLM/工具      |
-> | 文件工具可访问任意路径                   | `ZEPHYR_WORKSPACE_ROOT` + canonicalize + zip-slip 防护        |
-> | 工具输出可被当作指令执行                 | 统一 `<tool_output>` 包装 + 固定安全指令                      |
-> | 主 LLM 路径无超时/重试、无真流式         | `llm::retry` + SSE 流式 + 未吐字失败回退                      |
-> | 轨迹没有 token/成本/步数/转移路径        | `TraceRecord` 新增对应字段与可选成本估算                      |
-> | 三个模块环（agent ↔ llm/session/tool）  | 共享内核下沉 + `tests/layer_boundaries.rs` 守护              |
+> | 历史限制                                 | 现状                                                     |
+> | ---------------------------------------- | -------------------------------------------------------- |
+> | `think()` 硬编码模型常量                 | 已改为 `self.model()`，并支持 `ZEPHYR_MODEL_*` 覆盖      |
+> | 向量检索全表扫描 + 内存算余弦            | 知识库走 sqlite-vec `vec0` 近似最近邻（O(log N)）        |
+> | 知识库只有向量召回，无关键词召回         | 已补 FTS5 + BM25，两路 RRF 融合排序                      |
+> | 同 id 重复入库旧切片残留                 | `replace_chunks()` 先删旧切片再写新切片，入库幂等        |
+> | `ToolBox` 为裸 `HashMap`，规则散落调用点 | 升为具名 `struct`，规则收进类型                          |
+> | 会话与 A2A 任务只在内存，重启即丢        | 默认 `SqliteSessionManager` / `SqliteTaskStore`          |
+> | A2A 异步模式不执行、取消只改状态         | `returnImmediately` 后台执行；`CancelTask` 取消 LLM/工具 |
+> | 文件工具可访问任意路径                   | `ZEPHYR_WORKSPACE_ROOT` + canonicalize + zip-slip 防护   |
+> | 工具输出可被当作指令执行                 | 统一 `<tool_output>` 包装 + 固定安全指令                 |
+> | 主 LLM 路径无超时/重试、无真流式         | `llm::retry` + SSE 流式 + 未吐字失败回退                 |
+> | 轨迹没有 token/成本/步数/转移路径        | `TraceRecord` 新增对应字段与可选成本估算                 |
+> | 三个模块环（agent ↔ llm/session/tool）   | 共享内核下沉 + `tests/layer_boundaries.rs` 守护          |
 
 ---
 
