@@ -496,14 +496,21 @@ fn print_evolution_status(app: &App) -> anyhow::Result<()> {
     if let Some(store) = &app.evolution_store
         && let Some(metrics) = store.aggregate(&snapshot.genome_id)?
     {
+        // 能力与成本**并列**——两个量纲不能混在一起求平均。
+        //
+        // 文章第 6 条：不能只看能力涨了多少（分子），
+        // 必须看烧了多少算力和钱（分母）。
         println!(
-            "  最近评估：质量 {:.3}，回答 {:.3}，工具 {:.3}，链路 {:.3}，p95 {}ms，tokens {}",
+            "  能力  质量 {:.3}  回答 {:.3}  工具 {:.3}  链路 {:.3}",
             metrics.quality_score(),
             metrics.answer_accuracy,
             metrics.tool_accuracy,
             metrics.chain_score,
-            metrics.latency_p95_ms,
-            metrics.mean_total_tokens,
+        );
+        print_evolution_cost(&metrics);
+        println!(
+            "  时延  p95 {}ms   token 单次均值 {}",
+            metrics.latency_p95_ms, metrics.mean_total_tokens,
         );
         println!("  token 明细：{}", breakdown_text(&metrics.token_breakdown));
     }
@@ -512,6 +519,35 @@ fn print_evolution_status(app: &App) -> anyhow::Result<()> {
 
     println!("  用 `/evolve run` 跑一轮：证据 → 候选 → 回放 → 门槛 → 自动生效。");
     Ok(())
+}
+
+/// 打印成本（与能力**并列**，不混进能力指标）。
+///
+/// 成本**不是**能力——它不能进门槛指标（只能做硬约束）。
+/// 但必须能被看到，否则「这点提升值不值这个钱」没法判断。
+fn print_evolution_cost(metrics: &crate::evolution::AggregateMetrics) {
+    match metrics.mean_cost_usd {
+        Some(cost) => {
+            println!("  成本  ${cost:.6}/次   （分母：文章第 6 条说的「烧了多少」）");
+            // 价格来源必须可见——数字有多新，用户要能判断。
+            if let Some(label) = current_price_source() {
+                println!("        价格来源：{label}");
+            }
+        }
+        None => {
+            // 如实说明为什么没有——不编数字。
+            println!(
+                "  成本  未定价（内置价表未命中该模型；可用 ZEPHYR_PRICE_INPUT_PER_MTOK 配置）"
+            );
+        }
+    }
+}
+
+/// 当前模型的单价来源说明。
+fn current_price_source() -> Option<String> {
+    let model = crate::constant::GPT_6_LUNA_PRO_MODEL;
+    let book = crate::evolution::resolve_prices(model, &[]);
+    book.source_label(model)
 }
 
 /// 打印评估隔离状态。

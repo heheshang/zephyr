@@ -6,7 +6,10 @@
 //! 完全自动：门槛返回 `Accept` 时直接 `LiveTree::activate`。回滚通过
 //! `LiveTree::rollback`（或重新激活历史基因组）完成。
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::agent::model::Agent;
 
@@ -23,6 +26,7 @@ use super::{
     live::LiveTree,
     meta::PROPOSAL_TEMPLATE_TARGET,
     metrics::{AggregateMetrics, pareto_best},
+    pricing,
     proposal::propose_prompt_candidate,
     registry::ModelSpec,
     store::EvolutionStore,
@@ -152,6 +156,22 @@ impl EvolutionCycle {
         fallback
     }
 
+    /// 当前使用的模型名。
+    ///
+    /// 单价解析需要一个「当前模型」作为候选——
+    /// 内置价表里的模型不一定覆盖它。
+    ///
+    /// 取**基线 agent 树**里出现过的第一个模型（而不是注册表）：
+    /// 基线才是真正在跑的模型，注册表只是「候选来源」。
+    fn baseline_model(&self) -> String {
+        let mut models = BTreeMap::new();
+        collect_agent_models(&self.baseline, &mut models);
+        models
+            .into_values()
+            .next()
+            .unwrap_or_else(|| self.baseline.model().to_owned())
+    }
+
     /// 跑一轮进化：先做自动回滚检查，再进行最多 `max_generations` 代搜索。
     pub async fn run(&self) -> anyhow::Result<CycleOutcome> {
         if self.cases.is_empty() {
@@ -170,13 +190,15 @@ impl EvolutionCycle {
         let visible_cases = split.visible.clone();
         let holdout_ids = split.holdout_ids();
 
-        // 模型替换维度需要按注册表的单价比较成本。
+        // 单价解析：内置默认价 < 模型注册表 < 环境变量。
+        //
+        // 原来只从注册表取单价——没配注册表时成本维度直接不可用
+        // （`mean_cost_usd` 是 `None`），文章第 6 条说的「必须看烧了多少」
+        // 就看不到分母。内置默认价让成本默认可用，
+        // 而注册表与环境变量仍然优先（用户永远能覆盖）。
         let mut config = self.config.clone();
-        for spec in &self.registry {
-            if let (Some(input), Some(output)) = (spec.input_per_mtok, spec.output_per_mtok) {
-                config.model_prices.insert(spec.id.clone(), (input, output));
-            }
-        }
+        let prices = pricing::resolve_prices(&self.baseline_model(), &self.registry);
+        config.model_prices.extend(prices.to_rate_map());
 
         // 评估隔离：白名单从**全部**用例推导（含 holdout——
         // holdout 也要参与评估，工具必须一样，否则指标不可比）。
@@ -524,6 +546,14 @@ fn total_tokens(metrics: &AggregateMetrics, trials: usize) -> u64 {
     metrics
         .mean_total_tokens
         .saturating_mul(trials.max(1) as u64)
+}
+
+/// 收集 agent 树里出现过的模型名（按 agent 名去重）。
+fn collect_agent_models(agent: &Arc<Agent>, out: &mut BTreeMap<String, String>) {
+    out.insert(agent.name().to_owned(), agent.model().to_owned());
+    for sub in agent.sub_agents() {
+        collect_agent_models(sub, out);
+    }
 }
 
 /// 候选相对基线**新增**的进化规则（按 agent 分组）。

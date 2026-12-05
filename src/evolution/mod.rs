@@ -48,6 +48,7 @@ pub mod judge;
 pub mod live;
 pub mod meta;
 pub mod metrics;
+pub mod pricing;
 pub mod proposal;
 pub mod registry;
 pub mod store;
@@ -66,5 +67,6 @@ pub use isolation::{DANGEROUS_TOOLS, allowed_tools, fallback_allowed_tools, is_d
 pub use live::{LiveSnapshot, LiveTree};
 pub use meta::{MetaCycle, MetaOutcome, ProbeSummary};
 pub use metrics::{AggregateMetrics, RunMetrics, aggregate, evaluate_case};
+pub use pricing::{PriceBook, PriceEntry, PriceOrigin, resolve_prices};
 pub use registry::{ModelSpec, load_registry};
 pub use store::EvolutionStore;
