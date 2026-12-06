@@ -232,6 +232,15 @@ cargo test --all-targets -- --skip search::embedding --skip search::vector_searc
 
 每步一个提交，提交信息说明搬了什么、验证了什么。
 
+### 已完成
+
+| 步骤 | 提交 | 状态 |
+| --- | --- | --- |
+| 1 | `d222101` eval/app/execution/evolution 补根文件 | ✅ |
+| 2 | `25ecdb0` `constant.rs` → `constant/` | ✅ |
+| 3 | `3d9abd5` `observation.rs` → `observation/` | ✅ |
+| 4 | `f8f3056` `knowledge/store.rs` → `knowledge/store/` | ✅ |
+
 ## 11. 决策记录
 
 | 日期 | 决策 | 理由 |
