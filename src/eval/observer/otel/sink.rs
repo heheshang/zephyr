@@ -1,7 +1,7 @@
 //! `OtelSpanSink`：`ScopeSink` 的 OpenTelemetry 实现。
 
-use opentelemetry::trace::{Span as _, Status, TraceContextExt};
-use opentelemetry::{Context as OtelContext, KeyValue};
+use opentelemetry::trace::{Status, TraceContextExt};
+use opentelemetry::Context as OtelContext;
 
 use crate::{
     eval::{genai, observer::otel::content::root_span_content_attributes},
