@@ -64,6 +64,7 @@ classDiagram
         +Option~SharedTokenSink~ token_sink
         +new&#40;session&#41; ExecutionContext
         +begin_turn&#40;&#41;
+        +turn_events&#40;&#41; Vec~&AgentEvent~
         +record_transfer&#40;from, to&#41; usize
         +last_transfer_target&#40;&#41; Option~str~
         +record_usage&#40;input, output&#41;
@@ -214,12 +215,29 @@ router.set_sub_agents(vec![math])?;
 ```rust
 pub struct AgentEvent {
     pub id: String,                     // uuid v4
-    pub execution_id: String,           // 同一次 run() 共享
+    pub execution_id: String,           // 回合边界标记：每回合一个
     pub timestamp: DateTime<Utc>,
     pub author: String,                 // "user" | "assistant" | "agent" | "tool"
     pub content: Vec<ContentItem>,
 }
 ```
+
+> **`execution_id` = 回合边界**
+>
+> 会话事件是**跨回合累积**的（`Session::events` 一直追加）。
+> `begin_turn()` 每回合换新的 `execution_id`，事件按它归属回合，
+> 因此「本回合的事件」= `turn_events()`。
+>
+> 少了这个边界，两处会静默出错：
+>
+> - `final_answer_output` 命中上一回合的 `final_answer`——
+>   模型还没回答就吐出上一题的答案；
+> - JSONL 轨迹把整个会话当成一次运行——
+>   `input` 是第一轮的问题，`tools_called` 累积了所有轮次。
+>
+> ⚠️ 顺序要求：**先 `begin_turn()` 再 `push_user_message()`**。
+> 反过来这条用户消息会落在上一回合的 `execution_id` 上，
+> 本回合的 transcript 就会丢掉用户输入。
 
 `ContentItem` 是三分联合：
 

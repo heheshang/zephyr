@@ -2,6 +2,17 @@
 //!
 //! 单个纯函数的测试放在各自模块内；这里放需要**真实初始化遥测**
 //! 才能验证的降级与幂等行为。
+//!
+//! # 为什么不装全局 provider
+//!
+//! `global::set_tracer_provider` 是**进程级单例**。
+//! 若测试把它换成真实 provider，并行跑的另一个 OTel 测试正依赖
+//! 自己装上的测试 provider——它的 span 会被导到别人的 exporter 里，
+//! 断言随机失败。这类"测试之间互相踩"的失败最难查：
+//! 单独跑永远绿，跑全量就偶发红。
+//!
+//! 因此这里一律用 [`Telemetry::init_with`] 并传 `install_global = false`：
+//! 只验证初始化与降级路径，不动全局状态。
 
 use opentelemetry_sdk::trace::IdGenerator;
 
@@ -20,11 +31,14 @@ fn disabled_telemetry_does_not_export() {
     let _guard = crate::eval::OTEL_TEST_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let telemetry = Telemetry::init(TelemetryConfig {
-        enabled: false,
-        record_content: true,
-        trace_id: None,
-    })
+    let telemetry = Telemetry::init_with(
+        TelemetryConfig {
+            enabled: false,
+            record_content: true,
+            trace_id: None,
+        },
+        false,
+    )
     .unwrap();
 
     assert!(!telemetry.is_exporting());
@@ -52,11 +66,14 @@ fn missing_credentials_degrade_to_no_export_without_erroring() {
     //
     // 用 `enabled: false` 走的是"明确关闭"分支；
     // "缺凭据"分支依赖进程环境，单独用下面的纯函数测。
-    let telemetry = Telemetry::init(TelemetryConfig {
-        enabled: false,
-        record_content: true,
-        trace_id: None,
-    })
+    let telemetry = Telemetry::init_with(
+        TelemetryConfig {
+            enabled: false,
+            record_content: true,
+            trace_id: None,
+        },
+        false,
+    )
     .unwrap();
     assert!(!telemetry.is_exporting());
 }
@@ -71,11 +88,14 @@ fn enabled_telemetry_never_fails_to_init() {
     //
     // 这条测试同时守住了"自建 runtime"这条路径：它在**同步上下文**
     // 里被调用，因此必须自己准备 Tokio runtime。
-    let telemetry = Telemetry::init(TelemetryConfig {
-        enabled: true,
-        record_content: true,
-        trace_id: None,
-    })
+    let telemetry = Telemetry::init_with(
+        TelemetryConfig {
+            enabled: true,
+            record_content: true,
+            trace_id: None,
+        },
+        false,
+    )
     .unwrap();
 
     assert!(telemetry.record_content());

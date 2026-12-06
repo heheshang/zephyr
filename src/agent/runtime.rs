@@ -255,6 +255,13 @@ impl Agent {
             .await?;
         let mut context = ExecutionContext::new(session);
 
+        // 回合边界：换新的 `execution_id`。
+        //
+        // `get_or_create` 拿到的可能是**已有**会话（同一 `session_id` 的
+        // 上一轮），事件流是累积的。没有回合边界的话，本轮的 `final_answer`
+        // 会命中上一轮的旧结果。
+        context.begin_turn();
+
         push_user_message(&mut context, user_prompt);
 
         if let Some(confirmations) = tool_confirmations {

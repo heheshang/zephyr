@@ -207,6 +207,26 @@ impl TranscriptBuilder {
         builder.build()
     }
 
+    /// 从**借用的**事件列表构造 Transcript。
+    ///
+    /// 与 [`Self::from_events`] 的区别只在于入参是 `&AgentEvent`。
+    /// 需要按回合过滤时，调用方拿到的往往是 `Vec<&AgentEvent>`
+    /// （见 [`crate::execution::ExecutionContext::turn_events`]），
+    /// 拷贝一份事件只为构造轨迹是浪费。
+    pub fn from_event_refs(events: &[&crate::conversation::AgentEvent]) -> Transcript {
+        let mut builder = TranscriptBuilder::new();
+        for event in events {
+            for item in &event.content {
+                match item {
+                    ContentItem::Message(message) => builder.push_message(message),
+                    ContentItem::ToolCall(call) => builder.push_tool_call(call),
+                    ContentItem::ToolResult(result) => builder.push_tool_result(result),
+                }
+            }
+        }
+        builder.build()
+    }
+
     /// 追加一条普通消息。
     pub fn push_message(&mut self, message: &Message) {
         self.messages.push(Transcript::from_message(message));

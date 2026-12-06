@@ -55,14 +55,24 @@ impl Agent {
         Ok(StepResult::Continue)
     }
 
+    /// 取本回合的 `final_answer` 结果。
+    ///
+    /// # 为什么只看本回合
+    ///
+    /// 会话事件是**跨回合累积**的。原先这里在整个 `session.events` 里
+    /// 倒序找第一个成功的 `final_answer`，于是第 2 回合模型还没回答，
+    /// 就先匹配到第 1 回合的旧结果——表现为「刚提问就吐出上一题的答案」。
+    ///
+    /// 回合边界由 `execution_id` 标记（见
+    /// [`crate::execution::ExecutionContext::begin_turn`]），
+    /// 因此这里只在本回合的事件里找。
     pub fn final_answer_output(&self, context: &ExecutionContext) -> Option<String> {
         if !self.has_final_answer_tool() {
             return None;
         }
         context
-            .session
-            .events
-            .iter()
+            .turn_events()
+            .into_iter()
             .flat_map(|ev| ev.content.iter())
             .rev()
             .find_map(|item| match item {

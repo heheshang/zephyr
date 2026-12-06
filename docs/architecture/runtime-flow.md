@@ -46,7 +46,7 @@ flowchart TD
 
     RES -->|"Continue"| INC["current_step += 1"]
     INC --> REPLAN{"replan_requested?"}
-    REPLAN -->|yes| DROP["清空 assistant/tool 轨迹<br/>保留 user 消息"]
+    REPLAN -->|yes| DROP["清空 assistant/tool 轨迹<br/>保留 user 消息<br/>current_step = 0"]
     DROP --> LOOP
     REPLAN -->|no| PEND{"pending_tool_calls 非空?"}
     PEND -->|yes| SAVE2["session_manager.save&#40;session&#41;"]
@@ -133,7 +133,7 @@ flowchart TD
     J5 --> O
     J3E --> O
 
-    O{"final_answer_output&#40;&#41;<br/>倒序找 final_answer 的成功结果"} -->|yes| P["StepResult::Final&#40;json&#41;"]
+    O{"final_answer_output&#40;&#41;<br/>在本回合事件里倒序找<br/>final_answer 的成功结果"} -->|yes| P["StepResult::Final&#40;json&#41;"]
     O -->|no| Q["StepResult::Continue"]
 
     style L fill:#ffe8ec
@@ -289,7 +289,7 @@ flowchart LR
 
 | 行为 | 上限 / 语义 | 代码位置 |
 | --- | --- | --- |
-| 重规划 | `MAX_REPLANS = 2`；只清空 assistant/tool 轨迹，保留原始 user 请求 | `ExecutionContext::replan` |
+| 重规划 | `MAX_REPLANS = 2`；只清空 assistant/tool 轨迹，保留原始 user 请求；**步数预算复位**（被丢弃的步骤是白走的） | `ExecutionContext::replan` |
 | 审批 | 优先于转移；待审批时先返回 `PendingConfirmation` | `runtime.rs` 主循环 |
 | 转移 | `MAX_TRANSFERS = 8`；目标 = 子 + 父 + 兄弟；会话与事件共享，步数预算按 agent 复位 | `Agent::transfer_targets`、`record_transfer` |
 | 取消 | 循环顶部与 `step` 的 `select!` 各检查一次；**取消优先于迟到的成功结果** | `Cancellation` |

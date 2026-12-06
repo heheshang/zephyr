@@ -79,6 +79,8 @@
 - `Features` 只留 `mcp` / `code` / `skills` / `a2a_auth`。
 - `derive_tree` 递归整树派生；基线也派生；工具箱 / observer / callbacks 共享。
 - 重规划 `MAX_REPLANS=2`，只清 assistant/tool、保留 user；优先级 **重规划 → 审批 → 转移**；`MAX_TRANSFERS=8`。
+- **回合边界**：会话事件跨回合累积，`begin_turn()` 换新 `execution_id`；取本回合事件用 `turn_events()`，不要直接遍历 `session.events`。顺序必须 **先 `begin_turn()` 再 `push_user_message()`**。一条 JSONL 轨迹 = 一个回合。
+- 重规划与转移都复位 `current_step`（被丢弃的步骤是白走的）；`total_steps` 不复位。
 
 ## 能力模块要点
 

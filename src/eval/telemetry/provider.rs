@@ -84,6 +84,25 @@ impl Telemetry {
     /// 失败也被降级成"不导出"。保留 `Result` 是为了将来出现真正
     /// 无法降级的错误（比如配置格式非法）时还有出口。
     pub fn init(config: TelemetryConfig) -> anyhow::Result<Self> {
+        Self::init_with(config, true)
+    }
+
+    /// 初始化遥测，并决定是否把 provider 注册为**全局** provider。
+    ///
+    /// # 为什么要能跳过全局注册
+    ///
+    /// `global::set_tracer_provider` 是**进程级单例**。
+    /// 测试里若在持有 `OTEL_TEST_LOCK` 的临界区内调用 [`Self::init`]，
+    /// 它会把全局 provider 换成真实 provider；
+    /// 而并行跑的另一个 OTel 测试正依赖自己装上的测试 provider——
+    /// 它的 span 会被导到别人的 exporter 里，断言随机失败。
+    ///
+    /// 这类"测试之间互相踩"的失败最难查：单独跑永远绿，
+    /// 跑全量就偶发红。因此测试用 [`Self::init_with`] 传 `false`，
+    /// 只验证初始化路径，不动全局状态。
+    ///
+    /// 生产路径一律走 [`Self::init`]（等价于 `install_global = true`）。
+    pub fn init_with(config: TelemetryConfig, install_global: bool) -> anyhow::Result<Self> {
         if !config.enabled {
             tracing::info!("OTel export disabled (set {ZEPHYR_OTEL_ENABLED_ENV}=0 to re-enable)");
             return Ok(Self::disabled(config));
@@ -117,7 +136,9 @@ impl Telemetry {
                 return Ok(Self::disabled(config));
             }
         };
-        global::set_tracer_provider(provider.clone());
+        if install_global {
+            global::set_tracer_provider(provider.clone());
+        }
 
         Ok(Self {
             provider: Some(provider),
@@ -125,7 +146,6 @@ impl Telemetry {
             shutdown_done: std::sync::atomic::AtomicBool::new(false),
         })
     }
-
     /// 构造一个"不导出"的实例。
     ///
     /// 保留 `record_content` 与 `trace_id`：它们不影响是否导出，

@@ -176,6 +176,13 @@ pub async fn run_agent(
         .await?;
     let mut context = ExecutionContext::new(session);
 
+    // 回合边界：换新的 `execution_id`，把「本任务的事件」与
+    // 同一 `contextId` 下**其它任务**的事件区分开。
+    //
+    // A2A 的 `contextId` 复用会话 id，因此同一个 context 下的多个任务
+    // 共享一份事件流。没有回合边界的话，本任务的轨迹会混进上一任务的历史。
+    context.begin_turn();
+
     // 把任务级取消信号带进运行时：`CancelTask` 触发的取消会在这里
     // 变成 `run_in_context` 的 `select!` 分支。
     if let Some(cancellation) = state.cancellation(&task.id) {

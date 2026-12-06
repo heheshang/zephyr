@@ -62,6 +62,21 @@ pub fn backoff(attempt: usize) -> Duration {
     Duration::from_millis(millis)
 }
 
+/// 退避**序号**：第几次失败该等多久。
+///
+/// # 为什么单独抽出来
+///
+/// 流式与一次性两条重试路径必须退避一致。
+/// 之前两条路径各自维护 `attempt` 计数器，一条在退避**前**自增、
+/// 一条在退避**后**自增——首次失败时流式等 1000ms、一次性等 500ms。
+/// 同一故障在两条路径上表现不同，排查时很容易误判成"流式更慢"。
+///
+/// 这里把「第几次失败」与「等多久」绑在一起，
+/// 调用点不可能再把两个计数器写反。
+pub fn backoff_for_failure(failures: usize) -> Duration {
+    backoff(failures)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +94,29 @@ mod tests {
         // 环境变量可能被外部设置；只断言结果落在合理范围。
         assert!(request_timeout() >= Duration::from_secs(1));
         assert!(max_attempts() >= 1);
+    }
+
+    #[test]
+    fn the_first_failure_always_waits_the_base_backoff() {
+        // 回归：流式路径曾在退避**前**自增计数器，导致首次失败等 1000ms，
+        // 而一次性路径等 500ms。同一故障在两条路径上表现不同，
+        // 排查时会被误判成"流式更慢"。
+        //
+        // 两条路径都调用 `backoff_for_failure`，因此这里断言的是
+        // 它们共用的那条语义。
+        assert_eq!(backoff_for_failure(0), Duration::from_millis(500));
+        assert_eq!(backoff_for_failure(1), Duration::from_millis(1_000));
+        assert_eq!(backoff_for_failure(2), Duration::from_millis(2_000));
+    }
+
+    #[test]
+    fn backoff_is_monotonic_and_capped() {
+        let mut previous = Duration::ZERO;
+        for failures in 0..12 {
+            let current = backoff_for_failure(failures);
+            assert!(current >= previous, "退避不能变短");
+            assert!(current <= Duration::from_millis(MAX_BACKOFF_MS));
+            previous = current;
+        }
     }
 }

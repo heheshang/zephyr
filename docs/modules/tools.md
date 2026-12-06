@@ -87,8 +87,16 @@ flowchart LR
 `final_answer` 是框架的"终局信号"：
 
 - 工具箱中存在它 → `tool_choice = Required`，模型**必须**调用某个工具（不能直接输出文本）
-- 一旦 `final_answer` 工具执行成功 → `final_answer_output()` 倒序扫描事件找到它 → `StepResult::Final`
+- 一旦 `final_answer` 工具执行成功 → `final_answer_output()` 在**本回合**的事件里倒序找到它 → `StepResult::Final`
 - 有该工具时，最终输出按 JSON 解析为 `T`（如 `TextAnswer { text }` 或 `GaiaOutput`）；否则纯文本包装为 `String`
+
+> **为什么只在本回合的事件里找**
+>
+> 会话事件是**跨回合累积**的（`Session::events` 一直追加）。
+> 若在整个事件流里找，第 2 回合模型还没回答就会命中第 1 回合的旧结果——
+> 表现为「刚提问就吐出上一题的答案」。
+> 回合边界由 `execution_id` 标记：`begin_turn()` 换新的 id，
+> 事件按 id 归属回合。
 
 > **它不在 `build_basic_toolbox()` 里**。`FinalAnswerTool<T>` 是**泛型**的：
 > `T` 决定 schema 与解析目标，`T: Serialize + DeserializeOwned + JsonSchema`。
@@ -107,7 +115,7 @@ flowchart TD
     B -->|no| D["tool_choice = Auto<br/>模型可直接输出文本"]
 
     C --> E["final_answer 执行成功"]
-    E --> F["final_answer_output&#40;&#41;<br/>倒序扫描事件找成功结果"]
+    E --> F["final_answer_output&#40;&#41;<br/>在本回合事件里倒序找成功结果"]
     F --> G["StepResult::Final&#40;json&#41;"]
     G --> H["serde_json::from_value::&lt;T&gt;&#40;&#41;<br/>→ AgentResult.output"]
 

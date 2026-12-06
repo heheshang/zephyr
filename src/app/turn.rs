@@ -79,9 +79,14 @@ pub async fn run_turn(app: &mut App, input: String) -> anyhow::Result<()> {
         })
         .collect();
 
-    push_user_message(&mut app.context, &input);
     // 每个用户回合都是新的一次执行：预算与路径统一在上下文里复位。
+    //
+    // 顺序很重要：`begin_turn()` 会换新的 `execution_id`，
+    // 而事件按 `execution_id` 归属回合。因此**必须先复位再推进用户消息**，
+    // 否则这条用户消息会落在上一回合的 execution_id 上，
+    // 本回合的 transcript 就会丢掉用户输入。
     app.context.begin_turn();
+    push_user_message(&mut app.context, &input);
 
     // 终端回合默认启用流式输出：模型吐 token 的过程直接可见。
     // 需要完整 Markdown 渲染时可设 `ZEPHYR_STREAMING=0`。

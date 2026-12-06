@@ -86,6 +86,29 @@ impl Evaluator {
     /// 放大成"整个 agent 不可用"。因此这里的失败一律降级：
     /// 打一条 warning，采集层退化成"什么都不记"，对话照常。
     pub fn init(memory_db: Option<&str>, knowledge_db: Option<&str>) -> anyhow::Result<Self> {
+        Self::init_with(memory_db, knowledge_db, true)
+    }
+
+    /// 初始化采集层，并决定是否把 tracer provider 注册为**全局** provider。
+    ///
+    /// # 为什么要能跳过全局注册
+    ///
+    /// `global::set_tracer_provider` 是**进程级单例**。
+    /// 测试里若在持有 `OTEL_TEST_LOCK` 的临界区内初始化采集层，
+    /// 它会把全局 provider 换成真实 provider；
+    /// 并行跑的另一个 OTel 测试正依赖自己装上的测试 provider——
+    /// 它的 span 会被导到别人的 exporter 里，断言随机失败。
+    ///
+    /// 这类"测试之间互相踩"的失败最难查：单独跑永远绿，
+    /// 跑全量就偶发红。因此测试用 [`Self::init_with`] 传 `false`，
+    /// 只验证采集层逻辑，不动全局状态。
+    ///
+    /// 生产路径一律走 [`Self::init`]（等价于 `install_global = true`）。
+    pub fn init_with(
+        memory_db: Option<&str>,
+        knowledge_db: Option<&str>,
+        install_global: bool,
+    ) -> anyhow::Result<Self> {
         // 配置来源统一在 `TelemetryConfig::from_env()`：三个开关
         // （导出开关 / 内容录制 / 指定 trace id）都在那里读，
         // 避免同一个环境变量在两处各读一遍、各自解析一遍。
@@ -94,18 +117,21 @@ impl Evaluator {
         // `Telemetry::init` 内部已经会把"缺配置/端点不可达"降级成
         // "不导出"，这里的 `Err` 分支只是兜底——真出错了也不该
         // 让整个 agent 起不来。
-        let telemetry = match Telemetry::init(telemetry_config) {
+        let telemetry = match Telemetry::init_with(telemetry_config, install_global) {
             Ok(telemetry) => telemetry,
             Err(error) => {
                 eprintln!(
                     "{} OTel 导出未启用: {error:#}",
                     crate::app::render::styled("!", "1;33")
                 );
-                Telemetry::init(TelemetryConfig {
-                    enabled: false,
-                    record_content: true,
-                    trace_id: None,
-                })?
+                Telemetry::init_with(
+                    TelemetryConfig {
+                        enabled: false,
+                        record_content: true,
+                        trace_id: None,
+                    },
+                    install_global,
+                )?
             }
         };
 
@@ -178,6 +204,17 @@ impl Evaluator {
     /// - `error`：失败原因。
     /// - `started_at`：回合开始时间（ISO-8601）。
     ///
+    /// # 一条轨迹 = 一个回合
+    ///
+    /// Transcript 只取**本回合**的事件（按 `execution_id` 过滤）。
+    /// 会话事件是跨回合累积的，若取整个会话：
+    ///
+    /// - `input` 会是第一轮的问题，而不是当前这轮的；
+    /// - `tools_called` 会累积所有轮次的工具调用；
+    /// - `actual_output` 仍能对上，但与 `input` 不属于同一次运行。
+    ///
+    /// 这会直接污染门禁判定——第二轮的轨迹会声称自己调用了第一轮的工具。
+    ///
     /// # 为什么失败也要记
     ///
     /// **失败 trace 是 Badcase 回流的入口**。只记成功轨迹的话，
@@ -198,7 +235,7 @@ impl Evaluator {
             return;
         };
 
-        let transcript = TranscriptBuilder::from_events(&context.session.events);
+        let transcript = TranscriptBuilder::from_event_refs(&context.turn_events());
 
         let outcome = match &self.outcome_source {
             Some(source) => source.capture(),
@@ -266,7 +303,14 @@ mod tests {
 
     #[test]
     fn disabled_evaluator_records_nothing() {
-        let evaluator = Evaluator::init(None, None).unwrap();
+        // 这条测试**不装全局 provider**：OTel 的全局 provider 是进程级单例，
+        // 换成真实 provider 会把并行跑的 OTel 测试的 span 导走，
+        // 让它们的断言随机失败。
+        let _guard = crate::eval::OTEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+
+        let evaluator = Evaluator::init_with(None, None, false).unwrap();
         let context = crate::execution::ExecutionContext::new(crate::session::model::Session::new(
             "test-session".to_owned(),
             None,

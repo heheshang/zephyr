@@ -169,7 +169,8 @@ async fn request_with_retry(
     let timeout = retry::request_timeout();
     let mut last_error: Option<anyhow::Error> = None;
 
-    for attempt in 0..attempts {
+    // `failures` = 已经失败了几次（0 基）。首次失败后等 `backoff(0)`。
+    for failures in 0..attempts {
         let outcome = tokio::time::timeout(timeout, chat.create(request.clone())).await;
 
         match outcome {
@@ -177,14 +178,14 @@ async fn request_with_retry(
             Ok(Err(error)) => {
                 let retryable = retry::is_retryable(&error);
                 let error: anyhow::Error = error.into();
-                if !retryable || attempt + 1 == attempts {
+                if !retryable || failures + 1 == attempts {
                     return Err(error);
                 }
                 last_error = Some(error);
             }
             Err(_) => {
                 let error = anyhow::anyhow!("LLM request timed out after {timeout:?}");
-                if attempt + 1 == attempts {
+                if failures + 1 == attempts {
                     return Err(error);
                 }
                 last_error = Some(error);
@@ -192,14 +193,14 @@ async fn request_with_retry(
         }
 
         tracing::warn!(
-            attempt = attempt + 1,
+            attempt = failures + 1,
             "retrying LLM request: {}",
             last_error
                 .as_ref()
                 .map(ToString::to_string)
                 .unwrap_or_default()
         );
-        tokio::time::sleep(retry::backoff(attempt)).await;
+        tokio::time::sleep(retry::backoff_for_failure(failures)).await;
     }
 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("LLM request failed")))
@@ -235,30 +236,36 @@ async fn stream_response(
         include_obfuscation: None,
     });
 
-    let mut attempt = 0;
+    // `failures` = 已经失败了几次（0 基）。与一次性路径用同一个语义：
+    // 首次失败后等 `backoff(0)` = 500ms。
+    //
+    // ⚠️ 计数必须与退避**同时**推进，不能一个在退避前自增、另一个在退避后。
+    // 之前两条路径各写各的，结果同一故障在流式下等 1000ms、
+    // 在一次性下等 500ms——排查时会被误判成"流式更慢"。
+    let mut failures = 0;
     let mut stream = loop {
         match tokio::time::timeout(timeout, chat.create_stream(stream_request.clone())).await {
             Ok(Ok(stream)) => break stream,
             Ok(Err(error)) => {
                 let retryable = retry::is_retryable(&error);
                 let error: anyhow::Error = error.into();
-                if !retryable || attempt + 1 == attempts {
+                if !retryable || failures + 1 == attempts {
                     return Err(error);
                 }
-                tracing::warn!(attempt = attempt + 1, "retrying LLM stream: {error}");
+                tracing::warn!(attempt = failures + 1, "retrying LLM stream: {error}");
             }
             Err(_) => {
-                if attempt + 1 == attempts {
+                if failures + 1 == attempts {
                     return Err(anyhow::anyhow!(
                         "LLM streaming request timed out after {timeout:?}"
                     ));
                 }
-                tracing::warn!(attempt = attempt + 1, "retrying timed-out LLM stream");
+                tracing::warn!(attempt = failures + 1, "retrying timed-out LLM stream");
             }
         }
 
-        attempt += 1;
-        tokio::time::sleep(retry::backoff(attempt)).await;
+        tokio::time::sleep(retry::backoff_for_failure(failures)).await;
+        failures += 1;
     };
 
     let mut accumulator = StreamAccumulator::default();

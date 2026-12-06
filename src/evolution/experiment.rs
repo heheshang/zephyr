@@ -200,7 +200,11 @@ pub async fn evaluate_genome(
 
             let run = match result {
                 Ok(result) => {
-                    let transcript = TranscriptBuilder::from_events(&result.context.session.events);
+                    // 只取本回合的事件：trial 用的是全新会话，
+                    // 但按 `execution_id` 取更保险——将来若复用会话做多次 trial，
+                    // 轨迹不会串到别的 trial 上。
+                    let transcript =
+                        TranscriptBuilder::from_event_refs(&result.context.turn_events());
                     let output = transcript.final_output().unwrap_or_default();
                     let tools = extract_tools(&transcript);
                     let judged = match &judge {

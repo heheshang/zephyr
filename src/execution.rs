@@ -236,6 +236,22 @@ impl ExecutionContext {
     /// 重规划次数都应重新计数。把这些字段的复位收在这里，而不是散在
     /// 调用点逐个清零——漏掉一个（例如曾经的 `replan_count`）会让
     /// 上一轮的预算悄悄吃掉这一轮的额度。
+    ///
+    /// # 为什么还要换新的 `execution_id`
+    ///
+    /// 会话事件是**跨回合累积**的（`Session::events` 一直追加）。
+    /// `execution_id` 是回合的天然边界标记——所有事件都带它，
+    /// 因此「本回合的事件」=「`execution_id` 等于当前值的事件」。
+    ///
+    /// 不换新的 `execution_id`，上一回合的事件就无法与本回合区分开，
+    /// 于是会出现两类静默错误：
+    ///
+    /// - `final_answer_output` 命中**上一回合**的 `final_answer`，
+    ///   模型还没回答就把上一题的答案吐出来；
+    /// - JSONL 轨迹把**整个会话**当成一次运行，
+    ///   `input` 是第一轮的问题、`tools_called` 累积了所有轮次。
+    ///
+    /// 两者都会污染 CI 门禁的判定，所以回合边界必须可识别。
     pub fn begin_turn(&mut self) {
         self.current_step = 0;
         self.total_steps = 0;
@@ -247,6 +263,29 @@ impl ExecutionContext {
         self.input_tokens = 0;
         self.output_tokens = 0;
         self.model.clear();
+        self.execution_id = Uuid::new_v4().to_string();
+    }
+
+    /// 本回合的事件：按 `execution_id` 从会话事件流里筛出来的那些。
+    ///
+    /// # 为什么按 `execution_id` 而不是按索引
+    ///
+    /// 索引（`events[turn_start..]`）依赖「本回合的事件一定追加在末尾」。
+    /// 而 `execution_id` 是事件**自带**的归属标记——即使某条事件被重排、
+    /// 或从别处并入，归属依然成立。
+    ///
+    /// # 退化行为
+    ///
+    /// 当会话里**一条事件都没有** `execution_id` 匹配时（例如从旧版本
+    /// 持久化库读出来的会话，其事件没有这个字段），返回空列表。
+    /// 「没有匹配」比「全都匹配」更安全：宁可漏掉轨迹，也不要把别的
+    /// 回合的历史冒充成本回合的产出。
+    pub fn turn_events(&self) -> Vec<&crate::conversation::AgentEvent> {
+        self.session
+            .events
+            .iter()
+            .filter(|event| event.execution_id == self.execution_id)
+            .collect()
     }
 
     /// 记录一次 agent 转移，返回累计转移次数。
@@ -294,6 +333,29 @@ impl ExecutionContext {
     /// 待审批的工具调用是**用户的事**，不是模型的事。
     /// 重规划不该让用户的审批队列消失。
     ///
+    /// # 为什么只清理本回合
+    ///
+    /// 会话事件是跨回合累积的。早先这里对**整个会话**做 `retain`，
+    /// 于是第 2 回合的一次重规划会把第 1 回合的 assistant/tool 历史
+    /// 一起抹掉。
+    ///
+    /// 但第 1 回合早已结束、答案早已交付，那些历史不该被追溯删除。
+    /// 更糟的是保留规则对 user 消息生效——第 1 回合的 user 消息还留着，
+    /// 它的回答却没了，于是会话里留下「有问无答」的孤儿消息。
+    ///
+    /// 回合边界由 `execution_id` 标记（见 [`Self::begin_turn`]）。
+    ///
+    /// # 为什么复位 `current_step`
+    ///
+    /// 被丢弃的那些步骤是**白走的**——它们的产出已经被丢掉，模型不会再
+    /// 参考。不复位的话，它们照样吃掉 `max_steps` 预算：
+    /// 一个 `max_steps = 6` 的 agent 反思两次就只剩 4 步可用，
+    /// 而实际只干了 2 步有效工作，最后却以「超出最大步数」失败。
+    ///
+    /// 这与 [`Self::record_transfer`] 的处理一致：换执行者、换思路，
+    /// 都意味着「从零开始计步」。`total_steps` 不复位——它记的是
+    /// 本回合**实际走过的**步数，是成本观测与轨迹的事实，不能篡改。
+    ///
     /// # 返回
     ///
     /// 被丢弃的消息条数。
@@ -305,8 +367,19 @@ impl ExecutionContext {
     /// 但重规划是**上下文状态**，与谁在跑无关。
     pub fn replan(&mut self) -> usize {
         let before = self.session.events.len();
+        let execution_id = self.execution_id.clone();
 
         self.session.events.retain(|event| {
+            // 只清理**本回合**的事件。
+            //
+            // 早先这里对整个会话做 `retain`——于是第 2 回合的一次重规划
+            // 会把第 1 回合的 assistant/tool 历史也一起抹掉。
+            // 但第 1 回合早已结束、答案早已交付，那些历史不该被追溯删除；
+            // 更糟的是它的 user 消息还留着（保留规则对 user 生效），
+            // 于是会话里出现「有问无答」的孤儿消息。
+            if event.execution_id != execution_id {
+                return true;
+            }
             event.content.iter().all(|item| {
                 match item {
                     // 用户消息是任务定义，必须留下。
@@ -316,6 +389,9 @@ impl ExecutionContext {
                 }
             })
         });
+
+        // 丢弃的步骤白走了，不该继续占预算。
+        self.current_step = 0;
 
         before - self.session.events.len()
     }
