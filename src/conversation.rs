@@ -4,8 +4,8 @@
 //!
 //! `AgentEvent` / `ContentItem` / `Message` / `ToolCall` / `ToolResult`
 //! 会被 `llm`（构造请求）、`session`（保存历史）、`eval`（重建 Transcript）、
-//! `memory`（提取记忆）同时使用。它们曾经定义在 `agent::event`，导致
-//! 这些模块全部反向依赖编排层。
+//! `memory`（提取记忆）同时使用。若把它们放在编排层，
+//! 这些模块就会全部反向依赖编排层。
 //!
 //! 本模块只依赖 `serde` / `chrono` / `uuid`，不依赖任何项目内上层模块。
 //! `agent::event` 保留为 re-export 兼容路径。

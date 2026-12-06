@@ -22,8 +22,7 @@ use crate::{
 /// 它建立的是"当前 agent 的作用域"，后续 chat / tool 都挂在它下面。
 ///
 /// chat / tool 的父节点因此始终是**当前 agent 的 span**，彼此是兄弟——
-/// 这与重构前的 span 树形状完全一致（`chat` 与 `execute_tool` 同级，
-/// 共同挂在 `invoke_agent` 之下）。
+/// `chat` 与 `execute_tool` 同级，共同挂在 `invoke_agent` 之下。
 ///
 /// # 线程安全
 ///

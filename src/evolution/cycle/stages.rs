@@ -12,7 +12,7 @@
 //!   └── stage_promote()         → 提升激活 + 审计落库
 //! ```
 //!
-//! ⚠️ 这是**纯结构变化**：判定逻辑、指标口径、公开 API 全部不变。
+//! ⚠️ 判定逻辑、指标口径、公开 API 与拆分前完全一致：
 //! 拆分前后的判定结果必须逐条一致。
 
 use std::collections::BTreeSet;
@@ -182,9 +182,8 @@ impl EvolutionCycle {
 
         // 单价解析：内置默认价 < 模型注册表 < 环境变量。
         //
-        // 原来只从注册表取单价——没配注册表时成本维度直接不可用
-        // （`mean_cost_usd` 是 `None`），文章第 6 条说的「必须看烧了多少」
-        // 就看不到分母。内置默认价让成本默认可用，
+        // 内置默认价保证成本维度默认可用（否则 `mean_cost_usd` 是 `None`，
+        // 文章第 6 条说的「必须看烧了多少」就看不到分母），
         // 而注册表与环境变量仍然优先（用户永远能覆盖）。
         let mut config = self.config.clone();
         let prices = pricing::resolve_prices(&self.baseline_model(), &self.registry);
@@ -417,7 +416,7 @@ impl EvolutionCycle {
         //    提案证据层（`candidate.rs`）用 `pass_k < 1.0` 判定它失败，
         //    门槛却用 `pass_at_1` 比较——候选绕开它就能过门槛。
         //
-        // 改后与提案证据层**完全一致**：
+        // 门槛与提案证据层**完全一致**：
         // 「必须修的」= 「提案所依据的失败证据」。
         // 两处不一致本身就是 bug 的根源。
         let required_cases: Vec<String> =

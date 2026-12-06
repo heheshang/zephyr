@@ -14,8 +14,7 @@
 //!     └── invoke_agent（转移给子 agent 时，仍是子节点）
 //! ```
 //!
-//! `chat` 与 `execute_tool` 是**兄弟**（都挂在当前 agent span 之下），
-//! 这与重构前的形状完全一致。
+//! `chat` 与 `execute_tool` 是**兄弟**（都挂在当前 agent span 之下）。
 //!
 //! # 父子关系怎么保证
 //!

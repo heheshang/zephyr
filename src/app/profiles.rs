@@ -1,23 +1,13 @@
 //! Agent 装配策略：名字、描述、步数预算、模型与工具归属。
 //!
-//! # 为什么从 builder 里抽出来
+//! # 为什么收敛成 `AgentProfile`
 //!
-//! 之前 `build_app` 里散落着：
+//! 把每个 agent 的**静态装配意图**集中成 [`AgentProfile`]，
+//! 让"谁拥有哪些工具"有唯一可读的来源：
 //!
-//! ```text
-//!  if let Some(calculator) = available_tools.remove("calculator") { ... }
-//!  if let Some(web_search) = available_tools.remove("web_search") { ... }
-//!  researcher_tools.insert(Box::new(GithubStarsTool));
-//!  coder_tools.insert(Box::new(ReadFileTool));
-//!  ```
+//! - 换模型不必改代码；
+//! - 新增 agent 时不会漏掉工具搬运。
 //!
-//! 以及每个 `make_agent(...)` 都写死模型常量。结果是：
-//!
-//! - "谁拥有哪些工具"没有一个可读的来源；
-//! - 想给某个 agent 换模型必须改代码；
-//! - 新增一个 agent 时容易漏掉工具搬运。
-//!
-//! 这里把每个 agent 的**静态装配意图**收敛成 [`AgentProfile`]。
 //! 工具仍然从共享池里"搬运"而不是复制，保持原有的所有权语义。
 //!
 //! # 为什么不用 JSON 配置

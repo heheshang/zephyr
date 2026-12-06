@@ -4,8 +4,6 @@ use async_openai::types::embeddings::{CreateEmbeddingRequestArgs, EmbeddingInput
 ///
 /// 百炼 DashScope 的 `text-embedding-v3` 对单次请求的条目数做了硬限制，
 /// 超过会直接返回 `batch size is invalid`。实测上限为 **10**。
-///
-/// 历史记录：早期文档写成 20，是未实测的估计值，实际调用会 400。
 pub const EMBEDDING_BATCH_SIZE: usize = 10;
 
 /// 对文本批量求 embedding。

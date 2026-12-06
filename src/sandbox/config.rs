@@ -7,9 +7,6 @@ use std::path::PathBuf;
 /// - `podman`：用 Podman 跑沙箱（默认推荐）；
 /// - `docker`：用 Docker 跑沙箱。**底层已支持**——`build_run_args` 会对
 ///   非 Podman 的二进制跳过 `--timeout` 这类 Podman 专属 flag。
-///
-/// 历史上这里只接受 `podman`，导致 Docker 用户必须改代码才能用；
-/// 现在把配置面与底层能力对齐。
 pub const CODE_EXECUTION_ENV: &str = "CODE_EXECUTION";
 /// Host directory mounted as /workspace in the sandbox (default `./workspace`).
 pub const SANDBOX_WORKSPACE_ENV: &str = "SANDBOX_WORKSPACE";

@@ -34,8 +34,6 @@ static TOOLRESULT_COMPACTION_RULES: LazyLock<HashMap<&'static str, &'static str>
             // 键必须与 `Tool::name()` 完全一致，否则规则永不命中。
             //
             // `web_search` 是本项目实际的工具名（见 `src/tool/web_search.rs`）。
-            // 历史上这里写的是 `search_web` / `tavily_search`——那两个名字
-            // 从未是任何工具的名字，规则表因此一直是死代码。
             (
                 WEB_SEARCH_TOOL_NAME,
                 "Search results processed. Query: {query}. Re-search if needed.",
