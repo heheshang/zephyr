@@ -1,10 +1,11 @@
 # RFC 0004: 按 AGENTS.md 编码规范拆分现有代码
 
 > RFC：0004
-> 状态：Draft
+> 状态：Accepted（已实施）
 > 类型：架构
 > 作者：Cursor
 > 创建：2026-12-06
+> 完成：2026-12-06
 > 关联：AGENTS.md「编码规范」章节
 
 ## 1. 摘要
@@ -240,6 +241,50 @@ cargo test --all-targets -- --skip search::embedding --skip search::vector_searc
 | 2 | `25ecdb0` `constant.rs` → `constant/` | ✅ |
 | 3 | `3d9abd5` `observation.rs` → `observation/` | ✅ |
 | 4 | `f8f3056` `knowledge/store.rs` → `knowledge/store/` | ✅ |
+| 5 | `458c6b9` + `0b5490c` `eval/telemetry.rs` + `eval/observer/otel.rs` | ✅ |
+| 6 | `27c87d6` `app/commands.rs` → `app/commands/` | ✅ |
+| 7 | `1ad3062` `EvolutionCycle::run()` 拆阶段 + `evolution/cycle/` | ✅ |
+
+### 实际结果
+
+| 指标 | 拆分前 | 拆分后 |
+| --- | --- | --- |
+| 测试总数 | 546 | 552（+6 条新增测试：命令解析 5 + 门面 re-export 1） |
+| 测试失败 | 0 | 0 |
+| clippy 警告 | 0 | 0 |
+| `tests/layer_boundaries.rs` | 4 条通过 | 4 条通过（依赖方向未变） |
+| 顶层模块有 `xxx.rs` + `xxx/` | 11/19 | 18/19 |
+| >500 行的文件 | 12 个 | 6 个 |
+
+**剩余未拆**（按 §3.3 明确排除）：
+
+- `src/agent/model.rs`（630）——与 `derive_tree` 强耦合
+- `src/app/builder.rs`（596）——与 `Profiles` 强耦合
+- `src/knowledge/knowledge_base.rs`（602）——检索编排 + 重排 + 缓存
+- `src/evolution/genome.rs`（559）——基因结构 + 应用 + 校验
+- `src/agent/runtime/think.rs`（530）——LLM 思考 + 流式累积
+- `src/evolution/cycle/stages.rs`（572）——本轮新拆出的阶段函数文件
+- `conversation.rs` / `env.rs` / `skill.rs`——单文件模块但都很小（147~231 行），
+  不满足"大文件拆子目录"的前提
+
+### 验证方式
+
+每步的验证都一样：
+
+```bash
+cargo build                    # 编译通过
+cargo clippy --all-targets -- -D warnings   # 零警告
+cargo test                     # 552 条全过
+cargo test --test layer_boundaries          # 4 条通过
+```
+
+外加两项**针对"拆分不改行为"**的专项验证：
+
+1. **常量不丢**（步骤 2）：脚本比对 `git show HEAD:src/constant.rs` 的
+   98 个常量名与拆分后的 98 个——无丢失、无新增。
+2. **关键语句保留**（步骤 7）：脚本比对原 `run()` 里 23 条关键语句
+   （门槛判定、holdout 否决、遗忘清账、预算记账、审计落库等）——
+   逐条在新 `stages.rs` 里找到。
 
 ## 11. 决策记录
 

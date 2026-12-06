@@ -42,29 +42,49 @@ Zephyr/
 ├── src/
 │   ├── lib.rs                          # 模块导出 + 分层规则
 │   ├── main.rs                         # 默认二进制：只管进程生命周期
-│   ├── constant.rs                     # 模型名 / 工具名 / 环境变量名 / 配置文件路径
+│   ├── constant.rs                     # 门面：模型名 / 工具名 / env 名 / 路径（全量 re-export）
+│   ├── constant/                       # ── 常量按概念分文件 ──
+│   │   ├── llm.rs                      # 凭据环境变量 / 模型名 / 超时 / 重试 / 成本
+│   │   ├── tools.rs                    # 内置工具名与控制流工具名
+│   │   ├── a2a.rs                      # A2A 端口 / peer / 发现路径
+│   │   ├── otel.rs                     # GenAI 语义约定与 Langfuse 契约
+│   │   ├── storage.rs                  # .zephyr/ 下的库与轨迹路径
+│   │   ├── evolution.rs                # RSI 进化层开关与用例文件
+│   │   └── prompts.rs                  # 内置系统提示词（只被示例使用）
 │   ├── env.rs                          # 环境变量读取（env_flag / env_u64 / env_f64 …）
 │   ├── conversation.rs                 # 共享事件模型（AgentEvent / ContentItem）
+│   ├── execution.rs                   # 门面：ExecutionContext / MAX_REPLANS
 │   ├── execution/                      # 执行上下文
-│   │   ├── mod.rs                      # ExecutionContext / MAX_REPLANS
 │   │   ├── cancellation.rs             # Cancellation + CANCELLED_MESSAGE
 │   │   ├── token_sink.rs               # TokenSink / SharedTokenSink
 │   │   ├── status.rs                   # AgentStatus
 │   │   ├── observer.rs                 # ObserverContext
 │   │   ├── tokens.rs                   # TokenBreakdown
 │   │   └── tests.rs
-│   ├── observation.rs                  # AgentObserver 契约与 RAII scope
+│   ├── observation.rs                   # 门面：AgentObserver 契约与 RAII scope
+│   ├── observation/                     # ── 观测契约按概念分文件 ──
+│   │   ├── contract.rs                  # AgentObserver / ScopeSink
+│   │   ├── scope.rs                     # AgentScope / ChatScope / ToolScope（RAII）
+│   │   ├── outcome.rs                   # AgentOutcome：finish() 的输入摘要
+│   │   ├── null.rs                      # NullObserver：默认空实现
+│   │   ├── trace_id.rs                  # local_trace_id（未启用遥测时）
+│   │   └── tests.rs
 │   ├── skill.rs                        # SKILL.md 扫描与提示词生成
 │   │
+│   ├── app.rs                          # 门面：App / Features + 进化配置读取
 │   ├── app/                            # ── 终端组装层 ──
-│   │   ├── mod.rs                      # App / Features + 模块入口 + 进化配置读取
 │   │   ├── builder.rs                  # 按 profile 组装工具箱 / agent 树 / 可选能力
 │   │   ├── profiles.rs                 # AgentProfile：工具归属 / 步数 / 模型
 │   │   ├── prompts.rs                  # 各 agent 的系统提示词（内置兜底）
 │   │   ├── a2a.rs                      # A2A 配置 / 服务端启动 / peer 发现
 │   │   ├── input.rs                    # 终端输入读取（REPL 的一行输入）
 │   │   ├── turn.rs                     # 执行一个用户回合（含工具审批）
-│   │   ├── commands.rs                 # 斜杠命令处理
+│   │   ├── commands.rs                 # 斜杠命令分发
+│   │   ├── commands/                   # 命令实现
+│   │   │   ├── session.rs              # 会话类（/new /history /clear /remember）
+│   │   │   ├── inspect.rs              # 查询类（/knowledge /a2a /eval）
+│   │   │   ├── evolution.rs            # 进化类（/evolve /evolve-log）
+│   │   │   └── tests.rs
 │   │   ├── evaluation.rs               # 采集层组装 + 回合收尾（Transcript/Outcome）
 │   │   ├── render.rs                   # 终端渲染（颜色 / Markdown / 横幅）
 │   │   └── help.rs                     # 帮助文本
@@ -79,7 +99,7 @@ Zephyr/
 │   │   ├── runtime/act.rs              # 工具执行 + 转移拦截 + 重规划
 │   │   ├── context.rs                  # 兼容 re-export（定义在 src/execution/）
 │   │   ├── event.rs                    # 兼容 re-export（定义在 src/conversation.rs）
-│   │   ├── observer.rs                 # 兼容 re-export（定义在 src/observation.rs）
+│   │   ├── observer.rs                 # 兼容 re-export（定义在 src/observation/）
 │   │   ├── tool_confirmation.rs        # 兼容 re-export（定义在 src/session/）
 │   │   ├── callback.rs                 # 回调模块入口
 │   │   └── callback/
@@ -149,7 +169,16 @@ Zephyr/
 │   ├── knowledge.rs
 │   ├── knowledge/                       # ── 文档知识库 ──
 │   │   ├── knowledge_base.rs            # 入库 / 混合检索编排
-│   │   ├── store.rs                     # SQLite 存储
+│   │   ├── store.rs                     # 门面：SQLite 存储
+│   │   ├── store/                       # ── 存储层 ──
+│   │   │   ├── schema.rs                # 建表
+│   │   │   ├── documents.rs             # 文档 CRUD
+│   │   │   ├── chunks.rs                # 切片写入与计数
+│   │   │   ├── vector.rs                # 向量检索（全表扫描降级路径）
+│   │   │   ├── hybrid.rs                # 混合检索（向量 + 关键词 RRF）
+│   │   │   ├── keyword.rs               # 纯关键词检索（BM25）
+│   │   │   ├── codec.rs                 # f32 ↔ 小端 blob 编解码
+│   │   │   └── tests.rs
 │   │   ├── index.rs                     # vec0 向量索引 + FTS5 关键词索引
 │   │   ├── tokenizer.rs                 # 中英混合分词（中文 bigram）
 │   │   ├── hybrid.rs                    # RRF 融合
@@ -221,21 +250,32 @@ Zephyr/
 │   ├── gaia/                            # ── 基准评测 ──
 │   │   ├── dataset.rs  evaluator.rs  model.rs  solver.rs
 │   │
+│   ├── eval.rs                          # 门面：采集层总览
 │   ├── eval/                            # ── 可观测性 / 评估采集层 ──
-│   │   ├── mod.rs                       # 模块入口
 │   │   ├── genai.rs                     # GenAI 语义约定属性构造器
 │   │   ├── transcript.rs                # Transcript / TranscriptMessage / TranscriptPart
 │   │   ├── outcome.rs                   # OutcomeSnapshot / OutcomeSource
 │   │   ├── jsonl.rs                     # TraceRecord / JsonlTraceWriter
 │   │   ├── cost.rs                      # token → 成本估算（需显式配置单价）
 │   │   ├── redact.rs                    # 遥测内容脱敏
-│   │   ├── telemetry.rs                 # Telemetry / TelemetryConfig（OTLP HTTP 导出）
+│   │   ├── telemetry.rs                 # 门面：Telemetry / TelemetryConfig
+│   │   ├── telemetry/                   # ── OTel 装配 ──
+│   │   │   ├── config.rs                # 三个开关与环境变量读取
+│   │   │   ├── exporter.rs              # 端点 / 认证头 / 协议
+│   │   │   ├── provider.rs              # provider 构建与 Tokio runtime 处理
+│   │   │   ├── trace_id.rs              # 固定 trace id 生成器
+│   │ │   │   └── tests.rs
 │   │   └── observer/                    # ── AgentObserver 的后端实现 ──
 │   │       ├── mod.rs                   # OTel 观测器的公开导出
-│   │       └── otel.rs                  # 唯一认识 opentelemetry 的地方
+│   │       ├── otel.rs                  # 门面
+│   │       └── otel/                    # ── 唯一认识 opentelemetry 的地方 ──
+│   │           ├── observer.rs           # OtelObserver：AgentObserver 实现
+│   │           ├── sink.rs               # OtelSpanSink：ScopeSink 实现
+│   │           ├── content.rs            # 根 span 的输入/输出消息属性
+│   │           └── tests.rs
 │   │
+│   ├── evolution.rs                     # 门面：RSI 进化引擎总览
 │   ├── evolution/                       # ── RSI 进化引擎（eval 的消费者）──
-│   │   ├── mod.rs                       # 模块入口与基因组总览
 │   │   ├── genome.rs                    # 基因组捕获 + 全维度整树派生
 │   │   ├── case.rs                      # capability / regression 用例加载
 │   │   ├── metrics/                     # 工具 / 链路 / 回答 / 延迟 / token / 成本
@@ -270,7 +310,11 @@ Zephyr/
 │   │   │   └── tests.rs                 # 门槛判定测试
 │   │   ├── live.rs                      # LiveTree 热替换 / 回滚
 │   │   ├── registry.rs                  # 模型注册表
-│   │   ├── cycle.rs                     # 证据→候选→回放→判定→生效
+│   │   ├── cycle.rs                     # 门面：证据→候选→回放→判定→生效
+│   │   ├── cycle/                       # ── 循环阶段拆分 ──
+│   │   │   ├── outcome.rs               # CycleOutcome / CandidateOutcome / PromotionAudit
+│   │   │   ├── stages.rs                # run() 的六个阶段函数
+│   │   │   └── tests.rs
 │   │   ├── store/                       # .zephyr/evolution.db
 │   │   │   ├── mod.rs                   # EvolutionStore + open + now_iso8601
 │   │   │   ├── schema.rs                # 建表 / 迁移 / 索引

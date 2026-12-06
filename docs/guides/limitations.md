@@ -33,7 +33,7 @@
 | 采集层不内置评分，Judge 与门禁均需外部中间件在线                      | 提供轻量本地降级（规则评分）供离线开发                                                                      |
 | JSONL 轨迹只落本地文件，无跨进程汇聚                                  | 增加可选的 HTTP 上报端点                                                                                    |
 | OTLP 导出失败仅告警，不阻断主流程                                     | 增加采样率与失败率指标上报                                                                                  |
-| `src/constant.rs` 的 `SYSTEM_INSTRUCTION` 只被示例使用，生产路径不用  | 让终端提示词也走 `src/app/prompts.rs`，或降级到示例内                                                       |
+| `src/constant/prompts.rs` 的 `SYSTEM_INSTRUCTION` 只被示例使用，生产路径不用  | 让终端提示词也走 `src/app/prompts.rs`，或降级到示例内                                                       |
 
 > **已解决的历史限制**（此前版本曾列为待办，现已落地）：
 >

@@ -2,7 +2,7 @@
 
 > 状态：**已实现**（本文是设计记录，不是新需求提案）
 > 关联里程碑：`ep17`（评估采集层）之后的重构，不单独占 tag
-> 实现位置：`src/eval/`、`src/observation.rs`、`src/execution.rs`
+> 实现位置：`src/eval/`、`src/observation/`、`src/execution.rs`
 
 ---
 

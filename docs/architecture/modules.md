@@ -34,9 +34,9 @@ let agent = Agent::new(
 
 > `think()` 使用 `self.model()` 发起请求，不再硬编码模型常量。模型由 `AgentProfile` 的 `default_model` + `ZEPHYR_MODEL_*` 覆盖共同决定；`ExecutionContext.model` 记录最后实际执行的模型，供轨迹与成本观测使用。
 >
-> 阶段 ㉕ 把共享类型下沉到中立层：事件模型在 `src/conversation.rs`，执行上下文/终态/观测载体在 `src/execution/`，观测契约在 `src/observation.rs`，工具审批在 `src/session/tool_confirmation.rs`。`agent/` 下的同名模块只保留 re-export，既有路径继续可用。
+> 阶段 ㉕ 把共享类型下沉到中立层：事件模型在 `src/conversation.rs`，执行上下文/终态/观测载体在 `src/execution/`，观测契约在 `src/observation/`，工具审批在 `src/session/tool_confirmation.rs`。`agent/` 下的同名模块只保留 re-export，既有路径继续可用。
 
-#### 观测器契约（`observation.rs`）
+#### 观测器契约（`observation/`）
 
 运行时**只说"发生了什么"**，不决定"怎么记录"。记录策略全部由实现 `AgentObserver` 的后端负责：
 
@@ -48,16 +48,26 @@ pub trait AgentObserver: Send + Sync {
 }
 ```
 
+模块构成（门面 `src/observation.rs` 做全量 re-export）：
+
+| 文件            | 职责                                                     |
+| --------------- | -------------------------------------------------------- |
+| `contract.rs`  | `AgentObserver`（运行时只报告发生了什么）+ `ScopeSink`   |
+| `scope.rs`     | `AgentScope` / `ChatScope` / `ToolScope`（RAII，`Drop` 自动结束） |
+| `outcome.rs`   | `AgentOutcome`：`finish()` 的输入摘要                    |
+| `null.rs`      | `NullObserver`：默认空实现（只给本地 trace id）          |
+| `trace_id.rs`  | `local_trace_id`：未启用遥测时的本地 trace id            |
+
 三个要点：
 
 1. **作用域而非回调**。span 需要"开始"与"结束"两个时刻配对，而 callback 是"事件发生后的一个点"——承载不了。三个 scope 类型都是 RAII：`Drop` 时自动结束 span，早退路径（`?` 提前返回、before-callback 短路）**不会漏掉 `end()`**。
 2. **显式传递父子关系**。OTel 的父子关系默认走线程局部的"当前 span"，而 agent 循环是 `async` 的——线程在 await 点被调度走后，"当前 span"就不再可靠（症状是 trace 树碎成平铺的一堆 span，且**没有任何报错**）。所以 `ExecutionContext` 显式携带 `ObserverContext`，每次建 span 时从它取父上下文。
-3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`（定义在 `src/execution/`，因为它是执行上下文的一个字段）——`src/agent/` 只认识 `src/observation.rs` 里的 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
+3. **`agent` 模块对 `opentelemetry` 零编译期依赖**。后端私有的上下文（OTel 的 `opentelemetry::Context`）经 `Arc<dyn Any>` 做类型擦除装进 `ObserverContext`（定义在 `src/execution/`，因为它是执行上下文的一个字段）——`src/agent/` 只认识 `src/observation/` 里的 `AgentObserver` 契约，`src/eval/observer/otel.rs` 是唯一知道 OTel 细节的地方。
 
 依赖方向是「后端 → observation 契约」：
 
 ```text
-  src/observation.rs           ← 契约（trait + scope + AgentOutcome + NullObserver）
+  src/observation/            ← 契约（trait + scope + AgentOutcome + NullObserver）
          ▲              ▲
          │ 使用          │ 实现
   src/agent/      src/eval/observer/otel.rs    ← 后端（唯一知道 opentelemetry 的地方）
@@ -327,7 +337,8 @@ start=6  → [6..10) "ghij"   （end == len，结束）
 | 文件                | 职责                                                                       |
 | ------------------- | -------------------------------------------------------------------------- |
 | `model.rs`          | `Document`（原始文档）、`Chunk`（切片+向量）、`SearchHit` / `SearchResult` |
-| `store.rs`          | `KnowledgeStore`：SQLite 持久化 + 混合检索编排                             |
+| `store.rs`          | 模块门面：`KnowledgeStore` + 存储层子模块的 re-export                     |
+| `store/`            | 存储层：`schema`（建表）/ `documents`（CRUD）/ `chunks`（切片）/ `vector`（向量检索）/ `hybrid`（混合检索）/ `keyword`（BM25）/ `codec`（编解码） |
 | `index.rs`          | `KnowledgeIndex`：vec0 向量索引 + FTS5 关键词索引（含同步触发器）          |
 | `tokenizer.rs`      | 中英混合分词器（中文 bigram + 英文整词）                                   |
 | `hybrid.rs`         | RRF（Reciprocal Rank Fusion）融合多路召回结果                              |
@@ -749,7 +760,7 @@ To use a skill:
 
 | 文件                | 职责                                                                                         |
 | ------------------- | -------------------------------------------------------------------------------------------- |
-| `mod.rs`            | `App`（运行时状态）、`Features`（能力探测结果）、模块入口                                    |
+| `app.rs`            | 模块门面：`App`（运行时状态）、`Features`（能力探测结果）                                     |
 | `builder.rs`        | 按 profile 组装工具箱、agent 树、四个回调、可选能力、A2A 两端                                |
 | `profiles.rs`       | `AgentProfile`：名字/描述/步数/默认模型/工具归属；`take_tools` 从共享池搬运工具              |
 | `prompts.rs`        | `ROOT_INSTRUCTIONS` / `RESEARCHER_INSTRUCTIONS` / `MATH_INSTRUCTIONS` / `CODER_INSTRUCTIONS` |
@@ -757,6 +768,7 @@ To use a skill:
 | `input.rs`          | `read_input`：读一行终端输入（`\` 结尾可续行）                                               |
 | `turn.rs`           | `run_turn`：回合状态机、工具审批询问与恢复、终端流式输出与答案渲染                           |
 | `commands.rs`       | 斜杠命令分发（查询 / 变更 / 控制三类）                                                       |
+| `commands/`         | 命令实现：`session`（会话类）/ `inspect`（查询类）/ `evolution`（进化类）                    |
 | `evaluation.rs`     | `Evaluator`：组装采集层 + 回合收尾（Transcript / Outcome → JSONL）                           |
 | `render.rs`         | `styled` 着色、`render_markdown`（termimad）、横幅、`status_text`                            |
 | `help.rs`           | `HELP` 常量：`/help` 与 `--help` 的内容                                                      |

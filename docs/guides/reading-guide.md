@@ -82,7 +82,7 @@ flowchart LR
 
 | 顺序 | 文件                        | 读它是为了知道                             |
 | ---- | --------------------------- | ------------------------------------------ |
-| 16   | `src/eval/mod.rs`           | 采集层的对外接口：`Evaluator` 暴露了什么   |
+| 16   | `src/eval.rs`               | 采集层的对外接口：`Evaluator` 暴露了什么   |
 | 17   | `src/eval/transcript.rs`    | Transcript 怎么从 `AgentEvent` 重建        |
 | 18   | `src/eval/genai.rs`         | GenAI 语义约定的属性名与 span 层级约束     |
 | 19   | `src/eval/telemetry.rs`     | OTLP exporter 怎么装配、为什么关闭必须幂等 |

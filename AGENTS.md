@@ -27,7 +27,7 @@
 - 命名说人话；函数短小、只做一件事；优先早返回，减少嵌套。
 - 先删后加：无死代码、无重复实现、无未使用字段；不为一两个调用点造抽象。
 - 错误显式传播；非测试路径避免 `unwrap` / `expect`，确需 panic 时写明不变量。
-- 无魔法值：模型名 / 工具名 / env 名 / 路径集中 `src/constant.rs`；控制流工具名必须引用常量。
+- 无魔法值：模型名 / 工具名 / env 名 / 路径集中 `src/constant/`（门面 `src/constant.rs` 全量 re-export）；控制流工具名必须引用常量。
 - 类型优于字符串：能用枚举 / struct / newtype 就不传裸 `String`。
 - 确定性：需要稳定顺序用 `BTreeMap` / `BTreeSet`；纯逻辑可单测，IO 在边界隔离。
 - 提交前：`cargo fmt`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets -- --skip search::embedding --skip search::vector_search`。
@@ -102,4 +102,5 @@
 - 架构与集成：`docs/architecture/{overview,runtime-flow,integration,modules}.md`
 - 模块：`docs/modules/`（回调 / 工具 / A2A / 记忆 / RAG / 会话 / 评估…）
 - 配置、限制与 Makefile：`docs/guides/{configuration,limitations}.md`
+- 代码拆分规范（模块根 `xxx.rs` + `xxx/`、门面全量 re-export、阶段函数拆法、明确不拆的文件）：`docs/design/code-splitting-conventions.md`
 - 演进历史、已结束设计记录与 RFC 提案：`docs/guides/evolution/`、`docs/design/`、`docs/rfcs/`

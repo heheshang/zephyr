@@ -639,6 +639,6 @@ flowchart LR
 | 入口层   | `src/main.rs`、`src/app/`、`src/bin/`、`examples/`                                                                                    | 装配依赖、驱动场景             | 不写业务逻辑，只做装配                         |
 | 编排层   | `src/agent/`、`src/evolution/`、`src/a2a/`、`src/multi_agent/`、`src/gaia/`                                                           | 控制循环、跨进程/多 agent      | 只依赖能力层与共享内核                         |
 | 能力层   | `src/tool/`、`src/memory/`、`src/llm/`、`src/knowledge/`、`src/search/`、`src/eval/`、`src/sandbox/`、`src/planning/`、`src/skill.rs` | 提供具体能力                   | 相互之间尽量不横向依赖                         |
-| 共享内核 | `src/conversation.rs`、`src/execution/`、`src/observation.rs`、`src/session/`                                                       | 共享模型、执行上下文、观测契约 | 不得依赖上层；`tests/layer_boundaries.rs` 守护 |
-| 基础设施 | `src/constant.rs`、`src/env.rs`、SQLite、外部服务                                                                                     | 配置与 IO                      | 配置不硬编码在业务代码                         |
+| 共享内核 | `src/conversation.rs`、`src/execution/`、`src/observation/`、`src/session/`                                                       | 共享模型、执行上下文、观测契约 | 不得依赖上层；`tests/layer_boundaries.rs` 守护 |
+| 基础设施 | `src/constant/`、`src/env.rs`、SQLite、外部服务                                                                                     | 配置与 IO                      | 配置不硬编码在业务代码                         |
 

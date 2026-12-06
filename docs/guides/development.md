@@ -3,7 +3,7 @@
 > 完整编码规范（七大设计原则、整洁代码、注释、目录划分、数据库设计）见
 > [`AGENTS.md`](../../AGENTS.md)。
 
-- **配置集中**：模型名、端点、工具名一律放 `src/constant.rs`，业务代码不写魔法字符串
+- **配置集中**：模型名、端点、工具名一律放 `src/constant/`，业务代码不写魔法字符串
 - **注释与文档**：中文注释 + 模块职责说明 + ASCII 流程图
 - **注释类改动保持纯增量**：不改动既有代码逻辑
 - **分层习惯**：共享内核（`src/conversation.rs` / `execution.rs` / `observation.rs` / `session/`）→ 能力层（`tool` / `llm` / `eval` / `knowledge` / `memory`）→ 编排层（`agent` / `evolution` / `a2a` / `multi_agent`）→ 应用层（`app`）。下层不得 `use` 上层；`tests/layer_boundaries.rs` 会在 CI 中检查

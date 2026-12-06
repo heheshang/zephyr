@@ -12,7 +12,7 @@
 
 依赖方向是单向的：应用层 → 编排层 → 能力层 → 共享内核。
 观测相关的依赖是反向的：后端（`src/eval/observer/otel.rs`）实现
-`src/observation.rs` 的契约，而不是内核依赖 OTel。
+`src/observation/` 的契约，而不是内核依赖 OTel。
 
 ```mermaid
 flowchart TB
@@ -254,7 +254,7 @@ flowchart LR
 | 回合执行 | `run_turn` | `Agent::run_in_context` | `src/app/turn.rs` | 返回 `Error`，仍写失败轨迹 |
 | 热替换 | `run_turn` / A2A executor | `LiveTree::current` | `src/app/turn.rs`、`src/a2a/server/executor.rs` | warning，继续用当前快照 |
 | 回合采集 | `run_turn` | `Evaluator::finish_turn` | `src/app/evaluation.rs` | warning，不影响回答 |
-| 后台进化 | `run_turn` | `EvolutionCycle` | `src/app/mod.rs`、`src/evolution/cycle.rs` | 后台任务，失败只记录 |
+| 后台进化 | `run_turn` | `EvolutionCycle` | `src/app.rs`、`src/evolution/cycle.rs` | 后台任务，失败只记录 |
 | A2A 服务端 | `build_app` | `A2AServer::serve` | `src/app/a2a.rs` | warning，对话不受影响 |
 | 跨进程委派 | 本地 `Tool` | `A2ATool` → 远端 `A2AServer` | `src/a2a/client_tool.rs` | 工具错误作为结果返回 |
 
