@@ -6,8 +6,8 @@
 //! 真正组装的逻辑放在这里，按职责拆成若干子模块：
 //!
 //! ```text
+//!   app.rs          ── 模块门面：App / Features 数据结构
 //!   app/
-//!   ├── mod.rs        ── App / Features 数据结构，模块入口
 //!   ├── builder.rs    ── 组装工具箱、agent 树、可选能力
 //!   ├── prompts.rs    ── 各 agent 的系统提示词
 //!   ├── a2a.rs        ── A2A 配置、服务端启动、远端 peer 发现

@@ -73,6 +73,7 @@ Draft ──► Review ──► Accepted ──► Implemented
 | [0001](0001-rsi-improve-loop.md)    | RSI 改造建议（早期 `src/improve/` 方案） | Superseded    | 设计提案     | 已被 `src/evolution/` 取代 |
 | [0002](0002-rsi-gap-analysis.md)    | 对照 2026 RSI 共识的差距分析             | Informational | 研究与路线图 | 部分条目已实现             |
 | [0003](0003-tauri-agent-console.md) | Tauri 2.0 综合 Agent 控制台              | Draft         | 产品 / 架构  | 未实施                     |
+| [0004](0004-split-code-per-agents-spec.md) | 按 AGENTS.md 规范拆分现有代码          | Draft         | 架构         | 未实施                     |
 
 ## 与 `docs/design/` 的边界
 

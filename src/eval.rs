@@ -21,8 +21,8 @@
 //! # 子模块
 //!
 //! ```text
+//!   eval.rs            ── 模块门面：文档与总览
 //!   eval/
-//!   ├── mod.rs         ── 模块入口与总览
 //!   ├── telemetry.rs   ── OTel Tracer 生命周期与导出器装配
 //!   ├── genai.rs       ── GenAI 语义约定的 span 构造
 //!   ├── redact.rs      ── 遥测内容脱敏（不碰本地 JSONL）
