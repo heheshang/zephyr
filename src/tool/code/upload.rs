@@ -163,6 +163,64 @@ mod tests {
         assert!(policy.check(&root.path().join("link")).is_err());
     }
 
+    /// 根下的**目录**必须被拒。
+    ///
+    /// 目录虽然也在允许根内，但把它当文件读会在 `read` 时拿到
+    /// `EISDIR`；更重要的是，若这里放行，模型就能用目录路径
+    /// 探测根内的目录结构——错误信息会泄露布局。
+    #[test]
+    fn policy_rejects_a_directory_under_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("subdir")).unwrap();
+        let policy = UploadPolicy {
+            allowed_root: root.path().to_path_buf(),
+        };
+
+        let err = policy.check(&root.path().join("subdir")).unwrap_err();
+        assert!(err.starts_with("Path is not a file"), "实际错误: {err}");
+    }
+
+    /// 允许根本身是个目录时，它同样不是文件。
+    #[test]
+    fn policy_rejects_the_root_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = UploadPolicy {
+            allowed_root: root.path().to_path_buf(),
+        };
+
+        let err = policy.check(root.path()).unwrap_err();
+        assert!(err.starts_with("Path is not a file"), "实际错误: {err}");
+    }
+
+    /// 允许根**不存在**时应报错而不是放行。
+    ///
+    /// `canonicalize` 失败必须变成错误；若被吞掉，后续的
+    /// `starts_with` 检查会拿一个空路径做比较，语义就乱了。
+    #[test]
+    fn policy_rejects_a_missing_allowed_root() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = UploadPolicy {
+            allowed_root: root.path().join("does-not-exist"),
+        };
+
+        assert!(policy.check(root.path()).is_err());
+    }
+
+    /// 允许根下的**缺失文件**应报「未找到」而不是「不在允许根内」。
+    ///
+    /// 两种错误的含义不同：前者是路径写错，后者是越权。
+    /// 模型据此决定是换个文件名重试还是放弃。
+    #[test]
+    fn policy_reports_a_missing_file_as_not_found() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = UploadPolicy {
+            allowed_root: root.path().to_path_buf(),
+        };
+
+        let err = policy.check(&root.path().join("missing.txt")).unwrap_err();
+        assert!(err.starts_with("Local file not found"), "实际错误: {err}");
+    }
+
     #[tokio::test]
     async fn uploads_an_allowed_file_into_the_workspace_by_name() {
         let root = tempfile::tempdir().unwrap();

@@ -31,7 +31,7 @@ pub fn print_knowledge(app: &App) -> anyhow::Result<()> {
         };
         println!(
             "  [{}] {}{} ({} chars)",
-            &doc.id[..doc.id.len().min(8)],
+            doc.id.chars().take(8).collect::<String>(),
             doc.title,
             source,
             doc.content.chars().count()

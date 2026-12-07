@@ -327,3 +327,83 @@ fn prompt_confirmations(context: &ExecutionContext) -> anyhow::Result<Vec<ToolCo
 
     Ok(confirmations)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::model::Session;
+
+    fn root() -> Arc<Agent> {
+        Arc::new(
+            Agent::new(
+                "test-model".to_owned(),
+                vec![],
+                Arc::new(crate::tool::ToolBox::new()),
+            )
+            .with_name("assistant".to_owned()),
+        )
+    }
+
+    #[test]
+    fn a_plain_string_is_rendered_as_is() {
+        let output = serde_json::json!("最终答案");
+        assert_eq!(output_text(&output), "最终答案");
+    }
+
+    #[test]
+    fn structured_output_is_wrapped_in_a_json_code_block() {
+        // 结构化输出直接打印会挤成一行，终端里没法读。
+        let output = serde_json::json!({"answer": 42});
+        let text = output_text(&output);
+        assert!(text.starts_with("```json\n"), "{text}");
+        assert!(text.ends_with("\n```"), "{text}");
+        assert!(text.contains("\"answer\": 42"), "{text}");
+    }
+
+    #[test]
+    fn without_a_transfer_the_root_agent_speaks() {
+        let context = ExecutionContext::new(Session::new("s1".to_owned(), None));
+        let root = root();
+        assert_eq!(current_speaker(&context, &root), "assistant");
+        assert!(Arc::ptr_eq(
+            &active_agent(&context, &root, &HashMap::new()),
+            &root
+        ));
+    }
+
+    #[test]
+    fn after_a_transfer_the_target_agent_speaks() {
+        // 转移后答案是子 agent 给的，署名不能还是根助手。
+        let mut context = ExecutionContext::new(Session::new("s1".to_owned(), None));
+        context.record_transfer("assistant", "math");
+
+        let root = root();
+        let math = Arc::new(
+            Agent::new(
+                "test-model".to_owned(),
+                vec![],
+                Arc::new(crate::tool::ToolBox::new()),
+            )
+            .with_name("math".to_owned()),
+        );
+        let agents = HashMap::from([("math".to_owned(), math.clone())]);
+
+        assert_eq!(current_speaker(&context, &root), "math");
+        assert!(Arc::ptr_eq(&active_agent(&context, &root, &agents), &math));
+    }
+
+    #[test]
+    fn an_unknown_transfer_target_still_names_the_target_but_runs_the_root() {
+        // 路径记录与 agent 表不一致时，署名按事实（路径）来，
+        // 执行只能回退到根助手，不能 panic。
+        let mut context = ExecutionContext::new(Session::new("s1".to_owned(), None));
+        context.record_transfer("assistant", "ghost");
+
+        let root = root();
+        assert_eq!(current_speaker(&context, &root), "ghost");
+        assert!(Arc::ptr_eq(
+            &active_agent(&context, &root, &HashMap::new()),
+            &root
+        ));
+    }
+}

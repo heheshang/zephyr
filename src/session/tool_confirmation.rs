@@ -9,6 +9,7 @@
 //! 键名与读写封装集中在这里，避免裸字符串散落在三个模块里
 //! （agent 运行时、终端回合、AgentTool 包装器）。
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::session::model::Session;
@@ -61,12 +62,21 @@ pub fn set_tool_confirmations(
 ///
 /// # 返回
 ///
-/// `None` 表示会话里没有待处理的审批结果——
-/// 这是一个**正常情况**（比如根本没发生过审批），不是错误。
-/// 因此这里不用 `unwrap`：调用方据此走"没有审批"分支即可。
-pub fn take_tool_confirmations(session: &mut Session) -> Option<Vec<ToolConfirmation>> {
-    let value = session.state.remove(TOOL_CONFIRMATIONS_KEY)?;
-    serde_json::from_value(value).ok()
+/// `Ok(None)` 表示会话里没有待处理的审批结果——这是**正常情况**。
+///
+/// 反序列化失败返回 `Err`：损坏的审批数据不能静默当成「用户拒绝」，
+/// 那会让所有挂起工具都变成未批准，真正的原因却消失了。
+/// 因此解析成功后才删键，损坏的数据留在会话里便于排查。
+pub fn take_tool_confirmations(
+    session: &mut Session,
+) -> anyhow::Result<Option<Vec<ToolConfirmation>>> {
+    let Some(value) = session.state.get(TOOL_CONFIRMATIONS_KEY).cloned() else {
+        return Ok(None);
+    };
+    let confirmations =
+        serde_json::from_value(value).context("corrupted tool confirmations in session state")?;
+    session.state.remove(TOOL_CONFIRMATIONS_KEY);
+    Ok(Some(confirmations))
 }
 
 /// 会话里是否存有待处理的审批结果。
@@ -95,7 +105,9 @@ mod tests {
         set_tool_confirmations(&mut session, &[confirmation("call-1", true)]).unwrap();
         assert!(has_tool_confirmations(&session));
 
-        let taken = take_tool_confirmations(&mut session).expect("应当取出审批结果");
+        let taken = take_tool_confirmations(&mut session)
+            .expect("读取审批结果不应失败")
+            .expect("应当取出审批结果");
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].tool_call_id, "call-1");
         assert!(taken[0].approved);
@@ -107,15 +119,33 @@ mod tests {
         let mut session = Session::new("s1".to_owned(), None);
         set_tool_confirmations(&mut session, &[confirmation("call-1", true)]).unwrap();
 
-        assert!(take_tool_confirmations(&mut session).is_some());
+        assert!(take_tool_confirmations(&mut session).unwrap().is_some());
         assert!(!has_tool_confirmations(&session));
-        assert!(take_tool_confirmations(&mut session).is_none());
+        assert!(take_tool_confirmations(&mut session).unwrap().is_none());
     }
 
     #[test]
     fn missing_confirmations_return_none_instead_of_panicking() {
         // 没有审批是**正常情况**，不是错误——调用方据此走"没有审批"分支。
         let mut session = Session::new("s1".to_owned(), None);
-        assert!(take_tool_confirmations(&mut session).is_none());
+        assert!(take_tool_confirmations(&mut session).unwrap().is_none());
+    }
+
+    #[test]
+    fn corrupted_confirmations_are_an_error_and_are_not_silently_discarded() {
+        let mut session = Session::new("s1".to_owned(), None);
+        session.state.insert(
+            TOOL_CONFIRMATIONS_KEY.to_owned(),
+            serde_json::json!({ "not": "an array" }),
+        );
+
+        assert!(
+            take_tool_confirmations(&mut session).is_err(),
+            "损坏的审批数据必须报错，不能当成「用户拒绝」"
+        );
+        assert!(
+            has_tool_confirmations(&session),
+            "解析失败时保留原值，避免故障原因被抹掉"
+        );
     }
 }

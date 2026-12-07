@@ -12,7 +12,7 @@ pub async fn ask<T>(model: &str, prompt: &str) -> anyhow::Result<T>
 where
     T: schemars::JsonSchema + DeserializeOwned,
 {
-    let client = async_openai::Client::new();
+    let client = crate::llm::client();
 
     let mut schema = serde_json::to_value(schemars::schema_for!(T))?;
     enforce_strict_schema(&mut schema);

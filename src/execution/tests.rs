@@ -92,6 +92,14 @@ fn begin_turn_resets_every_per_run_counter() {
     context.transfer_to = Some("coder".to_owned());
     context.request_replan();
     context.record_usage(10, 5);
+    let breakdown = TokenBreakdown {
+        instructions: 12,
+        total: 12,
+        ..Default::default()
+    };
+    context.record_token_breakdown(&breakdown);
+    // 上一回合已经从根 span 拿到过 trace id。
+    context.set_trace_id("trace-of-the-previous-turn");
     context.model = "test-model".to_owned();
 
     context.begin_turn();
@@ -109,6 +117,15 @@ fn begin_turn_resets_every_per_run_counter() {
     assert_eq!(context.input_tokens, 0);
     assert_eq!(context.output_tokens, 0);
     assert_eq!(context.total_tokens(), 0);
+    assert_eq!(
+        context.token_breakdown,
+        TokenBreakdown::default(),
+        "token 结构与用量都是回合级数据，不能跨回合累计"
+    );
+    assert!(
+        context.trace_id.is_empty(),
+        "新回合的 trace id 必须由新的根 span 重新确定"
+    );
     assert!(context.model.is_empty());
 }
 
@@ -281,4 +298,143 @@ fn a_replan_only_clears_the_current_turn() {
         "本回合的 assistant 消息必须被丢掉"
     );
     assert!(has_message(&turn_2, "第二轮"), "本回合的用户请求必须保留");
+}
+
+/// 一个只实现必需方法的 sink。
+///
+/// `has_emitted` 走 trait 默认实现（永远 false），
+/// 用来验证「默认实现不会误判成已吐字」。
+struct SilentSink;
+
+impl crate::execution::TokenSink for SilentSink {
+    fn on_token(&self, _delta: &str) {}
+}
+
+#[test]
+fn a_new_context_is_not_streaming() {
+    // 没有绑定 sink 就必须保持一次性请求路径。
+    // 误判成流式会让运行时去找一个不存在的流，推理结果直接丢失。
+    assert!(!context().is_streaming());
+}
+
+#[test]
+fn binding_a_token_sink_switches_to_streaming() {
+    let mut context = context();
+    assert!(!context.is_streaming());
+
+    context = context.with_token_sink(SharedTokenSink::new(Arc::new(SilentSink)));
+
+    assert!(context.is_streaming());
+    assert!(
+        context.token_sink.is_some(),
+        "绑定后句柄必须留在上下文里，否则运行时拿不到"
+    );
+}
+
+#[test]
+fn a_bound_sink_is_reachable_through_the_context() {
+    // 运行时通过 `context.token_sink` 拿句柄转发增量；
+    // 若绑定的是另一个副本，这里就拿不到真正的那个 sink。
+    struct CountingSink(std::sync::atomic::AtomicUsize);
+
+    impl crate::execution::TokenSink for CountingSink {
+        fn on_token(&self, _delta: &str) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let sink = Arc::new(CountingSink(std::sync::atomic::AtomicUsize::new(0)));
+    let context = context().with_token_sink(SharedTokenSink::new(sink.clone()));
+
+    context
+        .token_sink
+        .as_ref()
+        .expect("绑定后应有句柄")
+        .on_token("一段");
+
+    assert_eq!(sink.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn record_token_breakdown_accumulates_every_bucket() {
+    // 成本归因依赖这份结构：任一桶漏加都会让归因结论偏。
+    let mut context = context();
+
+    context.record_token_breakdown(&TokenBreakdown {
+        instructions: 10,
+        memory: 20,
+        strategy: 30,
+        history: 40,
+        tool_calls: 50,
+        tool_results: 60,
+        tool_schema: 70,
+        total: 280,
+    });
+    context.record_token_breakdown(&TokenBreakdown {
+        instructions: 1,
+        memory: 2,
+        strategy: 3,
+        history: 4,
+        tool_calls: 5,
+        tool_results: 6,
+        tool_schema: 7,
+        total: 28,
+    });
+
+    let breakdown = &context.token_breakdown;
+    assert_eq!(breakdown.instructions, 11);
+    assert_eq!(breakdown.memory, 22);
+    assert_eq!(breakdown.strategy, 33);
+    assert_eq!(breakdown.history, 44);
+    assert_eq!(breakdown.tool_calls, 55);
+    assert_eq!(breakdown.tool_results, 66);
+    assert_eq!(breakdown.tool_schema, 77);
+    assert_eq!(breakdown.total, 308);
+}
+
+#[test]
+fn recording_an_empty_breakdown_changes_nothing() {
+    let mut context = context();
+    context.record_token_breakdown(&TokenBreakdown::default());
+
+    assert_eq!(context.token_breakdown, TokenBreakdown::default());
+}
+
+#[test]
+fn total_tokens_sums_input_and_output() {
+    // `total_tokens` 是轨迹里报的总用量。
+    // 漏算一边会让成本归因系统性偏低。
+    let mut context = context();
+    assert_eq!(context.total_tokens(), 0);
+
+    context.record_usage(120, 45);
+
+    assert_eq!(context.input_tokens, 120);
+    assert_eq!(context.output_tokens, 45);
+    assert_eq!(context.total_tokens(), 165);
+}
+
+#[test]
+fn set_trace_id_accepts_anything_string_like() {
+    // trace id 是纯字符串，来源可能是 UUID 也可能是外部传入，
+    // 因此接受 `impl Into<String>`。
+    let mut context = context();
+    assert!(context.trace_id.is_empty(), "新建上下文没有 trace id");
+
+    context.set_trace_id("abc-123");
+    assert_eq!(context.trace_id, "abc-123");
+
+    context.set_trace_id(String::from("def-456"));
+    assert_eq!(context.trace_id, "def-456");
+}
+
+#[test]
+fn set_trace_id_overwrites_the_previous_value() {
+    // 覆盖而非追加：同一次运行里 trace id 只会确定一次，
+    // 追加会产出 "abc" + "def" 这种没人能对账的字符串。
+    let mut context = context();
+    context.set_trace_id("first");
+    context.set_trace_id("second");
+
+    assert_eq!(context.trace_id, "second");
 }

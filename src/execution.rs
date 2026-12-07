@@ -228,8 +228,9 @@ impl ExecutionContext {
     /// 开始一个全新的用户回合。
     ///
     /// 每个回合都是**独立的一次执行**：步数预算、转移次数、转移路径与
-    /// 重规划次数都应重新计数。把这些字段的复位收在这里，而不是散在
-    /// 调用点逐个清零——漏掉一个会让上一轮的预算悄悄吃掉这一轮的额度。
+    /// 重规划次数都应重新计数，token 用量与结构也只属于本回合。
+    /// 把这些字段的复位收在这里，而不是散在调用点逐个清零——漏掉一个
+    /// 会让上一轮的预算或成本悄悄算进这一轮。
     ///
     /// # 为什么还要换新的 `execution_id`
     ///
@@ -256,6 +257,10 @@ impl ExecutionContext {
         self.replan_count = 0;
         self.input_tokens = 0;
         self.output_tokens = 0;
+        self.token_breakdown = TokenBreakdown::default();
+        // 新回合会建立新的根 span，trace id 必须重新从作用域取；
+        // 沿用旧值会让 JSONL 与 OTel 说的不是同一次运行。
+        self.trace_id.clear();
         self.model.clear();
         self.execution_id = Uuid::new_v4().to_string();
     }

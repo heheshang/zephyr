@@ -84,8 +84,10 @@ A2A 相关的配置常量（环境变量名、默认端口、发现路径）同�
 | `ZEPHYR_WORKSPACE_ROOT`                                       | `.`                      | 文件工具允许访问的工作区根；拒绝根外绝对路径、`..` 与 symlink 逃逸 |
 | `ZEPHYR_STREAMING`                                            | `1`                      | 终端流式输出；设 `0` 退回完整 Markdown 渲染                        |
 | `ZEPHYR_LLM_REQUEST_TIMEOUT_SECS`                             | `120`                    | 单次 LLM 请求超时                                                  |
-| `ZEPHYR_LLM_MAX_ATTEMPTS`                                     | `3`                      | 最大尝试次数（仅网络错误、429、5xx 重试）                          |
+| `ZEPHYR_LLM_MAX_ATTEMPTS`                                     | `3`                      | 最大尝试次数（仅网络错误、429、5xx 重试）；`llm::client()` 已关闭 async-openai 内置重试，此值即真实请求次数上限 |
 | `ZEPHYR_LLM_MAX_TOKENS`                                       | `2048`                   | 单次回复 max_tokens（运行时夹到 1 ~ 32768）                        |
+| `ZEPHYR_EMBEDDING_MODEL`                                      | `text-embedding-v3`      | embedding 模型名；指向本地 Docker 服务（Ollama / TEI / vLLM）时改这里 |
+| `ZEPHYR_EMBEDDING_DIM`                                        | `1024`                   | embedding 维度；必须与模型一致，换维度需删除并重建 `.zephyr/knowledge.db` |
 | `ZEPHYR_MODEL_ASSISTANT` / `_RESEARCHER` / `_MATH` / `_CODER` | `qwen-plus`              | 按 agent 覆盖模型，实现简单成本路由                                |
 | `ZEPHYR_PRICE_INPUT_PER_MTOK` / `_OUTPUT_`                    | 未设置                   | 每百万 token 单价（美元）；两者都设置才写 `estimated_cost_usd`     |
 | `ZEPHYR_CNY_USD_RATE`                                         | `0.14`                   | 人民币→美元汇率，用于进化成本报告里的内置价格换算                  |

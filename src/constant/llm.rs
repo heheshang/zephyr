@@ -25,6 +25,18 @@ pub const GPT_6_LUNA_PRO_MODEL: &str = "qwen-plus";
 /// 换 embedding 模型必须重建知识库。
 pub const TEXT_EMBEDDING_3_SMALL_MODEL: &str = "text-embedding-v3";
 
+/// embedding 模型的环境变量覆盖。
+///
+/// 本地 embedding 服务（Ollama / TEI / vLLM）的模型名通常与百炼不同，
+/// 例如 `nomic-embed-text`。没有覆盖项时只能改常量并重新编译。
+pub const ZEPHYR_EMBEDDING_MODEL_ENV: &str = "ZEPHYR_EMBEDDING_MODEL";
+
+/// embedding 维度的环境变量覆盖。
+///
+/// 必须与所用模型的实际输出维度一致：知识库的 `vec0` 表在创建时固定维度，
+/// 换维度后必须重建知识库（删除 `.zephyr/knowledge.db`）。
+pub const ZEPHYR_EMBEDDING_DIM_ENV: &str = "ZEPHYR_EMBEDDING_DIM";
+
 /// 单次 LLM 请求的超时时间（秒）。
 ///
 /// 主 agent 循环、辅助 `ask()` 共用。没有超时时，接口挂起会把整个

@@ -81,6 +81,110 @@ pub fn backoff_for_failure(failures: usize) -> Duration {
 mod tests {
     use super::*;
 
+    use async_openai::error::{ApiError, ApiErrorResponse};
+
+    /// 造一个 API 错误响应。
+    ///
+    /// `status_code` 与 `api_error.r#type` 一起构造，才能复现真实网关的形态：
+    /// 百炼这类 OpenAI 兼容网关既回 HTTP 状态码，也在 body 的 `type` 字段
+    /// 里放机器可读的错误类别。重试判定读的是后者，所以只设状态码是不够的。
+    fn api_error(status: u16, error_type: Option<&str>) -> OpenAIError {
+        OpenAIError::ApiError(ApiErrorResponse {
+            status_code: reqwest::StatusCode::from_u16(status).expect("测试用的状态码必须是合法的"),
+            api_error: ApiError {
+                message: "boom".to_owned(),
+                r#type: error_type.map(str::to_owned),
+                param: None,
+                code: None,
+                misalignment: None,
+            },
+        })
+    }
+
+    /// 造一个传输层错误。
+    ///
+    /// `reqwest::Error` 没有公开构造器，只能通过一次**真实的**请求失败来生成。
+    /// 这里打一个必定连不上的地址（保留端口，不发起 DNS 查询），
+    /// 拿到的是连接层错误而不是 HTTP 层错误——正是 `Reqwest` 分支要覆盖的场景。
+    ///
+    /// 必须 `async`：真实的网络请求本身就是异步的，同步版本内部会另起线程。
+    async fn transport_error() -> OpenAIError {
+        // `127.0.0.1:1` 在本机通常是关闭的端口，连接会被立刻拒绝，
+        // 于是产生 `reqwest::Error`（Kind::Request），与 HTTP 状态码无关。
+        let client = reqwest::Client::new();
+        let error = client
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await
+            .expect_err("向关闭端口发请求必然失败");
+
+        OpenAIError::Reqwest(error)
+    }
+
+    #[tokio::test]
+    async fn transport_failures_are_retryable() {
+        // 网络抖动 / 连接被重置属于一次性故障，退避后大概率能成功。
+        // 若这里判成不可重试，一次网络抖动就会直接终结整个 agent 回合。
+        assert!(is_retryable(&transport_error().await));
+    }
+
+    #[test]
+    fn rate_limit_is_retryable() {
+        // 429：限流。退避后配额会释放，是最典型的可重试错误。
+        assert!(is_retryable(&api_error(429, Some("rate_limit_exceeded"))));
+    }
+
+    #[test]
+    fn server_errors_are_retryable() {
+        // 5xx：服务端临时故障。重试不会改变请求内容，因此值得一试。
+        assert!(is_retryable(&api_error(500, Some("server_error"))));
+        assert!(is_retryable(&api_error(503, Some("server_error"))));
+    }
+
+    #[test]
+    fn authentication_failures_are_not_retryable() {
+        // 鉴权失败：重试多少次都是同一个结果，只会白白耗尽 attempt 预算
+        // 并把真正的错误信号淹没在退避里。
+        assert!(!is_retryable(&api_error(401, Some("invalid_api_key"))));
+    }
+
+    #[test]
+    fn other_api_errors_are_not_retryable() {
+        // 参数错误、内容策略拒绝等：重试不会改变结果。
+        assert!(!is_retryable(&api_error(
+            400,
+            Some("invalid_request_error")
+        )));
+        assert!(!is_retryable(&api_error(404, Some("model_not_found"))));
+    }
+
+    #[test]
+    fn an_api_error_without_a_type_is_not_retryable() {
+        // 缺少 `type` 字段时无法判定类别，按"不可重试"处理。
+        // 这是保守选择：误判成可重试会让每次请求都白等一轮退避。
+        assert!(!is_retryable(&api_error(500, None)));
+    }
+
+    #[test]
+    fn client_side_errors_are_not_retryable() {
+        // 客户端构造参数错误：本地问题，重试多少次都一样。
+        assert!(!is_retryable(&OpenAIError::InvalidArgument(
+            "bad request".to_owned()
+        )));
+    }
+
+    #[test]
+    fn a_deserialization_failure_is_not_retryable() {
+        // 响应体解析失败通常意味着网关返回了非预期格式，
+        // 同一个请求重发大概率还是同样的响应。
+        let json_error = serde_json::from_str::<serde_json::Value>("{not json")
+            .expect_err("这段字符串不是合法 JSON");
+        assert!(!is_retryable(&OpenAIError::JSONDeserialize(
+            json_error,
+            "{not json".to_owned()
+        )));
+    }
+
     #[test]
     fn backoff_grows_and_caps() {
         assert_eq!(backoff(0), Duration::from_millis(500));

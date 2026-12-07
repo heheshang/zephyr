@@ -81,7 +81,7 @@ impl SessionManager for SqliteSessionManager {
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO sessions (session_id, data, updated_at)
              VALUES (?1, ?2, ?3)",
-            params![session_id, data, chrono::Utc::now().to_rfc3339()],
+            params![session_id, data, session.updated_at.to_rfc3339()],
         )?;
 
         if inserted == 0 {
@@ -104,7 +104,7 @@ impl SessionManager for SqliteSessionManager {
              ON CONFLICT(session_id) DO UPDATE SET
                  data = excluded.data,
                  updated_at = excluded.updated_at",
-            params![session.session_id, data, chrono::Utc::now().to_rfc3339()],
+            params![session.session_id, data, session.updated_at.to_rfc3339()],
         )?;
         Ok(())
     }
@@ -124,7 +124,7 @@ impl SessionManager for SqliteSessionManager {
         conn.execute(
             "INSERT OR IGNORE INTO sessions (session_id, data, updated_at)
              VALUES (?1, ?2, ?3)",
-            params![session_id, data, chrono::Utc::now().to_rfc3339()],
+            params![session_id, data, session.updated_at.to_rfc3339()],
         )?;
 
         // 理论上同一把锁内不会竞态；这里重新读一次，保证返回的是
@@ -183,6 +183,61 @@ mod tests {
             .await?
             .expect("session must survive reopen");
         assert_eq!(session.events.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_session_fields_round_trip() -> anyhow::Result<()> {
+        let manager = SqliteSessionManager::open(":memory:")?;
+        let mut session = manager.create("s1", Some("u1")).await?;
+        session.add_event(AgentEvent::new("e1", "user", vec![]));
+        session.add_pending_tool_call(crate::session::model::PendingToolCall {
+            tool_call_id: "call-1".to_owned(),
+            name: "delete_file".to_owned(),
+            arguments: "{}".to_owned(),
+            confirmation_message: "confirm?".to_owned(),
+        });
+        session
+            .state
+            .insert("flag".to_owned(), serde_json::json!(true));
+        let expected_updated_at = session.updated_at.to_rfc3339();
+        manager.save(session).await?;
+
+        let loaded = manager.get("s1").await?.expect("session must exist");
+        assert_eq!(loaded.events.len(), 1);
+        assert_eq!(loaded.pending_tool_calls.len(), 1);
+        assert_eq!(loaded.state.get("flag"), Some(&serde_json::json!(true)));
+        assert_eq!(loaded.updated_at.to_rfc3339(), expected_updated_at);
+
+        // DB 里的排序列与序列化后的会话必须说同一时间，
+        // 否则「按更新时间淘汰」会与 API 返回的值分叉。
+        let stored: String = {
+            let conn = manager.lock()?;
+            conn.query_row(
+                "SELECT updated_at FROM sessions WHERE session_id = ?1",
+                params!["s1"],
+                |row| row.get(0),
+            )?
+        };
+        assert_eq!(stored, expected_updated_at);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn corrupted_session_json_is_an_error() -> anyhow::Result<()> {
+        let manager = SqliteSessionManager::open(":memory:")?;
+        {
+            let conn = manager.lock()?;
+            conn.execute(
+                "INSERT INTO sessions (session_id, data, updated_at) VALUES (?1, ?2, ?3)",
+                params!["broken", "{not json", "2026-01-01T00:00:00Z"],
+            )?;
+        }
+
+        assert!(
+            manager.get("broken").await.is_err(),
+            "损坏数据必须报错，不能静默当成空会话"
+        );
         Ok(())
     }
 }

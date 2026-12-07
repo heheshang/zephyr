@@ -35,7 +35,7 @@ pub async fn analyze_image(file_path: &str, query: &str, model: &str) -> anyhow:
         .max_tokens(1024u32)
         .build()?;
 
-    let client = async_openai::Client::new();
+    let client = crate::llm::client();
     let response = client.chat().create(request).await?;
 
     response
@@ -59,7 +59,39 @@ fn image_mime_type(file_path: &str) -> anyhow::Result<&'static str> {
         "gif" => Ok("image/gif"),
         "webp" => Ok("image/webp"),
         "bmp" => Ok("image/bmp"),
-        "tif" | "tiff" => Ok("image/tiff"),
         _ => anyhow::bail!("Unsupported image type: .{}", ext),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_mime_type;
+
+    #[test]
+    fn every_supported_extension_maps_to_its_mime_type() {
+        // MIME 类型决定了网关能否解码；映射错了会得到"模型看不懂图片"。
+        assert_eq!(image_mime_type("a.png").unwrap(), "image/png");
+        assert_eq!(image_mime_type("a.jpg").unwrap(), "image/jpeg");
+        assert_eq!(image_mime_type("a.jpeg").unwrap(), "image/jpeg");
+        assert_eq!(image_mime_type("a.gif").unwrap(), "image/gif");
+        assert_eq!(image_mime_type("a.webp").unwrap(), "image/webp");
+        assert_eq!(image_mime_type("a.bmp").unwrap(), "image/bmp");
+    }
+
+    #[test]
+    fn extensions_are_matched_case_insensitively() {
+        assert_eq!(image_mime_type("PHOTO.JPG").unwrap(), "image/jpeg");
+        assert_eq!(image_mime_type("PHOTO.PnG").unwrap(), "image/png");
+    }
+
+    #[test]
+    fn an_unsupported_image_extension_is_rejected() {
+        let error = image_mime_type("a.tiff").unwrap_err();
+        assert!(
+            error.to_string().contains("Unsupported image type"),
+            "{error}"
+        );
+        // 没有扩展名同样要拒绝，不能默认当成 png。
+        assert!(image_mime_type("no-extension").is_err());
     }
 }

@@ -19,7 +19,7 @@ pub async fn embed_texts(texts: &[String], model: &str) -> anyhow::Result<Vec<Ve
         return Ok(Vec::new());
     }
 
-    let client = async_openai::Client::new();
+    let client = crate::llm::client();
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
 
     for batch in texts.chunks(EMBEDDING_BATCH_SIZE) {
@@ -69,6 +69,7 @@ mod tests {
     };
 
     #[tokio::test]
+    #[ignore = "requires a real embedding API; offline coverage lives in tests/embedding_pipeline_e2e.rs"]
     async fn test_embeddings() -> anyhow::Result<()> {
         dotenv::dotenv().ok();
         let sentences: Vec<String> = vec![
@@ -93,6 +94,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires a real embedding API; offline coverage lives in tests/embedding_pipeline_e2e.rs"]
     async fn more_than_one_batch_keeps_input_order() -> anyhow::Result<()> {
         dotenv::dotenv().ok();
 

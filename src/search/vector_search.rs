@@ -56,6 +56,7 @@ mod vector_search_tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "requires a real embedding API; offline coverage lives in tests/embedding_pipeline_e2e.rs"]
     async fn test_vector_search() -> anyhow::Result<()> {
         let documents: Vec<String> = [
             "Python is a programming language",

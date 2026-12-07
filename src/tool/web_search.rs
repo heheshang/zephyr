@@ -98,33 +98,45 @@ pub struct WebSearchOutput {
     pub results: Vec<SearchResult>,
 }
 
-pub async fn search_web(args: WebSearchArgs) -> anyhow::Result<WebSearchOutput> {
-    let api_key =
-        std::env::var(TAVILY_API_KEY_NAME).context(format!("{TAVILY_API_KEY_NAME} not found"))?;
-
-    let time_range = args
-        .time_range
-        .as_deref()
-        .and_then(|tr| match tr.to_lowercase().as_str() {
-            "day" | "week" | "month" | "year" => Some(tr),
-            _ => None,
-        });
-
-    let topic = match args.topic.to_lowercase().as_str() {
-        "news" => "news",
-        _ => "general",
+/// 把模型给的参数归一成网关请求体。
+///
+/// 抽成纯函数：默认值、范围夹取与白名单都能离线断言，
+/// 不必真的访问 Tavily（也不该把 key 或网络结果带进单测）。
+fn build_tavily_request<'a>(args: &'a WebSearchArgs, api_key: &'a str) -> TavilyRequest<'a> {
+    let normalized_range = args.time_range.as_deref().map(str::to_lowercase);
+    let time_range = match normalized_range.as_deref() {
+        Some("day") => Some("day"),
+        Some("week") => Some("week"),
+        Some("month") => Some("month"),
+        Some("year") => Some("year"),
+        _ => None,
     };
 
-    let body = TavilyRequest {
-        api_key: &api_key,
+    TavilyRequest {
+        api_key,
         query: &args.query,
-        max_results: args.max_results,
-        topic,
+        // schemars 的 range 只约束模型看到的 schema；模型仍可能越界，
+        // 运行时必须自己夹一次，否则网关会直接 400。
+        max_results: args.max_results.clamp(1, 20),
+        topic: match args.topic.to_lowercase().as_str() {
+            "news" => "news",
+            _ => "general",
+        },
         time_range,
         search_depth: "advanced",
         include_answer: true,
-        include_raw_content: false,
-    };
+        include_raw_content: args.include_raw_content,
+    }
+}
+
+pub async fn search_web(args: WebSearchArgs) -> anyhow::Result<WebSearchOutput> {
+    if args.query.trim().is_empty() {
+        anyhow::bail!("search query must not be empty");
+    }
+    let api_key =
+        std::env::var(TAVILY_API_KEY_NAME).context(format!("{TAVILY_API_KEY_NAME} not found"))?;
+
+    let body = build_tavily_request(&args, &api_key);
 
     let resp = reqwest::Client::new()
         .post("https://api.tavily.com/search")
@@ -146,4 +158,68 @@ pub async fn search_web(args: WebSearchArgs) -> anyhow::Result<WebSearchOutput> 
         answer: parsed.answer,
         results: parsed.results,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(json: &str) -> WebSearchArgs {
+        serde_json::from_str(json).expect("测试参数必须是合法 JSON")
+    }
+
+    #[test]
+    fn a_bare_query_uses_the_documented_defaults() {
+        let parsed = args(r#"{"query":"rust"}"#);
+        let body = build_tavily_request(&parsed, "key");
+        let value = serde_json::to_value(&body).expect("请求体可序列化");
+
+        assert_eq!(value["max_results"], 2);
+        assert_eq!(value["topic"], "general");
+        assert_eq!(value["include_raw_content"], false);
+        assert!(value.get("time_range").is_none());
+    }
+
+    #[test]
+    fn max_results_is_clamped_at_runtime_not_only_in_the_schema() {
+        for (raw, expected) in [("0", 1), ("99", 20), ("3", 3)] {
+            let parsed = args(&format!(r#"{{"query":"x","max_results":{raw}}}"#));
+            let body = build_tavily_request(&parsed, "key");
+            assert_eq!(body.max_results, expected, "max_results={raw}");
+        }
+    }
+
+    #[test]
+    fn declared_options_reach_the_gateway() {
+        // `include_raw_content` 曾被解析后丢弃；模型声明了也永远拿不到原文。
+        let parsed =
+            args(r#"{"query":"x","topic":"NEWS","time_range":"WEEK","include_raw_content":true}"#);
+        let value =
+            serde_json::to_value(build_tavily_request(&parsed, "key")).expect("请求体可序列化");
+
+        assert_eq!(value["topic"], "news");
+        assert_eq!(value["time_range"], "week");
+        assert_eq!(value["include_raw_content"], true);
+        assert_eq!(value["search_depth"], "advanced");
+    }
+
+    #[test]
+    fn an_unknown_time_range_is_dropped() {
+        let parsed = args(r#"{"query":"x","time_range":"hour"}"#);
+        let body = build_tavily_request(&parsed, "key");
+
+        assert_eq!(body.time_range, None);
+    }
+
+    #[tokio::test]
+    async fn an_empty_query_fails_before_touching_the_network() {
+        let error = search_web(args(r#"{"query":"   "}"#))
+            .await
+            .expect_err("空查询必须在发请求前被拒绝");
+
+        assert!(
+            error.to_string().contains("must not be empty"),
+            "实际错误: {error:#}"
+        );
+    }
 }

@@ -104,6 +104,9 @@ impl AgentTool {
             .get_or_create(&session_id, None)
             .await?;
         let mut context = ExecutionContext::new(session);
+        // 回合边界是硬约定：先 begin_turn() 再 push_user_message()，
+        // 否则用户消息会挂到上一次执行的 execution_id 上。
+        context.begin_turn();
         push_user_message(&mut context, &request);
 
         loop {

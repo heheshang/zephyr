@@ -45,7 +45,7 @@ pub async fn analyze_audio(file_path: &str, query: &str, model: &str) -> anyhow:
         .max_tokens(1024u32)
         .build()?;
 
-    let client = async_openai::Client::new();
+    let client = crate::llm::client();
     let response = client.chat().create(request).await?;
 
     response

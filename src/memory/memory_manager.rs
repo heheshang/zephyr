@@ -1,12 +1,12 @@
 use crate::{
     agent::event::{AgentEvent, ContentItem},
+    knowledge::embedder::{ApiEmbedder, Embedder},
     llm::ask::ask,
     memory::{
         prompt::{DUPLICATE_CHECK_PROMPT, TASK_MEMORY_EXTRACTION_PROMPT},
         store::TaskMemoryStore,
         task_memory::{DuplicateCheckResult, TaskMemory},
     },
-    search::embedding::embed_text,
 };
 
 /// 相似度低于此值时,直接认定不重复,跳过 LLM 查重(需要用真实数据调)
@@ -21,7 +21,12 @@ const TOOL_RESULT_PREVIEW_CHARS: usize = 500;
 pub struct TaskMemoryManager {
     store: TaskMemoryStore,
     chat_model: String,
-    embedding_model: String,
+    /// 文本向量化契约。
+    ///
+    /// 与知识库共用同一个 [`Embedder`] 抽象（而不是再定义一个近似的 trait）：
+    /// 两者都是"把文本变成向量"，用同一份契约可以避免两套实现逐渐分叉，
+    /// 也让记忆闭环能在测试里注入确定性的假实现。
+    embedder: Box<dyn Embedder>,
 }
 
 impl TaskMemoryManager {
@@ -30,11 +35,35 @@ impl TaskMemoryManager {
         chat_model: impl Into<String>,
         embedding_model: impl Into<String>,
     ) -> anyhow::Result<Self> {
+        Self::with_embedder(
+            db_path,
+            chat_model,
+            Box::new(ApiEmbedder::new(embedding_model)),
+        )
+    }
+
+    /// 用自定义向量化器打开记忆库（测试或替换后端时使用）。
+    pub fn with_embedder(
+        db_path: &str,
+        chat_model: impl Into<String>,
+        embedder: Box<dyn Embedder>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             store: TaskMemoryStore::open(db_path)?,
             chat_model: chat_model.into(),
-            embedding_model: embedding_model.into(),
+            embedder,
         })
+    }
+
+    /// 对一段文本求向量。
+    async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+        let mut embeddings = self
+            .embedder
+            .embed(std::slice::from_ref(&text.to_owned()))
+            .await?;
+        embeddings
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("embedder returned no vector"))
     }
 
     /// 提取并保存记忆。返回 Some(id) 表示已保存,None 表示被跳过
@@ -51,7 +80,7 @@ impl TaskMemoryManager {
         };
 
         // embedding 只算一次,查重和存储共用
-        let embedding = match embed_text(&memory.to_embedding_text(), &self.embedding_model).await {
+        let embedding = match self.embed(&memory.to_embedding_text()).await {
             Ok(embedding) => embedding,
             Err(err) => {
                 tracing::warn!("memory embedding failed: {err}");
@@ -78,7 +107,7 @@ impl TaskMemoryManager {
     }
 
     pub async fn search(&self, query: &str, top_k: usize) -> anyhow::Result<Vec<TaskMemory>> {
-        let embedding = embed_text(query, &self.embedding_model).await?;
+        let embedding = self.embed(query).await?;
         Ok(self
             .store
             .query(&embedding, top_k)?

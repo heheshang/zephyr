@@ -177,3 +177,214 @@ pub fn token_breakdown(llm_request: &LlmRequest) -> TokenBreakdown {
         + breakdown.tool_schema;
     breakdown
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::{Message, ToolResult, ToolResultStatus};
+
+    fn message(role: &str, content: &str) -> ContentItem {
+        ContentItem::Message(Message::new(role.to_owned(), content.to_owned()))
+    }
+
+    #[test]
+    fn injected_memory_and_rules_are_counted_in_their_own_buckets() {
+        // 成本归因必须能区分"基础指令 / 记忆 / 策略"，
+        // 否则无法回答"钱花在注入上还是花在历史上"。
+        let request = LlmRequest::new(
+            vec![
+                "基础指令".to_owned(),
+                "以下是过去解决类似问题的记录:\n\n<PAST_EXPERIENCES>\n旧经验\n</PAST_EXPERIENCES>"
+                    .to_owned(),
+                "以下是从过往任务中总结的通用策略，请遵守：\n- 先验算".to_owned(),
+            ],
+            vec![
+                message("user", "问题"),
+                ContentItem::ToolCall(ToolCall::new(
+                    "call-1".to_owned(),
+                    "calculator".to_owned(),
+                    serde_json::json!({"expr": "1+1"}),
+                )),
+                ContentItem::ToolResult(ToolResult::new(
+                    "call-1".to_owned(),
+                    "calculator".to_owned(),
+                    ToolResultStatus::Success,
+                    "2".to_owned(),
+                )),
+            ],
+        );
+
+        let breakdown = token_breakdown(&request);
+
+        assert!(breakdown.instructions > 0, "{breakdown:?}");
+        assert!(breakdown.memory > 0, "{breakdown:?}");
+        assert!(breakdown.strategy > 0, "{breakdown:?}");
+        assert!(breakdown.history > 0, "{breakdown:?}");
+        assert!(breakdown.tool_calls > 0, "{breakdown:?}");
+        assert!(breakdown.tool_results > 0, "{breakdown:?}");
+        assert_eq!(
+            breakdown.total,
+            breakdown.instructions
+                + breakdown.memory
+                + breakdown.strategy
+                + breakdown.history
+                + breakdown.tool_calls
+                + breakdown.tool_results
+                + breakdown.tool_schema,
+            "total 必须等于各桶之和"
+        );
+    }
+
+    #[test]
+    fn tool_schemas_are_counted() {
+        let mut toolbox = crate::tool::ToolBox::new();
+        toolbox.insert(Box::new(crate::tool::calculator::CalculatorTool));
+        let tools = toolbox
+            .get("calculator")
+            .expect("calculator")
+            .definition()
+            .map(|definition| vec![definition])
+            .unwrap();
+
+        let request = LlmRequest::new(Vec::new(), Vec::new()).with_tools(tools);
+        let breakdown = token_breakdown(&request);
+
+        assert!(
+            breakdown.tool_schema > 0,
+            "工具 schema 也占上下文：{breakdown:?}"
+        );
+    }
+
+    #[test]
+    fn count_token_grows_with_content() {
+        let small = LlmRequest::new(vec!["短".to_owned()], vec![message("user", "hi")]);
+        let large = LlmRequest::new(
+            vec!["长".repeat(200)],
+            vec![message("user", &"内容".repeat(200))],
+        );
+
+        let small_tokens = count_token(&small);
+        let large_tokens = count_token(&large);
+
+        assert!(small_tokens > 0);
+        assert!(
+            large_tokens > small_tokens,
+            "{large_tokens} <= {small_tokens}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_below_the_threshold_is_left_untouched() {
+        let optimizer = ContextOptimizer::new("test-model");
+        let mut session = Session::new("s1".to_owned(), None);
+        let mut request = LlmRequest::new(vec!["指令".to_owned()], vec![message("user", "短问题")]);
+        let before = request.instructions.clone();
+
+        optimizer.before_llm_call(&mut session, &mut request).await;
+
+        assert_eq!(request.instructions, before);
+    }
+
+    #[tokio::test]
+    async fn session_cost_config_can_turn_on_compaction() {
+        // 进化引擎通过会话状态调阈值与开关；这里验证回调真的读了它，
+        // 而不是只看构造时的默认值。
+        let optimizer = ContextOptimizer {
+            model: "test-model".to_owned(),
+            token_threshold: 1,
+            enable_compaction: false,
+            enable_summarization: false,
+            summarization_keep_recent: 5,
+        };
+
+        let mut session = Session::new("s1".to_owned(), None);
+        let config = crate::session::cost::CostConfig {
+            context_token_threshold: 1,
+            enable_compaction: true,
+            ..Default::default()
+        };
+        crate::session::cost::set_cost_config(&mut session, &config);
+
+        let mut request = LlmRequest::new(
+            vec![],
+            vec![
+                ContentItem::ToolCall(ToolCall::new(
+                    "call-1".to_owned(),
+                    crate::constant::WEB_SEARCH_TOOL_NAME.to_owned(),
+                    serde_json::json!({"query": "rust async"}),
+                )),
+                ContentItem::ToolResult(ToolResult::new(
+                    "call-1".to_owned(),
+                    crate::constant::WEB_SEARCH_TOOL_NAME.to_owned(),
+                    ToolResultStatus::Success,
+                    "搜索结果".repeat(1_000),
+                )),
+            ],
+        );
+
+        optimizer.before_llm_call(&mut session, &mut request).await;
+
+        let result = request
+            .contents
+            .iter()
+            .find_map(|item| match item {
+                ContentItem::ToolResult(result) => Some(result.content.clone()),
+                _ => None,
+            })
+            .expect("tool result still present");
+        assert!(
+            result.contains("rust async"),
+            "压缩后的占位文本应带着查询词：{result}"
+        );
+        assert!(
+            result.len() < 1_000,
+            "大块工具结果必须被替换成占位文本，实际 {} 字符",
+            result.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_high_session_threshold_prevents_compaction() {
+        let optimizer = ContextOptimizer {
+            model: "test-model".to_owned(),
+            token_threshold: 1,
+            enable_compaction: true,
+            enable_summarization: false,
+            summarization_keep_recent: 5,
+        };
+
+        let mut session = Session::new("s1".to_owned(), None);
+        let config = crate::session::cost::CostConfig {
+            context_token_threshold: 1_000_000,
+            enable_compaction: true,
+            ..Default::default()
+        };
+        crate::session::cost::set_cost_config(&mut session, &config);
+
+        let long_result = "x".repeat(10_000);
+        let mut request = LlmRequest::new(
+            vec![],
+            vec![
+                ContentItem::ToolCall(ToolCall::new(
+                    "call-1".to_owned(),
+                    crate::constant::WEB_SEARCH_TOOL_NAME.to_owned(),
+                    serde_json::json!({"query": "q"}),
+                )),
+                ContentItem::ToolResult(ToolResult::new(
+                    "call-1".to_owned(),
+                    crate::constant::WEB_SEARCH_TOOL_NAME.to_owned(),
+                    ToolResultStatus::Success,
+                    long_result.clone(),
+                )),
+            ],
+        );
+
+        optimizer.before_llm_call(&mut session, &mut request).await;
+
+        let result = request.contents.iter().find_map(|item| match item {
+            ContentItem::ToolResult(result) => Some(result.content.clone()),
+            _ => None,
+        });
+        assert_eq!(result.as_deref(), Some(long_result.as_str()));
+    }
+}

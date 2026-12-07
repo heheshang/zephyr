@@ -89,7 +89,9 @@ impl Workspace {
     /// 把压缩包里的条目安全地拼到解压目录下。
     ///
     /// 只接受普通路径片段：`../evil`、`/etc/passwd`、`a/../../b`
-    /// 全部拒绝（zip-slip）。
+    /// 全部拒绝（zip-slip）。此外逐层检查**已存在**的路径：
+    /// 组件名合法不代表最终路径安全，`out/link/evil.txt` 里的 `link`
+    /// 若是预置 symlink，`create_dir_all` / `File::create` 会跟着它写到根外。
     pub fn safe_join(&self, base: &Path, entry: &str) -> anyhow::Result<PathBuf> {
         self.ensure_inside(base)?;
 
@@ -101,7 +103,26 @@ impl Workspace {
             anyhow::bail!("unsafe archive entry: {entry:?}");
         }
 
-        Ok(base.join(entry))
+        let joined = base.join(entry);
+        let mut current = base.to_path_buf();
+        for component in entry.components() {
+            current.push(component.as_os_str());
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    anyhow::bail!("unsafe archive entry: symlink at {}", current.display());
+                }
+                Ok(_) => {}
+                // 再往下都还不存在，不可能藏着已建立的链接。
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        // 目标本身已存在时再 canonicalize 一次，防止解析结果落到根外。
+        if joined.exists() {
+            self.ensure_inside(&joined.canonicalize()?)?;
+        }
+        Ok(joined)
     }
 
     fn candidate(&self, raw: &str) -> PathBuf {
@@ -129,6 +150,29 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `safe_join` 不能只看条目名：一个**已存在**的 symlink 目录
+    /// 会让 `File::create("link/evil.txt")` 写到工作区外。
+    #[cfg(unix)]
+    #[test]
+    fn safe_join_refuses_an_existing_symlink_parent() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(root.path()).unwrap();
+        // base 必须取自规范化后的根：macOS 上 `/var` 与 `/private/var`
+        // 指向同一目录，直接用 tempdir 的路径会被误判成越界。
+        let base = workspace.root().join("out");
+        std::fs::create_dir(&base).unwrap();
+        symlink(outside.path(), base.join("link")).unwrap();
+
+        let error = workspace
+            .safe_join(&base, "link/evil.txt")
+            .expect_err("预置 symlink 必须被拒绝");
+
+        assert!(error.to_string().contains("symlink"), "实际错误: {error:#}");
+    }
 
     fn workspace() -> (tempfile::TempDir, Workspace) {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -200,5 +244,94 @@ mod tests {
         assert!(workspace.safe_join(base, "../evil.txt").is_err());
         assert!(workspace.safe_join(base, "/etc/passwd").is_err());
         assert!(workspace.safe_join(base, "a/../../b").is_err());
+    }
+
+    /// `resolve_for_write` 命中「路径已存在」分支。
+    ///
+    /// 存在的路径会先 `canonicalize`，因此根内绝对路径、指向根内的
+    /// symlink 都应解析成真实路径；指向根外的 symlink 必须被拒。
+    #[test]
+    fn resolve_for_write_canonicalizes_an_existing_path() {
+        let (dir, workspace) = workspace();
+        std::fs::write(dir.path().join("existing.txt"), "x").unwrap();
+
+        let resolved = workspace.resolve_for_write("existing.txt").unwrap();
+        assert_eq!(
+            resolved,
+            dir.path().canonicalize().unwrap().join("existing.txt")
+        );
+    }
+
+    /// 根内的**绝对路径**应被接受。
+    ///
+    /// `candidate` 对绝对路径直接返回，不拼接根目录；这是给
+    /// `unzip` 计算「zip 同名目录」用的——它传进来的就是绝对路径。
+    /// 若这条分支被误改成无条件 `root.join(path)`，绝对路径会被拼成
+    /// `<root>/<root>/...` 而静默失效。
+    #[test]
+    fn accepts_an_absolute_path_inside_the_workspace() {
+        let (dir, workspace) = workspace();
+        let absolute = dir.path().canonicalize().unwrap().join("inside.txt");
+        std::fs::write(&absolute, "x").unwrap();
+
+        let resolved = workspace
+            .resolve_for_write(absolute.to_str().unwrap())
+            .unwrap();
+        assert_eq!(resolved, absolute);
+    }
+
+    /// 根内绝对路径指向**尚不存在**的叶子也应被接受。
+    ///
+    /// 解压目标目录常常还不存在，这是 `resolve_for_write` 的主场景。
+    #[test]
+    fn accepts_an_absolute_path_for_a_not_yet_existing_leaf() {
+        let (dir, workspace) = workspace();
+        let absolute = dir.path().canonicalize().unwrap().join("new-dir");
+
+        let resolved = workspace
+            .resolve_for_write(absolute.to_str().unwrap())
+            .unwrap();
+        assert_eq!(resolved, absolute);
+    }
+
+    /// 根外的绝对路径，即使**已存在**，也必须被拒。
+    #[test]
+    fn rejects_an_absolute_path_outside_the_workspace_even_when_it_exists() {
+        let (_dir, workspace) = workspace();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("secret.txt");
+        std::fs::write(&file, "x").unwrap();
+
+        let error = workspace
+            .resolve_for_write(file.to_str().unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("escapes the workspace"));
+    }
+
+    /// `safe_join` 的 base 必须在根内。
+    ///
+    /// base 是解压目录，由调用方保证；一旦传入根外目录，
+    /// zip-slip 防护就形同虚设——条目名再"安全"也会写到工作区之外。
+    #[test]
+    fn safe_join_rejects_a_base_outside_the_workspace() {
+        let (_dir, workspace) = workspace();
+        let outside = tempfile::tempdir().unwrap();
+        let base = outside.path().canonicalize().unwrap();
+
+        let error = workspace.safe_join(&base, "ok.txt").unwrap_err();
+        assert!(error.to_string().contains("escapes the workspace"));
+    }
+
+    /// `safe_join` 的 base 在根内时，条目名里的 `..` 依然被拒。
+    ///
+    /// 这里覆盖的是 `a/../../b` 这种**中间**含 `..` 的形态——
+    /// 只看首尾组件的实现会漏掉它。
+    #[test]
+    fn safe_join_rejects_traversal_in_the_middle_of_an_entry() {
+        let (_dir, workspace) = workspace();
+        let base = workspace.root();
+
+        assert!(workspace.safe_join(base, "a/../../b").is_err());
+        assert!(workspace.safe_join(base, "nested/dir/file.txt").is_ok());
     }
 }

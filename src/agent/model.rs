@@ -384,7 +384,7 @@ impl Agent {
         // 必须**先**取出审批结果再读 `pending_tool_calls`：
         // 前者需要 `&mut session`，后者是共享借用，两者不能同时存在。
         let confirmations =
-            tool_confirmation::take_tool_confirmations(&mut context.session).unwrap_or_default();
+            tool_confirmation::take_tool_confirmations(&mut context.session)?.unwrap_or_default();
         let pending_calls = &context.session.pending_tool_calls;
 
         let confirmation_map: HashMap<String, ToolConfirmation> = confirmations
@@ -471,10 +471,16 @@ impl Agent {
 
         // `final_answer` 是模型的最终结构化输出，不是外部内容——
         // 包起来会破坏 `final_answer_output` 的解析。其余工具结果
-        // 一律标记为不可信数据。
+        // 一律先按成本配置截断，再标记为不可信数据。
+        //
+        // 截断必须在**包装之前**：直接截断包装后的字符串会把
+        // `</tool_output>` 一起切掉，模型看到一个没有闭合的不可信块；
+        // 而且审批后执行走的是同一个函数，这样两条路径的截断口径也一致。
         if name == FINAL_ANSWER_TOOL_NAME {
             (status, content)
         } else {
+            let content =
+                crate::agent::runtime::act::truncate_tool_result(&context.session, content);
             (
                 status,
                 crate::conversation::wrap_tool_output(name, &content),

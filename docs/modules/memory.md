@@ -157,7 +157,9 @@ classDiagram
     class TaskMemoryManager {
         -TaskMemoryStore store
         -String chat_model
-        -String embedding_model
+        -Box~dyn Embedder~ embedder
+        +new(db, chat_model, embedding_model)
+        +with_embedder(db, chat_model, embedder)
         +save(events) Option~String~
         +search(query, top_k) Vec~TaskMemory~
         -extract_memory(history) TaskMemory
@@ -281,3 +283,6 @@ fn render_for_dedup(mem: &TaskMemory) -> String {
 - `created_at` 用**毫秒**精度：秒级精度下同批规则时间戳相同，淘汰顺序会变得不确定。
 - 注入走 `StrategyInjectionCallback`，按 `agent_name` 分桶、带 60 秒缓存；
   加载失败**不缓存**，下一步重试。
+- `TaskMemoryManager` 与 `StrategyRuleManager` 都提供 `with_embedder(...)`：
+  默认实现走 OpenAI 兼容 embedding 接口，测试可注入确定性向量化器，
+  因此「提取 → 查重/判优 → 检索 → 注入」整条链路可以离线跑 e2e。

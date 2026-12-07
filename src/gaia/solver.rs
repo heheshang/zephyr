@@ -42,7 +42,7 @@ async fn solve_problem(
         },
     };
 
-    let client = async_openai::Client::new();
+    let client = crate::llm::client();
     let request = CreateChatCompletionRequestArgs::default()
         .model(model)
         .messages([

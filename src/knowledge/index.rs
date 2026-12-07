@@ -299,6 +299,101 @@ mod tests {
     }
 
     #[test]
+    fn embedding_json_keeps_the_full_precision() {
+        // vec0 的 MATCH 参数要求 JSON 数组形式。
+        // 这里的精度不能被截断——维度对不上时 vec0 会直接报错。
+        assert_eq!(
+            embedding_to_json(&[0.1, 0.2, 0.3]),
+            "[0.1,0.2,0.3]",
+            "小数必须原样保留，不能被格式化精度截断"
+        );
+    }
+
+    #[test]
+    fn embedding_json_handles_negative_and_exponent_values() {
+        // 负数与小数都要能被 JSON 解析器接受。
+        // 注意 `f32::to_string` 用的是**最短往返**表示：
+        // `1e-7` 会写成 "0.0000001" 而不是 "1e-7"。
+        // 两种写法都是合法 JSON 数字，vec0 解析得了。
+        assert_eq!(embedding_to_json(&[-1.0, 2.5]), "[-1,2.5]");
+        assert_eq!(embedding_to_json(&[1e-7]), "[0.0000001]");
+    }
+
+    #[test]
+    fn embedding_json_of_an_empty_vector_is_an_empty_array() {
+        // 空数组仍是合法 JSON，向量检索会在 SQL 层拒绝它。
+        assert_eq!(embedding_to_json(&[]), "[]");
+    }
+
+    #[test]
+    fn the_fts5_expression_is_accepted_by_sqlite() -> anyhow::Result<()> {
+        // 关键回归：`tokenize_or` 生成的表达式必须真的能被 FTS5 解析。
+        //
+        // 这里的用户输入包含 FTS5 的特殊字符（`*`、`"`、`(`、`-`）。
+        // 若引号包裹被去掉，FTS5 会把它当语法解析并报
+        // "fts5: syntax error near ..."，让整次关键词检索失败。
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE chunk_fts USING fts5(chunk_id UNINDEXED, tokens, tokenize='unicode61');",
+        )?;
+        conn.execute(
+            "INSERT INTO chunk_fts (chunk_id, tokens) VALUES ('c1', '\"C++\" \"a*b\" \"x(y\"')",
+            [],
+        )?;
+
+        let expression = tokenize_or("C++ a*b x(y");
+        assert!(!expression.is_empty());
+
+        // 能解析并执行，说明语法合法。
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM chunk_fts WHERE chunk_fts MATCH ?1",
+            params![expression],
+            |row| row.get(0),
+        )?;
+
+        assert_eq!(count, 1, "生成的 OR 表达式应能命中已插入的文档");
+        Ok(())
+    }
+
+    #[test]
+    fn a_chinese_or_expression_is_accepted_by_sqlite() -> anyhow::Result<()> {
+        // 中文 bigram 的 OR 表达式同样要能被 FTS5 接受。
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE chunk_fts USING fts5(chunk_id UNINDEXED, tokens, tokenize='unicode61');",
+        )?;
+        conn.execute(
+            "INSERT INTO chunk_fts (chunk_id, tokens) VALUES ('c1', '\"面积\" \"积公\"')",
+            [],
+        )?;
+
+        let expression = tokenize_or("面积公式");
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM chunk_fts WHERE chunk_fts MATCH ?1",
+            params![expression],
+            |row| row.get(0),
+        )?;
+
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn tokenize_or_escapes_dangerous_characters_with_quotes() {
+        // 每个 token 都必须被引号包裹。
+        // 未包裹时 `*` 会被当前缀通配符，`"` 会截断字符串。
+        let expression = tokenize_or("a*b c(d e\"f");
+
+        assert!(expression.contains("\"a\""));
+        assert!(expression.contains("\"b\""));
+        assert!(expression.contains("\"c\""));
+        assert!(expression.contains("\"d\""));
+        assert!(expression.contains("\"e\""));
+        assert!(expression.contains("\"f\""));
+        assert!(expression.contains(" OR "), "多个 token 之间必须用 OR 连接");
+    }
+
+    #[test]
     fn tokenize_or_is_empty_for_punctuation_only() {
         // 纯符号不产生 token，因此没有 FTS 查询可发
         assert_eq!(tokenize_or("!!!"), "");

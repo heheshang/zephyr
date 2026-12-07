@@ -41,9 +41,12 @@ use crate::{
     constant::{
         BASH_TOOL_NAME, EVOLUTION_DB, EXECUTE_PYTHON_TOOL_NAME, GPT_6_LUNA_PRO_MODEL, KNOWLEDGE_DB,
         MEMORY_DB, SESSION_DB, STRATEGY_DB, TEXT_EMBEDDING_3_SMALL_MODEL, ZEPHYR_DIR,
+        ZEPHYR_EMBEDDING_DIM_ENV, ZEPHYR_EMBEDDING_MODEL_ENV,
     },
     evolution::{EvolutionStore, LiveTree},
-    knowledge::knowledge_base::KnowledgeBaseManager,
+    knowledge::{
+        embedder::ApiEmbedder, index::DEFAULT_EMBEDDING_DIM, knowledge_base::KnowledgeBaseManager,
+    },
     memory::{memory_manager::TaskMemoryManager, strategy_manager::StrategyRuleManager},
     session::{
         session_manager::{InMemorySessionManager, SessionManager},
@@ -383,25 +386,46 @@ impl Callbacks {
     }
 }
 
+/// 当前使用的 embedding 模型。
+///
+/// 环境变量优先，便于把 embedding 指向本地 Docker 服务（Ollama / TEI /
+/// vLLM）；未设置时使用百炼默认模型。
+fn embedding_model() -> String {
+    crate::env::env_non_empty(ZEPHYR_EMBEDDING_MODEL_ENV)
+        .unwrap_or_else(|| TEXT_EMBEDDING_3_SMALL_MODEL.to_owned())
+}
+
+/// 当前 embedding 维度。
+///
+/// 必须与模型实际输出一致；`vec0` 表建库后维度不可改。
+fn embedding_dim() -> usize {
+    crate::env::env_usize(ZEPHYR_EMBEDDING_DIM_ENV, DEFAULT_EMBEDDING_DIM).max(1)
+}
+
 /// 打开长期记忆库。
 ///
 /// 目录由 [`build_app`] 统一创建——这里的职责只有"打开库"。
 fn init_memory(chat_model: &str) -> anyhow::Result<TaskMemoryManager> {
-    TaskMemoryManager::new(MEMORY_DB, chat_model, TEXT_EMBEDDING_3_SMALL_MODEL)
+    TaskMemoryManager::new(MEMORY_DB, chat_model, embedding_model())
 }
 
 /// 打开策略规则库。
 ///
 /// 与记忆库共用 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
 fn init_strategy(chat_model: &str) -> anyhow::Result<StrategyRuleManager> {
-    StrategyRuleManager::new(STRATEGY_DB, chat_model, TEXT_EMBEDDING_3_SMALL_MODEL)
+    StrategyRuleManager::new(STRATEGY_DB, chat_model, embedding_model())
 }
 
 /// 打开文档知识库。
 ///
 /// 与记忆库共用 `.zephyr/` 目录，但用不同的 db 文件，互不干扰。
+///
+/// 用 [`KnowledgeBaseManager::with_embedder`] 而不是 `new`：
+/// `ApiEmbedder` 的默认维度是 1024，本地模型往往不同（如 768），
+/// 必须把 `ZEPHYR_EMBEDDING_DIM` 透传进去。
 fn init_knowledge() -> anyhow::Result<KnowledgeBaseManager> {
-    KnowledgeBaseManager::new(KNOWLEDGE_DB, TEXT_EMBEDDING_3_SMALL_MODEL)
+    let embedder = Box::new(ApiEmbedder::new(embedding_model()).with_dim(embedding_dim()));
+    KnowledgeBaseManager::with_embedder(KNOWLEDGE_DB, embedder)
 }
 
 /// 给 toolbox 挂上记忆检索工具。记忆库不可用时静默跳过。

@@ -159,7 +159,7 @@ impl ContextOptimizer {
     }
 
     async fn generate_summary(&self, history: &str) -> anyhow::Result<String> {
-        let client = async_openai::Client::new();
+        let client = crate::llm::client();
         let request = CreateChatCompletionRequestArgs::default()
             .model(self.model.clone())
             .messages(vec![

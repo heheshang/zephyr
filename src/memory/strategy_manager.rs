@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
+    knowledge::embedder::{ApiEmbedder, Embedder},
     llm::ask::ask,
     memory::{
         prompt::{
@@ -10,7 +11,6 @@ use crate::{
         strategy::{ConflictCheckResult, StrategyDecision, StrategyRule},
         strategy_store::StrategyRuleStore,
     },
-    search::embedding::embed_text,
 };
 
 /// 查重时只用**足够相似**的规则做 LLM 判定。
@@ -42,7 +42,11 @@ const CONFLICT_CHECK_TOP_K: usize = 3;
 pub struct StrategyRuleManager {
     store: StrategyRuleStore,
     chat_model: String,
-    embedding_model: String,
+    /// 文本向量化契约（与事实记忆、知识库共用同一份抽象）。
+    ///
+    /// 冲突判优只对"足够相似"的旧规则调用 LLM；相似度来自这里。
+    /// 注入后测试可以替换成确定性实现，不需要 embedding 接口。
+    embedder: Box<dyn Embedder>,
 }
 
 impl StrategyRuleManager {
@@ -52,11 +56,35 @@ impl StrategyRuleManager {
         chat_model: impl Into<String>,
         embedding_model: impl Into<String>,
     ) -> anyhow::Result<Self> {
+        Self::with_embedder(
+            db_path,
+            chat_model,
+            Box::new(ApiEmbedder::new(embedding_model)),
+        )
+    }
+
+    /// 用自定义向量化器打开规则库（测试或替换后端时使用）。
+    pub fn with_embedder(
+        db_path: &str,
+        chat_model: impl Into<String>,
+        embedder: Box<dyn Embedder>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             store: StrategyRuleStore::open(db_path)?,
             chat_model: chat_model.into(),
-            embedding_model: embedding_model.into(),
+            embedder,
         })
+    }
+
+    /// 对一段文本求向量。
+    async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+        let mut embeddings = self
+            .embedder
+            .embed(std::slice::from_ref(&text.to_owned()))
+            .await?;
+        embeddings
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("embedder returned no vector"))
     }
 
     /// 从执行历史里蒸馏一条策略规则并保存。
@@ -81,7 +109,7 @@ impl StrategyRuleManager {
             }
         };
 
-        let embedding = match embed_text(&rule.to_embedding_text(), &self.embedding_model).await {
+        let embedding = match self.embed(&rule.to_embedding_text()).await {
             Ok(embedding) => embedding,
             Err(err) => {
                 tracing::warn!("strategy embedding failed: {err}");

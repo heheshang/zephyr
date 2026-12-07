@@ -218,3 +218,31 @@ pub fn flush() -> anyhow::Result<()> {
     io::stdout().flush()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_not_truncated() {
+        assert_eq!(preview("hello", 10), "hello");
+    }
+
+    #[test]
+    fn long_text_is_truncated_by_characters_not_bytes() {
+        // 中文按字符截断：按字节切会切碎 UTF-8。
+        let text = "这是一个很长的中文句子";
+        let out = preview(text, 3);
+        assert_eq!(out, "这是一…");
+    }
+
+    #[test]
+    fn newlines_are_flattened_for_the_history_view() {
+        assert_eq!(preview("line1\nline2", 100), "line1 line2");
+    }
+
+    #[test]
+    fn exactly_max_chars_gets_no_ellipsis() {
+        assert_eq!(preview("abc", 3), "abc");
+    }
+}

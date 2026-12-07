@@ -85,7 +85,7 @@ pub async fn analyze_pdf(file_path: &str, query: &str, model: &str) -> anyhow::R
         .max_tokens(1024u32)
         .build()?;
 
-    let client = async_openai::Client::new();
+    let client = crate::llm::client();
 
     let response = client.chat().create(request).await?;
 

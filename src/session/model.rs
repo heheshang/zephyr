@@ -57,11 +57,37 @@ impl Session {
 
     pub fn add_event(&mut self, event: AgentEvent) {
         self.events.push(event);
+        self.updated_at = Utc::now();
     }
 
     pub fn add_pending_tool_call(&mut self, pending_tool_call: PendingToolCall) {
         self.pending_tool_calls.push(pending_tool_call);
+        self.updated_at = Utc::now();
     }
 }
 
 pub type State = HashMap<String, serde_json::Value>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutations_refresh_updated_at() {
+        let mut session = Session::new("s1".to_owned(), None);
+        let stale = Utc::now() - chrono::Duration::hours(1);
+
+        session.updated_at = stale;
+        session.add_event(AgentEvent::new("e1", "user", vec![]));
+        assert!(session.updated_at > stale, "追加事件后时间戳必须刷新");
+
+        session.updated_at = stale;
+        session.add_pending_tool_call(PendingToolCall {
+            tool_call_id: "call-1".to_owned(),
+            name: "delete_file".to_owned(),
+            arguments: "{}".to_owned(),
+            confirmation_message: "confirm?".to_owned(),
+        });
+        assert!(session.updated_at > stale, "挂起审批后时间戳必须刷新");
+    }
+}
