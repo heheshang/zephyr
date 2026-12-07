@@ -210,52 +210,62 @@ impl Drop for Telemetry {
 /// provider 的 [`opentelemetry::trace::IdGenerator`] 产生。所以外部指定
 /// trace id 的能力只能通过自定义 [`FixedTraceIdGenerator`] 实现。
 ///
-/// # 为什么需要 Tokio runtime
+/// # 为什么总是自建 runtime
 ///
 /// OTLP 的 HTTP exporter 用的是 **async reqwest**，重试退避靠
 /// `tokio::time::sleep`。批量处理器的 worker 任务也必须跑在 Tokio 上。
 ///
-/// 因此 `build_provider` 要求调用方处于 Tokio runtime 上下文。
-/// 为了让 `Telemetry::init` 在**同步上下文**里也能用（同步调用它是
-/// 很自然的事），这里在检测不到 runtime 时**自己建一个**。
+/// 关键在于 worker 任务**必须由独立线程驱动**：
+///
+/// - `current_thread` runtime 只在 `block_on` 期间驱动已 spawn 的任务。
+///   `block_on` 一返回，worker 任务就**永远不会被再次推进**——
+///   于是 `provider.shutdown()` 会一直等它回应，测试与进程退出都会卡死。
+/// - 多线程 runtime 的 worker 线程独立运行，与调用方的 `block_on`
+///   生命周期无关，因此能真正把 span 导出去。
+///
+/// 所以这里**不看**调用方在什么 runtime 里，一律自建多线程 runtime。
+/// 否则调用方恰好在 `current_thread` runtime 里（`#[tokio::test]` 就是）
+/// 就会死锁——而这与"调用方是否在 runtime 里"无关，是 provider 自己的
+/// 生命周期要求。
+///
+/// runtime 必须**留在原地**直到 provider 被 shutdown，
+/// 否则 worker 任务会被 runtime 一起销毁，span 永远发不出去。
 pub fn build_provider(
     exporter: SpanExporter,
     trace_id: Option<&str>,
 ) -> anyhow::Result<SdkTracerProvider> {
-    // 检测当前是否在 Tokio runtime 里。
-    // `Handle::try_current()` 在有 runtime 时返回 Ok，没有时返回 Err——
-    // 它不会 panic，是安全的探测方式。
-    if tokio::runtime::Handle::try_current().is_err() {
-        // 没有 runtime：建一个专用的多线程 runtime。
-        //
-        // # 为什么必须是多线程，不能用 current_thread
-        //
-        // `current_thread` runtime 只在 `block_on` 期间驱动已 spawn 的任务。
-        // `block_on` 一返回，worker 任务就**永远不会被再次推进**——
-        // 于是 `provider.shutdown()` 会一直等它回应，测试与进程退出都会卡死。
-        //
-        // 多线程 runtime 的 worker 线程是独立运行的，与 `block_on`
-        // 的生命周期无关，因此能真正把 span 导出去。
-        //
-        // runtime 必须**留在原地**直到 provider 被 shutdown，
-        // 否则 worker 任务会被 runtime 一起销毁，span 永远发不出去。
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .map_err(|error| anyhow::anyhow!("failed to build tokio runtime: {error}"))?;
+    // `block_on` 不能在 runtime 上下文里调用——Tokio 会直接 panic
+    // （"Cannot start a runtime from within a runtime"）。
+    // 调用方可能在任何 runtime 里（`#[tokio::test]` 就是 current_thread），
+    // 所以这里**换到一个干净的线程**上构建。
+    //
+    // 新线程没有 runtime 上下文，`block_on` 与 `build_provider_with_runtime`
+    // 都在那里安全执行；构建完把 runtime 交给静态槽位保管。
+    //
+    // `trace_id` 传 owned 值：它要跨线程边界活着。
+    let trace_id = trace_id.map(str::to_owned);
+    std::thread::Builder::new()
+        .name("zephyr-otel-init".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .map_err(|error| anyhow::anyhow!("failed to build tokio runtime: {error}"))?;
 
-        let provider = runtime.block_on(async { build_provider_with_runtime(exporter, trace_id) });
-        // 把 runtime 存进静态槽位，让它活到进程结束。
-        // 用 `OnceLock` 保证只创建一次。
-        //
-        // `set` 失败意味着已经有人建过了——保留先前的那个，
-        // 本次直接返回自己刚建的 provider（worker 任务仍在新 runtime 上跑）。
-        let _ = RUNTIME_HOLDER.set(runtime);
-        return Ok(provider);
-    }
-
-    Ok(build_provider_with_runtime(exporter, trace_id))
+            let provider = runtime
+                .block_on(async { build_provider_with_runtime(exporter, trace_id.as_deref()) });
+            // 把 runtime 存进静态槽位，让它活到进程结束。
+            // 用 `OnceLock` 保证只创建一次。
+            //
+            // `set` 失败意味着已经有人建过了——保留先前的那个，
+            // 本次直接返回自己刚建的 provider（worker 任务仍在新 runtime 上跑）。
+            let _ = RUNTIME_HOLDER.set(runtime);
+            Ok(provider)
+        })
+        .map_err(|error| anyhow::anyhow!("failed to spawn otel init thread: {error}"))?
+        .join()
+        .map_err(|_| anyhow::anyhow!("otel init thread panicked"))?
 }
 
 /// 在**已有** Tokio runtime 上下文里构建 provider。
