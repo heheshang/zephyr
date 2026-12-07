@@ -161,7 +161,7 @@ def append_cases(cases: list[TraceCase], output: Path, tier: str = "regression")
 
     # 为什么是追加而不是覆盖
 
-    原来的实现用 ``output.open("w")``——**直接覆盖整个文件**。
+    用 ``output.open("w")`` 会**直接覆盖整个文件**。
     那意味着每跑一次 badcase 回流，手写夹具（calculator-basic 等）
     全部消失，只剩最新那批自动生成的用例。
 
@@ -172,7 +172,7 @@ def append_cases(cases: list[TraceCase], output: Path, tier: str = "regression")
 
     按 ``case_id`` 去重。同一条失败 trace 被回流多次
     （比如 CI 重跑）不应该产生重复用例——重复的用例会让门禁
-    ���同一个缺陷计��多次，掩盖真实失败率。
+    把同一个缺陷计入多次，掩盖真实失败率。
 
     :param cases: 轨迹列表。
     :param output: 输出文件。
@@ -307,7 +307,7 @@ def build_from_langfuse_trace(trace: dict[str, Any]) -> dict[str, Any]:
 
     return {
         # 前缀与本地轨迹路径统一成 ``badcase:``——
-        # 两��来源产出的是同一类东西，用例 id 也该长得一样。
+        # 两类来源产出的是同一类东西，用例 id 也该长得一样。
         "case_id": f"badcase:{trace_id[:12]}",
         "input": as_text(raw_input),
         "actual_output": as_text(raw_output),

@@ -111,7 +111,7 @@ fn the_shared_kernel_does_not_depend_on_upper_layers() {
 
 /// 采集层只依赖观测契约，不依赖 `agent`。
 ///
-/// 这是重构前最隐蔽的一处分层违规：`eval` 定义/实现 span 时顺手用了
+/// 最隐蔽的一处分层违规：`eval` 定义/实现 span 时顺手用了
 /// `agent::event` / `agent::context`，于是"采集后端"反过来依赖了编排层。
 #[test]
 fn the_collection_layer_depends_on_the_contract_not_the_agent() {
@@ -124,9 +124,9 @@ fn the_collection_layer_depends_on_the_contract_not_the_agent() {
 
 /// 会话层不持有厂商 SDK 类型。
 ///
-/// `PendingToolCall` 曾经直接持有 `async_openai` 的
-/// `ChatCompletionMessageToolCall`。那是把基础设施 DTO 放进领域模型：
-/// 换供应商就要改会话层。现在只保留 id / name / arguments / 提示文本。
+/// `PendingToolCall` 若直接持有 `async_openai` 的
+/// `ChatCompletionMessageToolCall`，就是把基础设施 DTO 放进领域模型：
+/// 换供应商就要改会话层。只保留 id / name / arguments / 提示文本。
 #[test]
 fn the_session_layer_keeps_vendor_types_out() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

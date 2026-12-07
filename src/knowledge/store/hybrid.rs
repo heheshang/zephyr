@@ -66,8 +66,8 @@ pub fn hybrid_search(
 
     // 一次性把元数据与向量取出来，避免 N 次查询。
     //
-    // `source` 也在这一次查询里取——之前为了补来源又发了一条 SQL，
-    // 而它就在同一张 JOIN 上，完全没必要多跑一趟。
+    // `source` 也在这一次查询里取——它就在同一张 JOIN 上，
+    // 单独再发一条 SQL 完全是多余的。
     let sql = format!(
         "SELECT c.id, c.document_id, c.text, c.start_offset, d.title, d.source, c.embedding
          FROM chunks c LEFT JOIN documents d ON d.id = c.document_id

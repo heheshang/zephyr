@@ -64,8 +64,8 @@ use uuid::Uuid;
 /// `one_shot` 表示这是一次性模式（`cargo run -- "问题"`）：
 /// 此时不启动 A2A 服务端——进程马上就退出，服务端没有存在的意义。
 pub async fn build_app(one_shot: bool) -> anyhow::Result<App> {
-    // 本地状态目录只创建一次。原先三个 init 函数各建一次，
-    // 既重复又让"目录在哪"这件事实散成三份。
+    // 本地状态目录只创建一次。"目录在哪"这件事要只有一个来源，
+    // 否则既重复又容易在别处漏掉。
     std::fs::create_dir_all(ZEPHYR_DIR)?;
 
     let model = ASSISTANT.model();

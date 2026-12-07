@@ -636,7 +636,7 @@ def _failing_trace(trace_id: str = "trace-abc-1234567890") -> TraceCase:
 
 
 def test_badcases_are_appended_not_written_over():
-    # 关键回归：原来用 ``output.open("w")``——直接覆盖整个文件。
+    # 关键回归：用 ``output.open("w")`` 会**直接覆盖整个文件**。
     #
     # 那意味着每跑一次 badcase 回流，手写夹具全部消失，
     # 只剩最新那批自动生成的用例。回归集应当**只增不减**。
