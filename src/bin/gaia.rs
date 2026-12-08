@@ -6,10 +6,11 @@ use zephyr::{
     gaia::{
         dataset::{download_gaia_dataset_attachments, load_gaia_dataset},
         evaluator::{evaluate_gaia_single, evaluate_gaia_single_with_tools},
-        model::{GaiaEvalResult, GaiaOutput, GaiaRow},
+        model::{GaiaOutput, GaiaRow},
+        report::{GaiaOutcome, GaiaSummary, summarize},
     },
     llm::semaphore::get_semaphore,
-    tool::{build_toolbox, final_answer::FinalAnswerTool},
+    tool::{ToolBox, build_toolbox, final_answer::FinalAnswerTool},
 };
 
 #[tokio::main]
@@ -40,41 +41,7 @@ pub async fn gaia_experiment() -> anyhow::Result<()> {
     println!("Problem with attachments: {}", problems_with_files.len());
     println!("Problem with zips: {}", problems_with_zips.len());
 
-    let mut set = JoinSet::new();
-
-    for problem in problems.iter() {
-        let problem = problem.clone();
-        set.spawn(async move {
-            let _permit = get_semaphore().acquire().await?;
-            let eval = evaluate_gaia_single(problem, model).await;
-            // drop(permit);
-            Ok::<_, anyhow::Error>(eval)
-        });
-    }
-
-    let mut results_without_tools: Vec<GaiaEvalResult> = Vec::new();
-    let mut failed_without_tools = 0usize;
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(Ok(eval)) => {
-                tracing::info!("{eval:#?}");
-                if !eval.correct {
-                    failed_without_tools += 1;
-                }
-                results_without_tools.push(eval);
-            }
-            Ok(Err(e)) => {
-                failed_without_tools += 1;
-                tracing::error!("Task error: {e:#}");
-            }
-            Err(join_err) => {
-                failed_without_tools += 1;
-                tracing::error!("Task panicked/cancelled: {join_err}")
-            }
-        }
-    }
-
-    let correct_without_tools = results_without_tools.iter().filter(|r| r.correct).count();
+    let without_tools = run_without_tools(&problems, model).await;
 
     // With Tools
 
@@ -83,56 +50,93 @@ pub async fn gaia_experiment() -> anyhow::Result<()> {
     toolbox.insert(Box::new(FinalAnswerTool::<GaiaOutput>::new()));
     let toolbox = Arc::new(toolbox);
 
+    let with_tools = run_with_tools(&problems, model, toolbox).await;
+
+    print_summary("Without tools", &without_tools);
+    print_summary("With tools", &with_tools);
+
+    Ok(())
+}
+
+/// 不带工具跑完整批题目。
+///
+/// 汇总口径由 [`summarize`] 统一给出：执行失败的题目**留在分母里**。
+async fn run_without_tools(problems: &[GaiaRow], model: &str) -> GaiaSummary {
     let mut set = JoinSet::new();
 
     for problem in problems.iter() {
         let problem = problem.clone();
-        let toolbox = toolbox.clone();
+        let model = model.to_owned();
         set.spawn(async move {
             let _permit = get_semaphore().acquire().await?;
-            let eval = evaluate_gaia_single_with_tools(problem, model, toolbox).await;
-            // drop(permit);
+            let eval = evaluate_gaia_single(problem, &model).await;
             Ok::<_, anyhow::Error>(eval)
         });
     }
 
-    let mut results_with_tools: Vec<GaiaEvalResult> = Vec::new();
-    let mut failed_with_tools = 0usize;
+    let mut outcomes = Vec::with_capacity(problems.len());
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok(Ok(eval)) => {
                 tracing::info!("{eval:#?}");
-                if !eval.correct {
-                    failed_with_tools += 1;
-                }
-                results_with_tools.push(eval);
+                outcomes.push(GaiaOutcome::Evaluated(eval));
             }
             Ok(Err(e)) => {
-                failed_with_tools += 1;
                 tracing::error!("Task error: {e:#}");
+                outcomes.push(GaiaOutcome::Failed);
             }
             Err(join_err) => {
-                failed_with_tools += 1;
-                tracing::error!("Task panicked/cancelled: {join_err}")
+                tracing::error!("Task panicked/cancelled: {join_err}");
+                outcomes.push(GaiaOutcome::Failed);
             }
         }
     }
 
-    let correct_with_tools = results_with_tools.iter().filter(|r| r.correct).count();
+    summarize(&outcomes)
+}
 
+/// 带工具跑完整批题目。
+async fn run_with_tools(problems: &[GaiaRow], model: &str, toolbox: Arc<ToolBox>) -> GaiaSummary {
+    let mut set = JoinSet::new();
+
+    for problem in problems.iter() {
+        let problem = problem.clone();
+        let model = model.to_owned();
+        let toolbox = toolbox.clone();
+        set.spawn(async move {
+            let _permit = get_semaphore().acquire().await?;
+            let eval = evaluate_gaia_single_with_tools(problem, &model, toolbox).await;
+            Ok::<_, anyhow::Error>(eval)
+        });
+    }
+
+    let mut outcomes = Vec::with_capacity(problems.len());
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(eval)) => {
+                tracing::info!("{eval:#?}");
+                outcomes.push(GaiaOutcome::Evaluated(eval));
+            }
+            Ok(Err(e)) => {
+                tracing::error!("Task error: {e:#}");
+                outcomes.push(GaiaOutcome::Failed);
+            }
+            Err(join_err) => {
+                tracing::error!("Task panicked/cancelled: {join_err}");
+                outcomes.push(GaiaOutcome::Failed);
+            }
+        }
+    }
+
+    summarize(&outcomes)
+}
+
+/// 打印一批题目的评测结果。
+fn print_summary(label: &str, summary: &GaiaSummary) {
     println!(
-        "Without tools done: {} evaluated, {} failed, accuracy = {:.2}%",
-        results_without_tools.len(),
-        failed_without_tools,
-        correct_without_tools as f64 / results_without_tools.len().max(1) as f64 * 100.0
+        "{label} done: {} evaluated, {} failed, accuracy = {:.2}%",
+        summary.total,
+        summary.failed(),
+        summary.accuracy() * 100.0
     );
-
-    println!(
-        "With tools done: {} evaluated, {} failed, accuracy = {:.2}%",
-        results_with_tools.len(),
-        failed_with_tools,
-        correct_with_tools as f64 / results_with_tools.len().max(1) as f64 * 100.0
-    );
-
-    Ok(())
 }

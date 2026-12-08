@@ -74,7 +74,7 @@
 - 库层（`src/agent/`）不打印；终端回显在 `src/app/turn.rs`。
 - 生产提示词在 `src/app/prompts.rs`；`constant::SYSTEM_INSTRUCTION` 只被示例使用。
 - 审批是工具级声明：`requires_confirmation()` 默认 `false`；只有 `delete_file` / `bash_tool` / `execute_python` / `upload_file` 为 `true`；用 `set_tool_confirmations` / `take_tool_confirmations`，不写裸字符串；不要恢复已删除的 `BeforeToolCallback` / `ApprovalCallback`。
-- 文件工具受 `ZEPHYR_WORKSPACE_ROOT` 约束：canonicalize、拒绝 `..` / 根外绝对路径 / symlink；解压防 zip-slip。
+- 文件工具受 `ZEPHYR_WORKSPACE_ROOT` 约束：canonicalize、拒绝 `..` / 根外绝对路径 / symlink；解压防 zip-slip（`safe_join` 拒绝 `..` / 中间 `..` / 绝对路径 / 预置 symlink，失败即中止不续解压）。
 - 工具结果包 `<tool_output>` 并声明不可信；遥测只脱敏 OTel 属性，不改本地 JSONL。
 - `Features` 只留 `mcp` / `code` / `skills` / `a2a_auth`。
 - `derive_tree` 递归整树派生；基线也派生；工具箱 / observer / callbacks 共享。
@@ -87,6 +87,8 @@
 - **记忆**：策略规则独立 `strategy.db`，TTL 90 天、上限 50 条、按 agent 分桶；`Add / Skip / Update / Delete`，被取代的规则不再注入。
 - **知识库**：`sqlite3_auto_extension` 必须在 `Connection::open` 前；`vec0` 维度固定，换模型需重建库；中文 bigram + OR；Hybrid 不套 `min_similarity`。
 - **A2A / LLM**：A2A 取消优先于迟到的成功结果，一次性模式不启动服务端；LLM 超时 / 429 / 5xx 重试，流式未吐字失败回退一次性请求。
+- **重试判定**：`llm::retry::is_retryable` 按**状态码**判 5xx / 429（async-openai 解析 5xx 时不读 body 的 `type`）；解析失败**不重试**（重发同一 prompt 只会拿同一份坏内容）；退避 500ms 起步、封顶 8s。
+- **GAIA**：汇总在 `gaia/report.rs`（纯函数可测），准确率分母**含执行失败**；求解重试与 LLM 网关共用 `llm::retry` 策略。
 
 ## 评测与进化
 

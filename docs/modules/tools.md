@@ -127,6 +127,55 @@ flowchart TD
     style G fill:#e8f8f0
 ```
 
+### 文件工具的工作区边界
+
+`read_file` / `list_files` / `delete_file` / `unzip_file` 直接接收**模型生成的路径**。
+模型可能被网页、MCP 或文件内容里的指令诱导，去读 `.env`、`~/.ssh` 等敏感文件。
+确认框能提示路径，但**不能替代边界**——尤其是 `read_file` 本来就不需要确认。
+
+边界只有一条：**所有路径必须落在工作区根目录内**（`ZEPHYR_WORKSPACE_ROOT`，默认当前目录）。
+实现见 `src/tool/file/policy.rs`，解析时先 `canonicalize`，因此 `..` 与 symlink 逃逸都会被拦下；
+写入路径允许叶子不存在，但**父目录**必须已在根内。
+
+> 这不是"沙箱"——宿主侧代码仍在同一进程里跑。它只是把"文件工具能碰哪里"
+> 从"整个文件系统"收窄到"工作区"，给 prompt injection 一个明确的失败边界。
+
+### `unzip_file` 的 zip-slip 防护
+
+压缩包通常来自网页或用户上传，是**攻击者可控**的输入。
+防护在 `Workspace::safe_join`，拒绝三类条目名：
+
+| 形态 | 例子 | 后果 |
+| --- | --- | --- |
+| 含 `..` | `../evil.txt` | 写到工作区外 |
+| 中间含 `..` | `a/../../b` | 只查首尾组件的实现会漏掉 |
+| 绝对路径 | `/etc/passwd` | 写到任意绝对路径 |
+
+此外逐层检查**已存在**的路径：组件名合法不代表最终路径安全——
+解压目录里预置的 symlink（`out/link` → 工作区外）会让 `File::create` 跟着它写到根外。
+
+防护触发后**失败即中止**，不跳过坏条目继续解压其余内容：
+半个压缩包解压成功会让用户以为文件"少了"，比整批失败更难排查。
+
+```mermaid
+flowchart TD
+    A["unzip&#40;&#41;"] --> B["Workspace::from_env&#40;&#41;"]
+    B --> C["resolve_existing&#40;zip_path&#41;<br/>源 zip 必须在根内"]
+    C --> D["resolve_for_write&#40;extract_to&#41;<br/>目标不得逃出根"]
+    D --> E["逐条目 safe_join&#40;&#41;"]
+    E --> E1{"条目名合法<br/>且无 symlink?"}
+    E1 -->|否| X["bail: unsafe archive entry<br/>整个解压中止"]
+    E1 -->|是| F["写出条目"]
+    F --> G["下一个条目"]
+    G --> E
+    E --> H["摘要: 条目数 + 前 20 个"]
+
+    style X fill:#ffe6e6
+    style H fill:#e8f8f0
+```
+
+> 摘要只列前 20 个条目，但**文件全部解压**——截断只影响给模型看的清单。
+
 ### `build_toolbox()` 组装流程
 
 ```mermaid

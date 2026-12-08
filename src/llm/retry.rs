@@ -42,15 +42,46 @@ pub fn max_attempts() -> usize {
 /// 这个错误是否值得重试。
 ///
 /// - 网络/传输错误：通常是一次性抖动；
-/// - 429（限流）与 5xx（服务端错误）：退避后可能成功；
+/// - 429（限流）：退避后配额会释放；
+/// - 5xx（服务端错误）：退避后可能成功；
 /// - 参数错误、鉴权失败、内容拒绝：重试不会改变结果。
+///
+/// # 为什么 5xx 按**状态码**判断
+///
+/// async-openai 在解析 5xx 响应时**不读** body 里的 `type` 字段——
+/// 它认为服务端错误不保证是 JSON，于是把整个 body 当成 message，
+/// `api_error.type` 恒为 `None`。
+///
+/// 只看 `type` 的话，真实的 5xx 永远判成"不可重试"：
+/// 网关一次抖动就终结整个 agent 回合。
+/// 因此 5xx 必须按**状态码**识别。
+///
+/// # 为什么 4xx 一律不可重试
+///
+/// 4xx 是**请求本身**的问题（参数错、鉴权错、内容被拒）。
+/// 重发同一个请求结果不会变。
+/// 即使 body 里的 `type` 写着 `server_error`（网关的脏分类），
+/// 状态码才是权威信号——否则一次 400 会被重试 3 次，
+/// 每次都必然失败，只是白白多花时间。
 pub fn is_retryable(error: &OpenAIError) -> bool {
     match error {
         OpenAIError::Reqwest(_) => true,
-        OpenAIError::ApiError(api) => matches!(
-            api.api_error.r#type.as_deref(),
-            Some("rate_limit_exceeded" | "server_error")
-        ),
+        OpenAIError::ApiError(api) => {
+            // 5xx：服务端临时故障。
+            if api.status_code.is_server_error() {
+                return true;
+            }
+            // 429：限流。退避后配额会释放——虽然它是 4xx，
+            // 但它是**暂时性**的，值得再试。
+            if api.status_code == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return true;
+            }
+            // 其余 4xx：请求本身的问题，重发结果不会变。
+            if api.status_code.is_client_error() {
+                return false;
+            }
+            matches!(api.api_error.r#type.as_deref(), Some("rate_limit_exceeded"))
+        }
         _ => false,
     }
 }
@@ -142,6 +173,13 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limit_without_a_type_is_retryable() {
+        // 429 本身就是限流信号，不该依赖 body 里的 `type`。
+        // 某些网关只回状态码，不回结构化错误体。
+        assert!(is_retryable(&api_error(429, None)));
+    }
+
+    #[test]
     fn authentication_failures_are_not_retryable() {
         // 鉴权失败：重试多少次都是同一个结果，只会白白耗尽 attempt 预算
         // 并把真正的错误信号淹没在退避里。
@@ -159,10 +197,27 @@ mod tests {
     }
 
     #[test]
-    fn an_api_error_without_a_type_is_not_retryable() {
-        // 缺少 `type` 字段时无法判定类别，按"不可重试"处理。
+    fn a_client_error_without_a_type_is_not_retryable() {
+        // 4xx 且缺少 `type` 字段时无法判定类别，按"不可重试"处理。
         // 这是保守选择：误判成可重试会让每次请求都白等一轮退避。
-        assert!(!is_retryable(&api_error(500, None)));
+        assert!(!is_retryable(&api_error(400, None)));
+    }
+
+    #[test]
+    fn a_server_error_is_retryable_even_without_a_type() {
+        // 回归：async-openai 解析 5xx 时**不读** body 里的 `type`——
+        // 它把整个 body 当成 message，`type` 恒为 `None`。
+        // 只看 `type` 的话，真实的 5xx 永远判成不可重试，
+        // 网关一次抖动就终结整个 agent 回合。
+        assert!(is_retryable(&api_error(500, None)));
+        assert!(is_retryable(&api_error(502, None)));
+        assert!(is_retryable(&api_error(503, None)));
+    }
+
+    #[test]
+    fn a_client_error_is_not_retryable_even_with_a_server_error_type() {
+        // 状态码优先于 `type`：4xx 是请求本身的问题，重发无用。
+        assert!(!is_retryable(&api_error(400, Some("server_error"))));
     }
 
     #[test]
